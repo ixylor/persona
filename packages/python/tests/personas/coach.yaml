@@ -1,0 +1,17 @@
+name: coach
+prompt: You are a calm coach.
+greeting: Hello.
+failover:
+  order: [anam, tavus]
+input:
+  mode: hands_free
+providers:
+  anam:
+    avatar_id: a1
+    voice_id: v1
+    voice_detection:
+      end_of_speech_sensitivity: 0.5
+  tavus:
+    face_id: f1
+    pal_id: p1
+    tts: {engine: cartesia, external_voice_id: v2, model: sonic-3}
