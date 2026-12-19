@@ -134,7 +134,7 @@ Not using React? `@ixylor/persona` exposes the same features through `PersonaCli
 
 ## Configuration
 
-Environment variables used by the server (see [`.env.example`](.env.example)):
+Environment variables used by the server (see [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example)):
 
 | Variable                        | Purpose                                                 |
 | ------------------------------- | ------------------------------------------------------- |
