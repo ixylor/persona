@@ -2,7 +2,28 @@
   "name": "@ixylor/persona-react",
   "version": "0.1.0",
   "description": "React hooks and ready-made room UI for @ixylor/persona",
+  "keywords": [
+    "react",
+    "avatar",
+    "persona",
+    "anam",
+    "tavus",
+    "push-to-talk"
+  ],
+  "homepage": "https://github.com/ixylor/persona#readme",
+  "bugs": {
+    "url": "https://github.com/ixylor/persona/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ixylor/persona.git",
+    "directory": "packages/react"
+  },
+  "author": "Vikas Patel",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
