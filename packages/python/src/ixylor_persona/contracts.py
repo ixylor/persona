@@ -101,14 +101,25 @@ class _TurnCommit(BaseModel):
     text_sha256: str = Field(
         pattern=r"^[0-9a-f]{64}$",
         description=(
-            "Lowercase hex SHA-256 of the UTF-8 committed text after whitespace normalisation "
-            "(split on any whitespace, join with one space). Admits one brain call within 30 s."
+            "Lowercase hex SHA-256 of the UTF-8 canonical committed text (NFC, whitespace "
+            "runs collapsed to one space, trimmed; fixtures in ptt-canonical.json). Admits "
+            "one brain call within 30 s."
         ),
     )
 
 
-class _TurnRequest(RootModel[_TurnMode | _TurnCommit]):
-    root: _TurnMode | _TurnCommit = Field(discriminator="action")
+class _TurnCancel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["cancel"]
+    turn_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="Withdraw this turn's pending commit; it then admits no brain call.",
+    )
+
+
+class _TurnRequest(RootModel[_TurnMode | _TurnCommit | _TurnCancel]):
+    root: _TurnMode | _TurnCommit | _TurnCancel = Field(discriminator="action")
 
 
 class _TurnResponse(BaseModel):

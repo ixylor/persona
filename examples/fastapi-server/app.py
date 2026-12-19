@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import hmac
+import json
 import os
+import time
+from collections import deque
 from pathlib import Path
 
+import httpx
 from brains import get_brain
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from ixylor_persona import PersonaServer
+from ixylor_persona.config import Persona, load_personas
+from ixylor_persona.marker import placeholder
 from ixylor_persona.testing import FakeProviderAdapter
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,11 +27,54 @@ PERSONAS = Path(__file__).parent / "personas"
 REQUIRED_REAL = (
     "ANAM_API_KEY",
     "TAVUS_API_KEY",
+    "TAVUS_PAL_ID",
     "PERSONA_BRAIN_SECRET",
     "PERSONA_TAVUS_CALLBACK_SECRET",
     "PERSONA_PUBLIC_BASE_URL",
     "ANAM_LLM_ID",
+    "PERSONA_DEMO_ACCESS_KEY",
 )
+FAKE_BRAIN_SECRET = "fake-brain-secret"
+"""Fixed secret of fake mode only: no provider exists, nothing is paid, nothing is protected."""
+ACCESS_HEADER = "X-Demo-Access-Key"
+MODE_HEADER = "X-Demo-Expected-Mode"
+SESSIONS_PER_WINDOW = 5
+WINDOW_SECONDS = 60.0
+
+
+class _Say(BaseModel):
+    """What a user said to the fake provider."""
+
+    text: str = Field(min_length=1, max_length=4000)
+
+
+class _RateLimit:
+    """Sliding-window limit of session creations per client address (single process)."""
+
+    def __init__(self, limit: int, window: float) -> None:
+        self._limit = limit
+        self._window = window
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, key: str, now: float) -> bool:
+        hits = self._hits.setdefault(key, deque())
+        while hits and now - hits[0] > self._window:
+            hits.popleft()
+        if len(hits) >= self._limit:
+            return False
+        hits.append(now)
+        return True
+
+
+def _personas(mode: str) -> list[Persona]:
+    """Load the example personas; in real mode the Tavus PAL id comes from the environment."""
+    personas = load_personas(PERSONAS)
+    pal_id = os.getenv("TAVUS_PAL_ID")
+    if mode == "real" and pal_id:
+        for persona in personas:
+            if persona.providers.tavus is not None:
+                persona.providers.tavus.pal_id = pal_id
+    return personas
 
 
 def create_app() -> FastAPI:
@@ -31,18 +82,36 @@ def create_app() -> FastAPI:
     mode = os.getenv("PERSONA_MODE", "fake")
     if mode not in ("fake", "real"):
         raise ValueError("PERSONA_MODE must be fake or real")
+    limiter = _RateLimit(SESSIONS_PER_WINDOW, WINDOW_SECONDS)
+    access_key = os.getenv("PERSONA_DEMO_ACCESS_KEY", "")
+
+    async def authorize(request: Request) -> dict[str, object] | None:
+        """Admit a session only for this demo's mode, its access key and within the rate limit."""
+        if request.headers.get(MODE_HEADER) != mode:
+            # The page believes the server runs another mode: never start (paid) sessions.
+            return None
+        if mode == "real":
+            given = request.headers.get(ACCESS_HEADER, "")
+            if not hmac.compare_digest(given.encode(), access_key.encode()):
+                return None
+        client = request.client.host if request.client else "unknown"
+        if not limiter.allow(client, time.monotonic()):
+            raise HTTPException(429, detail={"error": "rate_limited"})
+        return {"demo": mode}
+
     shared: dict[str, object] = {
-        "personas": PERSONAS,
+        "personas": _personas(mode),
         "brain": get_brain(os.getenv("PERSONA_BRAIN", "demo")),
         "max_concurrent_sessions": 1,
         "dev_mode": False,
         "log_json": os.getenv("PERSONA_LOG_JSON") == "1",
+        "authorize": authorize,
     }
     if mode == "fake":
         server = PersonaServer(
             **shared,
             public_base_url="http://localhost:8000",
-            brain_secret="fake-brain-secret",
+            brain_secret=FAKE_BRAIN_SECRET,
             adapters={"anam": FakeProviderAdapter("anam"), "tavus": FakeProviderAdapter("tavus")},
         )
     else:
@@ -68,10 +137,54 @@ def create_app() -> FastAPI:
     )
 
     @app.get("/persona-example/config")
-    async def config() -> dict[str, str]:
-        return {"mode": mode}
+    async def config() -> dict[str, object]:
+        return {"mode": mode, "access_key_required": mode == "real"}
+
+    if mode == "fake":
+
+        @app.post("/persona-example/fake-provider/{session_id}/respond")
+        async def fake_respond(session_id: str, body: _Say) -> dict[str, str]:
+            """Stand-in for a provider's LLM call: ask the SDK brain route, as Anam/Tavus do.
+
+            The reply passes the same gate as real provider calls (push-to-talk commits,
+            session status), so the browser demo exercises it end to end.
+            """
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://internal") as c:
+                response = await c.post(
+                    "/persona/brain/chat/completions",
+                    headers={"Authorization": f"Bearer {FAKE_BRAIN_SECRET}"},
+                    json={
+                        "model": "fake",
+                        "stream": True,
+                        "messages": [
+                            {"role": "system", "content": placeholder(session_id)},
+                            {"role": "user", "content": body.text},
+                        ],
+                    },
+                )
+            if response.status_code != 200:
+                raise HTTPException(response.status_code, detail={"error": "brain_refused"})
+            return {"text": _stream_text(response.text).strip()}
 
     return app
+
+
+def _stream_text(stream: str) -> str:
+    """Concatenate the content deltas of an OpenAI-style server-sent event stream."""
+    parts: list[str] = []
+    for line in stream.splitlines():
+        if not line.startswith("data: ") or line == "data: [DONE]":
+            continue
+        try:
+            chunk = json.loads(line[6:])
+        except ValueError:
+            continue
+        for choice in chunk.get("choices", []) if isinstance(chunk, dict) else []:
+            content = choice.get("delta", {}).get("content") if isinstance(choice, dict) else None
+            if isinstance(content, str):
+                parts.append(content)
+    return "".join(parts)
 
 
 app = create_app()

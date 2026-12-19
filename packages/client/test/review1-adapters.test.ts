@@ -57,6 +57,28 @@ describe('Tavus Daily call ownership (H6)', () => {
     await adapter.stop();
   });
 
+  it('refuses to take over a Daily call another live persona room is using (N15)', async () => {
+    const first = createDailySdkMock();
+    const live = new TavusAdapter(() =>
+      Promise.resolve({ default: first.factory } as unknown as DailyModule),
+    );
+    void live.start(tavusCredentials, conformanceContext().context).catch(() => undefined);
+    await flush();
+    const second = createDailySdkMock();
+    vi.spyOn(second.factory, 'getCallInstance').mockReturnValue(first.call as DailyCall);
+    const create = vi.spyOn(second.factory, 'createCallObject');
+    const next = new TavusAdapter(() =>
+      Promise.resolve({ default: second.factory } as unknown as DailyModule),
+    );
+    await expect(next.start(tavusCredentials, conformanceContext().context)).rejects.toMatchObject({
+      code: 'daily_call_conflict',
+    });
+    expect(first.left).toBe(false);
+    expect(first.destroyed).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    await next.stop();
+    await live.stop();
+  });
   it('replaces a Daily call this SDK created and never released', async () => {
     const first = createDailySdkMock();
     const leftover = new TavusAdapter(() =>
@@ -66,6 +88,10 @@ describe('Tavus Daily call ownership (H6)', () => {
     const starting = leftover.start(tavusCredentials, firstMedia.context);
     await flush();
     void starting.catch(() => undefined); // never reaches a first frame in this test
+    // Its stop hangs on leave (e.g. a network drop): the call is left behind, still owned.
+    vi.spyOn(first.call as DailyCall, 'leave').mockReturnValueOnce(new Promise(() => undefined));
+    void leftover.stop();
+    await flush();
     const second = createDailySdkMock();
     vi.spyOn(second.factory, 'getCallInstance').mockReturnValue(first.call as DailyCall);
     const create = vi.spyOn(second.factory, 'createCallObject');
@@ -78,7 +104,6 @@ describe('Tavus Daily call ownership (H6)', () => {
     expect(first.destroyed).toBe(true);
     expect(create).toHaveBeenCalledOnce();
     await next.stop();
-    await leftover.stop();
   });
 });
 

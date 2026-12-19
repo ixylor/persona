@@ -19,7 +19,7 @@ from test_server import FakeAdapter, brain_body, client, create, fixture
 
 from ixylor_persona import BrainContext, PersonaServer
 from ixylor_persona.brain import handle_brain
-from ixylor_persona.config import load_personas
+from ixylor_persona.config import Persona, load_personas
 from ixylor_persona.models import Session
 from ixylor_persona.providers.anam import AnamAdapter
 from ixylor_persona.providers.tavus import TavusAdapter
@@ -33,8 +33,17 @@ URL = "/persona/brain/chat/completions"
 class _OwnedAnam(AnamAdapter):
     """Real Anam adapter whose ownership check is stubbed (tested in test_blockers/test_ownership)."""
 
+    latest_key: str | None = None
+
+    async def start(self, session: Session, persona: Persona) -> dict[str, str]:
+        self.latest_key = session.attempt_key()
+        return await super().start(session, persona)
+
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         return True
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        return self.latest_key
 
 
 class CopyingStore(InMemoryStore):
@@ -335,10 +344,13 @@ async def test_unknown_session_marker_returns_404() -> None:
 
 
 @pytest.mark.asyncio
-async def test_perception_tags_are_removed() -> None:
-    app, _, _, _, seen, _ = fixture()
+async def test_perception_tags_are_removed_on_tavus() -> None:
+    app, server, _, _, seen, _ = fixture()
     async with client(app) as c:
         sid = (await create(c))["session_id"]
+        session = await server.store.get(sid)
+        assert session is not None
+        session.provider = "tavus"  # only Tavus adds perception blocks
         await c.post(
             URL,
             json=brain_body(

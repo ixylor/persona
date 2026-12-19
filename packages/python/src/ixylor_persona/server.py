@@ -54,6 +54,12 @@ _PTT_COMMIT_SECONDS = 30
 """A push-to-talk commit admits one brain call within this many seconds of its receipt."""
 _PTT_MAX_COMMITS = 8
 """Pending commits kept per session; the oldest is dropped beyond this."""
+_START_EXPIRY_SECONDS = 120
+"""A session still ``starting`` this long after creation has no live creator: end it."""
+_DISCOVERY_INTERVAL_SECONDS = 30
+"""Least time between provider listings run to find attempts whose provider id is unknown."""
+_LIVE_STOP_STATES = ("none", "pending", "failed")
+"""Attempt stop states that may still cost money (and count against the budget)."""
 
 
 def _hash_token(token: str) -> str:
@@ -68,6 +74,10 @@ def _bearer(request: Request) -> str:
 
 class _DeadlineReachedError(Exception):
     """The session's absolute deadline leaves too little time for a provider attempt."""
+
+
+class _BudgetExceededError(Exception):
+    """Another provider attempt would exceed ``max_concurrent_sessions`` outstanding attempts."""
 
 
 class _SessionLocks:
@@ -97,6 +107,9 @@ class _SessionLocks:
 class _Create(BaseModel):
     persona: str
     metadata: dict[str, object] = Field(default_factory=dict)
+    input_mode: InputMode | None = None
+    """Initial input mode; the persona's ``input.mode`` when omitted. Set before the provider
+    starts, so a push-to-talk session never admits an uncommitted brain call."""
 
 
 class _Failover(BaseModel):
@@ -136,7 +149,14 @@ class _CommitAction(BaseModel):
     text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-_TurnAction = Annotated[_ModeAction | _CommitAction, Field(discriminator="action")]
+class _CancelAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["cancel"]
+    turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
+_TurnAction = Annotated[_ModeAction | _CommitAction | _CancelAction, Field(discriminator="action")]
 
 
 AuthHook = Callable[[Request], Awaitable[dict[str, object] | None]]
@@ -217,7 +237,21 @@ class PersonaServer:
         self._clock = clock
         self._heartbeat_timeout_seconds = heartbeat_timeout_seconds
         self._max_concurrent_sessions = max_concurrent_sessions
-        self._create_lock = asyncio.Lock()
+        # Serializes "count outstanding attempts + reserve one" across all sessions.
+        # Always taken after a session lock, never before (lock order: session, then budget).
+        self._budget_lock = asyncio.Lock()
+        self._last_discovery: datetime | None = None
+        if authorize is None and adapters is None and (anam_api_key or tavus_api_key):
+            _log.warning(
+                "No authorize hook: anyone who can reach POST /sessions can start paid "
+                "provider sessions. Pass authorize= to require application auth.",
+                extra={
+                    "event": "security.authorize_missing",
+                    "session_id": None,
+                    "provider": None,
+                    "attempt": None,
+                },
+            )
         self._stop_retry_delays: tuple[float, ...] = (0.5, 1.0, 2.0)
         self._shutdown_timeout_seconds = _SHUTDOWN_TIMEOUT_SECONDS
         self._loop_tasks: set[asyncio.Task[None]] = set()
@@ -284,30 +318,32 @@ class PersonaServer:
             persona = self.personas.get(payload.persona)
             if persona is None:
                 raise HTTPException(404, detail={"error": "persona_not_found"})
-            async with self._create_lock:
-                if len(await self.store.list_active()) >= self._max_concurrent_sessions:
-                    return JSONResponse({"error": "budget_exceeded"}, status_code=429)
-                sid = "ps_" + uuid.uuid4().hex[:26]
-                metadata = (
-                    {**payload.metadata, "auth": auth} if self._authorize else payload.metadata
-                )
-                token = secrets.token_urlsafe(32)
-                session = Session(sid, persona, persona.failover.order[0], metadata)
-                session.client_token_hash = _hash_token(token)
-                session.input_mode = persona.input.mode
-                session.status = "starting"
-                now = self._clock()
-                session.created_at = session.last_heartbeat_at = now
-                session.deadline_at = now + timedelta(seconds=persona.max_session_seconds)
-                # Hold the session lock while the provider starts, so the watchdog and /end
-                # wait for the start and then act on the provider session it created.
-                async with self._locks.hold(sid):
-                    await self.store.create(session)
-                    self._log("session.created", session)
-                    failures: list[dict[str, str]] = []
+            # Fast path only; the authoritative check reserves each attempt in _start().
+            if await self._outstanding() >= self._max_concurrent_sessions:
+                return JSONResponse({"error": "budget_exceeded"}, status_code=429)
+            sid = "ps_" + uuid.uuid4().hex[:26]
+            metadata = {**payload.metadata, "auth": auth} if self._authorize else payload.metadata
+            token = secrets.token_urlsafe(32)
+            session = Session(sid, persona, persona.failover.order[0], metadata)
+            session.client_token_hash = _hash_token(token)
+            session.input_mode = payload.input_mode or persona.input.mode
+            session.status = "starting"
+            now = self._clock()
+            session.created_at = session.last_heartbeat_at = now
+            session.deadline_at = now + timedelta(seconds=persona.max_session_seconds)
+            # Hold the session lock while the provider starts, so the watchdog and /end
+            # wait for the start and then act on the provider session it created.
+            async with self._locks.hold(sid):
+                await self.store.create(session)
+                self._log("session.created", session)
+                failures: list[dict[str, str]] = []
+                try:
                     for provider in persona.failover.order:
                         try:
                             grant = await self._start(session, provider)
+                        except _BudgetExceededError:
+                            await self._end_unstarted(session)
+                            return JSONResponse({"error": "budget_exceeded"}, status_code=429)
                         except Exception as exc:  # noqa: BLE001 - classify provider failures
                             kind = self._adapters[provider].classify_error(exc)
                             failures.append({"provider": provider, "code": kind})
@@ -325,10 +361,13 @@ class PersonaServer:
                         if self._on_event:
                             await self._on_event(sid, "started")
                         return {**grant.__dict__, "client_token": token}
-                    session.status = "ended"
-                    self._refresh_cleanup(session)
-                    await self.store.update(session)
-                raise HTTPException(502, detail={"error": "providers_failed", "details": failures})
+                except asyncio.CancelledError:
+                    # The request was cancelled mid-start: the record must not stay "starting"
+                    # and any provider attempt it made stays tracked until it is stopped.
+                    await asyncio.shield(self._end_unstarted(session))
+                    raise
+                await self._end_unstarted(session)
+            raise HTTPException(502, detail={"error": "providers_failed", "details": failures})
 
         @router.post("/sessions/{sid}/heartbeat")
         async def heartbeat(sid: str, request: Request) -> dict[str, bool]:
@@ -386,6 +425,9 @@ class PersonaServer:
                             await self._on_event(sid, "failover")
                         self._log("failover.completed", session)
                         return {**grant.__dict__, "client_token": token}
+                    except _BudgetExceededError as exc:
+                        self._log("failover.budget_exceeded", session, level=logging.WARNING)
+                        raise HTTPException(429, detail={"error": "budget_exceeded"}) from exc
                     except Exception as exc:  # noqa: BLE001 - adapter classification handles provider failures
                         _log.warning(
                             "Failover credential creation failed for %s: %s",
@@ -417,13 +459,12 @@ class PersonaServer:
                 anam_attempts = [a for a in session.attempts if a.provider == "anam"]
                 if any(a.provider_session_id == provider_id for a in anam_attempts):
                     return {"ok": True}
-                target = next(
-                    (a for a in reversed(anam_attempts) if a.provider_session_id is None), None
-                )
-                if target is None:
+                if not any(a.provider_session_id is None for a in anam_attempts):
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
                 try:
-                    owned = await self._adapters["anam"].verify_owner(provider_id, sid)
+                    # The provider's own marker names the attempt; the browser's word is
+                    # never used to pick one (a late id must not bind to a newer attempt).
+                    key = await self._adapters["anam"].owned_attempt(provider_id, sid)
                 except Exception as exc:
                     self._log(
                         "provider_session.unverifiable",
@@ -433,7 +474,7 @@ class PersonaServer:
                         error_class=type(exc).__name__,
                     )
                     raise HTTPException(503, detail={"error": "ownership_unverifiable"}) from exc
-                if not owned:
+                if key is None:
                     self._log(
                         "security.provider_session.foreign_rejected",
                         session,
@@ -441,7 +482,24 @@ class PersonaServer:
                         level=logging.WARNING,
                     )
                     raise HTTPException(403, detail={"error": "not_owned"})
+                target = next((a for a in anam_attempts if a.key == key), None)
+                if target is None:
+                    # Ours by both marks, yet no attempt of this session carries the key, so
+                    # it cannot be the live attempt: stop it (the sweeper retries on failure).
+                    self._log("provider_session.unknown_attempt", session, provider="anam")
+                    await self._stop_stray(session.id, "anam", provider_id)
+                    return {"ok": True}
+                if target.provider_session_id is not None:
+                    self._log(
+                        "provider_session.binding_conflict",
+                        session,
+                        provider="anam",
+                        level=logging.WARNING,
+                    )
+                    raise HTTPException(409, detail={"error": "provider_mismatch"})
                 target.provider_session_id = provider_id
+                if target.stop_state == "abandoned":
+                    target.stop_state = "pending"  # it exists after all: stop it
                 is_current = target is session.attempts[-1] and session.status != "ended"
                 if not is_current or target.stop_state != "none":
                     await self._stop_attempt(session, target, target.end_reason or "superseded")
@@ -470,6 +528,11 @@ class PersonaServer:
                     session.input_mode = payload.mode
                     if payload.mode == "hands_free":
                         session.ptt_commits = []
+                elif isinstance(payload, _CancelAction):
+                    # The browser withdrew a commit it could not deliver: it must admit nothing.
+                    session.ptt_commits = [
+                        c for c in session.ptt_commits if c.turn_id != payload.turn_id
+                    ]
                 elif session.input_mode == "push_to_talk":
                     now = self._clock()
                     kept = [
@@ -646,12 +709,15 @@ class PersonaServer:
             raise HTTPException(401, detail={"error": "unauthorized"})
         return session
 
-    async def _consume_commit(self, sid: str, text_sha256: str) -> bool:
-        """Consume one unexpired push-to-talk commit matching ``text_sha256``, atomically."""
+    async def _consume_commit(self, sid: str, text_sha256: str) -> str | None:
+        """Consume one unexpired push-to-talk commit matching ``text_sha256``, atomically.
+
+        Returns the commit's ``turn_id``, or ``None`` when no commit admits the call.
+        """
         async with self._locks.hold(sid):
             session = await self.store.get(sid)
             if session is None or session.status == "ended":
-                return False
+                return None
             now = self._clock()
             match = next(
                 (
@@ -662,12 +728,12 @@ class PersonaServer:
                 None,
             )
             if match is None:
-                return False
+                return None
             session.ptt_commits = [
                 c for c in session.ptt_commits if c is not match and c.expires_at > now
             ]
             await self.store.update(session)
-            return True
+            return match.turn_id
 
     async def _live(self, sid: str) -> Session:
         session = await self.store.get(sid)
@@ -682,6 +748,35 @@ class PersonaServer:
             return session.persona.max_session_seconds
         return int((session.deadline_at - self._clock()).total_seconds())
 
+    async def _outstanding(self) -> int:
+        """Provider attempts that may still cost money, across every tracked session.
+
+        Counts each attempt that is live or whose stop is not confirmed (including attempts
+        whose provider id is not known yet), not SDK sessions: a session that switched
+        providers while an old attempt is still unstopped holds two units of budget.
+        """
+        return sum(
+            1
+            for session in await self.store.list_active()
+            for attempt in session.attempts
+            if attempt.stop_state in _LIVE_STOP_STATES
+        )
+
+    async def _reserve(self, session: Session, provider: ProviderName) -> Attempt:
+        """Record a new attempt before the provider is asked to create anything.
+
+        Atomic across sessions: the budget is checked and the attempt persisted under one
+        lock, so concurrent creates and failovers can never overshoot it. The recorded
+        attempt is the recoverable intent; cleanup finds it even if the request dies.
+        """
+        async with self._budget_lock:
+            if await self._outstanding() >= self._max_concurrent_sessions:
+                raise _BudgetExceededError
+            attempt = Attempt(provider, started_at=self._clock())
+            session.attempts.append(attempt)
+            await self.store.update(session)
+            return attempt
+
     async def _start(self, session: Session, provider: ProviderName) -> SessionGrant:
         seconds = min(self._seconds_left(session), session.persona.max_session_seconds)
         if seconds < _MIN_PROVIDER_SECONDS:
@@ -691,15 +786,24 @@ class PersonaServer:
             if seconds == session.persona.max_session_seconds
             else session.persona.model_copy(update={"max_session_seconds": seconds})
         )
+        attempt = await self._reserve(session, provider)
         self._log("provider.start.requested", session, provider=provider)
         try:
             credentials = await self._adapters[provider].start(session, persona)
         except AmbiguousStartError as exc:
-            await self._compensate_start(session, provider, exc)
+            await self._compensate_start(session, attempt, exc)
+            raise
+        except asyncio.CancelledError:
+            await asyncio.shield(self._start_cancelled(session, attempt))
+            raise
+        except Exception:
+            # A definite provider answer: nothing was created, so nothing stays reserved.
+            session.attempts.remove(attempt)
+            await self.store.update(session)
             raise
         session.provider = provider
-        provider_id = credentials.get("conversation_id")
-        session.attempts.append(Attempt(provider, provider_id, started_at=self._clock()))
+        attempt.provider_session_id = credentials.get("conversation_id")
+        attempt.started_at = self._clock()
         order = session.persona.failover.order
         grant = SessionGrant(
             session.id,
@@ -711,7 +815,7 @@ class PersonaServer:
             {
                 "start_timeout_ms": session.persona.failover.start_timeout_ms,
                 "media_stall_ms": session.persona.failover.media_stall_ms,
-                "input_mode": session.persona.input.mode,
+                "input_mode": session.input_mode,
                 "camera_to_provider": session.persona.input.camera_to_provider,
                 "ptt": self._ptt_config(session.persona),
             },
@@ -722,49 +826,101 @@ class PersonaServer:
         self._log("provider.start.ok", session)
         return grant
 
+    async def _start_cancelled(self, session: Session, attempt: Attempt) -> None:
+        """Keep a cancelled start's attempt tracked until it is proven stopped.
+
+        An Anam attempt is only a session token that never reached a browser, so no Anam
+        session can exist for it. Any other provider may have created a session: it stays
+        ``pending`` until the sweeper finds it by its marks (or it can no longer exist).
+        """
+        attempt.end_reason = "start_cancelled"
+        if attempt.provider == "anam" and attempt.provider_session_id is None:
+            attempt.stop_state = "abandoned"
+            attempt.ended_at = self._clock()
+        else:
+            attempt.stop_state = "pending"
+        self._log("provider.start.cancelled", session, provider=attempt.provider)
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+
+    async def _end_unstarted(self, session: Session) -> None:
+        """End a session whose start never succeeded; unconfirmed attempts keep it tracked."""
+        if session.status != "starting":
+            return
+        session.status = "ended"
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+
     async def _compensate_start(
-        self, session: Session, provider: ProviderName, exc: AmbiguousStartError
+        self, session: Session, attempt: Attempt, exc: AmbiguousStartError
     ) -> None:
         """Stop a provider session that a failed start may have created.
 
-        A known id is recorded as an attempt before anything else, so a failed stop is
-        retried by the sweeper. Without an id, the provider is asked for open sessions that
-        carry this sid's ownership marks.
+        The attempt was recorded before the provider call. A returned id binds to it at once;
+        otherwise the provider is asked for an open session carrying this attempt's marks.
+        Until one is found and stopped the attempt stays ``pending``: it keeps the session
+        tracked and counted against the budget, and the sweeper keeps looking for it.
         """
-        known = {a.provider_session_id for a in session.attempts}
-        found: list[str] = []
+        attempt.end_reason = "start_failed"
+        attempt.stop_state = "pending"
         if exc.provider_session_id is not None:
-            found.append(exc.provider_session_id)
+            attempt.provider_session_id = exc.provider_session_id
         else:
             try:
-                listed = await self._adapters[provider].list_active()
-            except Exception as list_exc:  # noqa: BLE001 - the orphan sweeper retries later
+                listed = await self._adapters[attempt.provider].list_active()
+            except Exception as list_exc:  # noqa: BLE001 - the sweeper retries discovery
                 self._log(
                     "provider.start.unreconciled",
                     session,
-                    provider=provider,
+                    provider=attempt.provider,
                     level=logging.ERROR,
                     error_class=type(list_exc).__name__,
                 )
                 listed = []
-            found.extend(
-                str(item["provider_session_id"])
-                for item in listed
-                if item.get("session_id") == session.id
-                and isinstance(item.get("provider_session_id"), str)
+            attempt.provider_session_id = next(
+                (
+                    str(item["provider_session_id"])
+                    for item in listed
+                    if item.get("session_id") == session.id
+                    and item.get("attempt_key") == attempt.key
+                    and isinstance(item.get("provider_session_id"), str)
+                ),
+                None,
             )
-        for provider_id in found:
-            if provider_id in known:
-                continue
-            attempt = Attempt(provider, provider_id, started_at=self._clock())
-            attempt.end_reason = "start_failed"
-            session.attempts.append(attempt)
+        await self.store.update(session)  # persist the intent before the stop call
+        if attempt.provider_session_id is not None:
             self._log(
-                "provider.start.compensated", session, provider=provider, level=logging.WARNING
+                "provider.start.compensated",
+                session,
+                provider=attempt.provider,
+                level=logging.WARNING,
             )
             await self._stop_attempt(session, attempt, "start_failed")
+        else:
+            self._log(
+                "provider.start.unreconciled",
+                session,
+                provider=attempt.provider,
+                level=logging.ERROR,
+            )
         self._refresh_cleanup(session)
         await self.store.update(session)
+
+    async def _stop_stray(self, sid: str, provider: ProviderName, provider_session_id: str) -> None:
+        """Stop a provider session proven ours that matches no attempt of its session.
+
+        Not recorded as an attempt (attempt numbers stay stable); a failed stop is logged and
+        the next provider listing finds the session again.
+        """
+        extra = {"session_id": sid, "provider": provider, "attempt": None}
+        try:
+            await self._adapters[provider].stop(provider_session_id)
+        except Exception as exc:  # noqa: BLE001 - retried by the next listing
+            self._log_failure("sweeper.orphan_stop_failed", exc, session_id=sid, provider=provider)
+            return
+        _log.warning("sweeper.orphan_ended", extra={"event": "sweeper.orphan_ended", **extra})
+        if self._on_event:
+            await self._on_event(None, "orphan_ended")
 
     @staticmethod
     def _ptt_config(persona: Persona) -> dict[str, object]:
@@ -801,8 +957,9 @@ class PersonaServer:
         """Stop one provider attempt with bounded retries; True once the stop is confirmed.
 
         ``ended_at`` is recorded only on confirmation. A failed stop stays ``failed`` and is
-        retried by the sweeper; an Anam attempt whose id is not known yet stays ``pending``
-        until the browser registers it or the provider-side caps make it impossible to exist.
+        retried by the sweeper; an attempt whose provider id is not known yet stays ``pending``
+        until it is registered or found by its marks, or the provider-side caps make it
+        impossible to exist.
         """
         if attempt.stop_state in ("confirmed", "abandoned"):
             return True
@@ -856,21 +1013,28 @@ class PersonaServer:
         )
 
     async def _settle_stops(self, session: Session) -> Literal["confirmed", "pending"]:
-        """Retry unconfirmed stops of every attempt; give up only when one cannot exist."""
+        """Retry unconfirmed stops of every attempt; give up only when one cannot exist.
+
+        An attempt is settled when its session ended, when it is not the current attempt, or
+        when its stop was already requested. Without a provider id it stays ``pending`` (the
+        browser may still register it, or a provider listing find it by its marks) until the
+        provider-side caps make it impossible to exist, then it is ``abandoned``.
+        """
         now = self._clock()
+        horizon = timedelta(seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60)
         for attempt in session.attempts:
             if attempt.stop_state in ("confirmed", "abandoned"):
                 continue
-            if session.status == "ended" or attempt is not session.attempts[-1]:
-                if attempt.provider_session_id is None and attempt.provider == "anam":
-                    horizon = timedelta(
-                        seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60
-                    )
-                    if now - attempt.started_at > horizon:
-                        attempt.stop_state = "abandoned"
-                        attempt.ended_at = now
-                        self._log("provider.stop.abandoned_unbound", session, provider="anam")
-                        continue
+            if (
+                session.status == "ended"
+                or attempt is not session.attempts[-1]
+                or attempt.stop_state != "none"
+            ):
+                if attempt.provider_session_id is None and now - attempt.started_at > horizon:
+                    attempt.stop_state = "abandoned"
+                    attempt.ended_at = now
+                    self._log("provider.stop.abandoned_unbound", session, provider=attempt.provider)
+                    continue
                 await self._stop_attempt(session, attempt, attempt.end_reason or "cleanup")
         self._refresh_cleanup(session)
         await self.store.update(session)
@@ -940,12 +1104,24 @@ class PersonaServer:
         """End sessions with a lost heartbeat or past their deadline; retry unconfirmed stops.
 
         Each session is handled in isolation: one failing session never blocks the rest.
+        When an attempt that must be stopped has no provider id yet, the providers are listed
+        (at most every 30 s) so it can be found by its marks and stopped.
         """
         for session in await self.store.list_active():
             try:
                 await self._sweep_session(session.id)
             except Exception as exc:  # noqa: BLE001 - keep sweeping the other sessions
                 self._log_failure("sweeper.session.failed", exc, session_id=session.id)
+        now = self._clock()
+        due = self._last_discovery is None or (
+            (now - self._last_discovery).total_seconds() >= _DISCOVERY_INTERVAL_SECONDS
+        )
+        if due and any(
+            attempt.provider_session_id is None and attempt.stop_state in ("pending", "failed")
+            for session in await self.store.list_active()
+            for attempt in session.attempts
+        ):
+            await self._sweep_orphans()
 
     async def _sweep_session(self, sid: str) -> None:
         async with self._locks.hold(sid):
@@ -953,44 +1129,43 @@ class PersonaServer:
             if current is None:
                 return
             now = self._clock()
-            if current.status == "active":
-                reason = None
+            reason = None
+            if current.status == "starting":
+                # The creator holds this lock for the whole start, so a record still starting
+                # here has no live creator (cancelled or crashed): end it and clean up.
+                if (now - current.created_at).total_seconds() > _START_EXPIRY_SECONDS:
+                    reason = "start_expired"
+            elif current.status == "active":
                 if current.deadline_at is not None and now >= current.deadline_at:
                     reason = "deadline"
                 elif (
                     now - current.last_heartbeat_at
                 ).total_seconds() > self._heartbeat_timeout_seconds:
                     reason = "heartbeat_lost"
-                if reason is not None:
-                    if reason == "heartbeat_lost":
-                        self._log("watchdog.heartbeat_lost", current, level=logging.WARNING)
-                    await self._runs.cancel_session(sid)
-                    await self._mark_ended(current, reason)
-                    self._log("session.ended", current, reason=reason)
-                    if self._on_event:
-                        await self._on_event(current.id, "ended")
+            if reason is not None:
+                if reason == "heartbeat_lost":
+                    self._log("watchdog.heartbeat_lost", current, level=logging.WARNING)
+                await self._runs.cancel_session(sid)
+                await self._mark_ended(current, reason)
+                self._log("session.ended", current, reason=reason)
+                if self._on_event:
+                    await self._on_event(current.id, "ended")
             if current.status == "ended" or current.needs_cleanup:
                 await self._settle_stops(current)
 
     async def _sweep_orphans(self) -> None:
-        """End stale provider sessions that this SDK provably created but no longer tracks.
+        """Reconcile every owned provider session with the store; stop what must not run.
 
         Adapters return only sessions carrying both SDK ownership marks, so other apps'
-        sessions on a shared account are never touched. An untracked session younger than
-        the longest session cap plus a grace period may belong to another server instance
-        using the same keys, so it is only logged; provider-side caps end it anyway.
+        sessions on a shared account are never touched. A listed session of a session this
+        store knows is matched to its attempt by provider id, or by the attempt key in its
+        marker (binding an attempt whose id was never registered), and is stopped unless it
+        is the live attempt of an active session. A listed session of an unknown SDK session
+        younger than the longest session cap plus a grace period may belong to another server
+        instance using the same keys, so it is only logged; provider-side caps end it anyway.
         Providers and sessions are isolated: one failure never stops the other cleanups.
         """
-        active = await self.store.list_active()
-        known = {
-            attempt.provider_session_id
-            for session in active
-            for attempt in session.attempts
-            if attempt.ended_at is None
-        }
-        # Anam's provider id is learned only once the browser reports it, so also match
-        # on our own session id, which the ownership marker always carries.
-        known_sessions = {session.id for session in active}
+        self._last_discovery = self._clock()
         stale_after = max(p.max_session_seconds for p in self.personas.values()) + 120
         now = self._clock()
         for provider, adapter in self._adapters.items():
@@ -1001,42 +1176,94 @@ class PersonaServer:
                 continue
             for item in listed:
                 identifier = item.get("provider_session_id")
-                created = item.get("created_at")
-                if (
-                    not isinstance(identifier, str)
-                    or identifier in known
-                    or item.get("session_id") in known_sessions
-                ):
+                if not isinstance(identifier, str):
                     continue
-                extra = {
-                    "session_id": item.get("session_id"),
-                    "provider": provider,
-                    "attempt": None,
-                }
+                sid = item.get("session_id")
+                key = item.get("attempt_key")
+                tracked = (
+                    await self.store.get(sid)
+                    if isinstance(sid, str) and _SID.fullmatch(sid)
+                    else None
+                )
+                if tracked is not None:
+                    try:
+                        await self._reconcile_listed(
+                            tracked.id, provider, identifier, key if isinstance(key, str) else None
+                        )
+                    except Exception as exc:  # noqa: BLE001 - keep reconciling the rest
+                        self._log_failure(
+                            "sweeper.reconcile_failed",
+                            exc,
+                            session_id=tracked.id,
+                            provider=provider,
+                        )
+                    continue
+                created = item.get("created_at")
                 if (
                     not isinstance(created, datetime)
                     or (now - created).total_seconds() <= stale_after
                 ):
                     _log.info(
                         "sweeper.untracked_session",
-                        extra={"event": "sweeper.untracked_session", **extra},
+                        extra={
+                            "event": "sweeper.untracked_session",
+                            "session_id": sid,
+                            "provider": provider,
+                            "attempt": None,
+                        },
                     )
                     continue
-                try:
-                    await adapter.stop(identifier)
-                except Exception as exc:  # noqa: BLE001 - retried on the next pass
-                    self._log_failure(
-                        "sweeper.orphan_stop_failed",
-                        exc,
-                        session_id=item.get("session_id"),
-                        provider=provider,
-                    )
-                    continue
-                _log.warning(
-                    "sweeper.orphan_ended", extra={"event": "sweeper.orphan_ended", **extra}
+                await self._stop_stray(str(sid), provider, identifier)
+
+    async def _reconcile_listed(
+        self, sid: str, provider: ProviderName, identifier: str, key: str | None
+    ) -> None:
+        """Match one listed provider session of a tracked session to its attempt and act."""
+        async with self._locks.hold(sid):
+            session = await self.store.get(sid)
+            if session is None:
+                return
+            attempt = next(
+                (
+                    a
+                    for a in session.attempts
+                    if a.provider == provider and a.provider_session_id == identifier
+                ),
+                None,
+            )
+            if attempt is None and key is not None:
+                attempt = next(
+                    (
+                        a
+                        for a in session.attempts
+                        if a.provider == provider and a.key == key and a.provider_session_id is None
+                    ),
+                    None,
                 )
-                if self._on_event:
-                    await self._on_event(None, "orphan_ended")
+                if attempt is not None:
+                    attempt.provider_session_id = identifier
+                    if attempt.stop_state == "abandoned":
+                        attempt.stop_state = "pending"  # it exists after all: stop it
+                    self._log("sweeper.attempt_bound", session, provider=provider)
+            if attempt is None:
+                if key is None and session.status != "ended":
+                    # A marker without an attempt key could be the live attempt: keep it.
+                    self._log("sweeper.unkeyed_session", session, provider=provider)
+                    return
+                await self._stop_stray(sid, provider, identifier)
+                return
+            live = (
+                session.status != "ended"
+                and attempt is session.attempts[-1]
+                and attempt.stop_state == "none"
+            )
+            if live or attempt.stop_state == "confirmed":
+                # The live attempt keeps running; a confirmed stop may still be listed briefly.
+                await self.store.update(session)
+                return
+            await self._stop_attempt(session, attempt, attempt.end_reason or "reconciled")
+            self._refresh_cleanup(session)
+            await self.store.update(session)
 
     async def _run_loop(self, interval: float, work: Callable[[], Awaitable[None]]) -> None:
         while True:

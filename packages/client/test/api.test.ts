@@ -20,6 +20,11 @@ const grant: SessionGrant = {
 function reply(value: unknown, status = 200): Response {
   return { ok: status < 400, status, json: () => Promise.resolve(value) } as Response;
 }
+/** Request headers of one fetch call, as a plain object with lowercase names. */
+function sent(call: unknown[] | undefined): Record<string, string> {
+  const init = call?.[1] as RequestInit | undefined;
+  return Object.fromEntries(new Headers(init?.headers).entries());
+}
 let request: ReturnType<typeof vi.fn>;
 let api: Api;
 beforeEach(() => {
@@ -39,10 +44,13 @@ describe('typed session API', () => {
       '/persona/sessions',
       expect.objectContaining({
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Test': 'authorized' },
         body: JSON.stringify({ persona: 'coach', metadata: { source: 'test' } }),
       }),
     );
+    expect(sent(request.mock.calls[0])).toEqual({
+      'content-type': 'application/json',
+      'x-test': 'authorized',
+    });
   });
   it('posts encoded failover, provider-session, heartbeat and end routes', async () => {
     request.mockResolvedValue(reply(grant));
@@ -143,16 +151,58 @@ describe('typed session API', () => {
   ])('falls back to a keepalive end request when the beacon %s', async (_label, sendBeacon) => {
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: sendBeacon });
     await api.beacon('ps_1', 'tok-1');
-    expect(request).toHaveBeenCalledWith('/persona/sessions/ps_1/end', {
-      method: 'POST',
-      keepalive: true,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Test': 'authorized',
-        Authorization: 'Bearer tok-1',
-      },
-      body: JSON.stringify({ client_token: 'tok-1' }),
+    expect(request).toHaveBeenCalledWith(
+      '/persona/sessions/ps_1/end',
+      expect.objectContaining({
+        method: 'POST',
+        keepalive: true,
+        body: JSON.stringify({ client_token: 'tok-1' }),
+      }),
+    );
+    expect(sent(request.mock.calls[0])).toEqual({
+      'content-type': 'application/json',
+      'x-test': 'authorized',
+      authorization: 'Bearer tok-1',
     });
+  });
+  it('rejects when the keepalive fallback is refused by the server (N21)', async () => {
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: () => false });
+    request.mockResolvedValueOnce(reply({ detail: 'nope' }, 503));
+    await expect(api.beacon('ps_1', 'tok-1')).rejects.toMatchObject({
+      code: 'server_error',
+      status: 503,
+    });
+  });
+  it('replaces an application authorization header of any case with the session token (N21)', async () => {
+    const app = new Api('/persona', request as unknown as typeof fetch, () => ({
+      authorization: 'Bearer app-token',
+    }));
+    await app.end('ps_1', 'tok-1');
+    expect(sent(request.mock.calls[0]).authorization).toBe('Bearer tok-1');
+    await app.create('coach');
+    expect(sent(request.mock.calls[1]).authorization).toBe('Bearer app-token');
+  });
+  it('sends the input mode with create only when one is given (N5)', async () => {
+    await api.create('coach', undefined, 'push_to_talk');
+    const init = request.mock.calls[0]?.[1] as { body: string };
+    expect(JSON.parse(init.body)).toEqual({
+      persona: 'coach',
+      input_mode: 'push_to_talk',
+    });
+  });
+  it('validates the mode the server applied to a turn request (N6)', async () => {
+    request.mockResolvedValueOnce(reply({ ok: true, mode: 'push_to_talk' }));
+    await expect(api.turn('ps_1', { action: 'mode', mode: 'push_to_talk' })).resolves.toBe(
+      'push_to_talk',
+    );
+    request.mockResolvedValueOnce(reply({ ok: true }));
+    await expect(api.turn('ps_1', { action: 'mode', mode: 'push_to_talk' })).rejects.toMatchObject({
+      code: 'invalid_response',
+    });
+  });
+  it('maps a budget refusal to budget_exceeded', async () => {
+    request.mockResolvedValueOnce(reply({ detail: { error: 'budget_exceeded' } }, 429));
+    await expect(api.create('coach')).rejects.toMatchObject({ code: 'budget_exceeded' });
   });
   it('rejects with network_error when the keepalive fallback fails', async () => {
     Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: () => false });
@@ -170,9 +220,7 @@ describe('typed session API', () => {
     await api.providerSession('ps_1', 'anam', 'a1', 'tok-1');
     await api.heartbeat('ps_1', undefined, 'tok-1');
     await api.end('ps_1', 'tok-1');
-    const auth = request.mock.calls.map(
-      (call) => (call[1] as { headers: Record<string, string> }).headers.Authorization,
-    );
+    const auth = request.mock.calls.map((call) => sent(call).authorization);
     expect(auth).toEqual([
       undefined,
       'Bearer tok-1',

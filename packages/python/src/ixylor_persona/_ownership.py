@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from .marker import find_marker
+from .marker import find_marker_parts
 
 CLIENT_LABEL = "ixylor-persona"
 """Anam ``clientLabel`` stamped on every session token this SDK mints."""
@@ -30,10 +30,17 @@ def parse_time(value: object) -> datetime | None:
 
 
 def owned_tavus(entry: dict[str, object]) -> str | None:
-    """Return our session id if a Tavus conversation is ours, else ``None``.
+    """Return our session id if a Tavus conversation is ours, else ``None``."""
+    mark = owned_tavus_mark(entry)
+    return mark[0] if mark else None
+
+
+def owned_tavus_mark(entry: dict[str, object]) -> tuple[str, str | None] | None:
+    """Return ``(session_id, attempt_key)`` if a Tavus conversation is ours, else ``None``.
 
     Both marks must hold: ``conversation_name`` is a full SDK session id (Tavus may store the
     underscore as a space), and the ``conversational_context`` carries the marker for that id.
+    ``attempt_key`` names the provider attempt; it is ``None`` for markers without one.
     """
     name = entry.get("conversation_name")
     context = entry.get("conversational_context")
@@ -42,13 +49,20 @@ def owned_tavus(entry: dict[str, object]) -> str | None:
         name = name.replace(" ", "_")
     if not isinstance(name, str) or not _SESSION_ID.fullmatch(name):
         return None
-    if not isinstance(context, str) or find_marker(context) != name:
+    parts = find_marker_parts(context) if isinstance(context, str) else None
+    if parts is None or parts[0] != name:
         return None
-    return name
+    return parts
 
 
 def owned_anam(entry: dict[str, object]) -> str | None:
-    """Return our session id if an Anam session is ours, else ``None``.
+    """Return our session id if an Anam session is ours, else ``None``."""
+    mark = owned_anam_mark(entry)
+    return mark[0] if mark else None
+
+
+def owned_anam_mark(entry: dict[str, object]) -> tuple[str, str | None] | None:
+    """Return ``(session_id, attempt_key)`` if an Anam session is ours, else ``None``.
 
     Both marks must hold: ``clientLabel`` equals :data:`CLIENT_LABEL`, and the
     session's ``personaConfig.systemPrompt`` carries an SDK marker.
@@ -59,4 +73,4 @@ def owned_anam(entry: dict[str, object]) -> str | None:
     prompt = config.get("systemPrompt") if isinstance(config, dict) else None
     if not isinstance(prompt, str):
         return None
-    return find_marker(prompt)
+    return find_marker_parts(prompt)

@@ -7,7 +7,7 @@ from typing import Literal
 
 import httpx
 
-from .._ownership import CLIENT_LABEL, owned_anam, parse_time
+from .._ownership import CLIENT_LABEL, owned_anam, owned_anam_mark, parse_time
 from ..config import Persona
 from ..marker import placeholder
 from ..models import Session, TranscriptTurn
@@ -42,7 +42,7 @@ class AnamAdapter:
             "avatarId": cfg.avatar_id,
             "voiceId": cfg.voice_id,
             "llmId": self._llm_id,
-            "systemPrompt": placeholder(session.id),
+            "systemPrompt": placeholder(session.id, session.attempt_key()),
             "maxSessionLengthSeconds": persona.max_session_seconds,
             "skipGreeting": persona.greeting is None,
             # Replies come only from our brain; fillers would speak while PTT suppresses calls.
@@ -106,6 +106,21 @@ class AnamAdapter:
         response.raise_for_status()
         data = response.json()
         return isinstance(data, dict) and owned_anam(data) == session_id
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        """Return the attempt key Anam reports for a session proven ours for ``session_id``.
+
+        ``None`` means not ours (or a marker without an attempt key). HTTP errors, including
+        404, raise so the caller retries: Anam may not show a just-created session yet.
+        """
+        response = await self._client.get(
+            f"https://api.anam.ai/v1/sessions/{provider_session_id}",
+            headers={"Authorization": f"Bearer {self._key}"},
+        )
+        response.raise_for_status()
+        data = response.json()
+        mark = owned_anam_mark(data) if isinstance(data, dict) else None
+        return mark[1] if mark is not None and mark[0] == session_id else None
 
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         """Fetch a provider transcript when available."""
@@ -194,13 +209,14 @@ class AnamAdapter:
                 if created is not None and created < cutoff:
                     reached_cutoff = True
                     continue
-                session_id = owned_anam(entry)
+                mark = owned_anam_mark(entry)
                 identifier = entry.get("id")
-                if session_id and isinstance(identifier, str) and entry.get("endTime") is None:
+                if mark and isinstance(identifier, str) and entry.get("endTime") is None:
                     owned.append(
                         {
                             "provider_session_id": identifier,
-                            "session_id": session_id,
+                            "session_id": mark[0],
+                            "attempt_key": mark[1],
                             "created_at": created,
                         }
                     )

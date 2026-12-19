@@ -29,6 +29,19 @@ type Provider = 'anam' | 'tavus';
 type Failover = SessionEvents['failover'];
 type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
+/** Session options known before connecting. */
+export interface ConnectOptions {
+  /** Input mode from the first moment (a push-to-talk mic never opens before a hold). */
+  inputMode?: InputMode;
+  /** Devices chosen before connecting; empty ids mean the browser default. */
+  devices?: { mic?: string; camera?: string; speaker?: string };
+}
+/** Drop empty device ids (the "Default" choice). */
+function chosenDevices(devices: ConnectOptions['devices']): ConnectOptions['devices'] {
+  if (!devices) return undefined;
+  const entries = Object.entries(devices).filter(([, id]) => Boolean(id));
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
 interface ContextValue {
   client: PersonaClient;
   session: PersonaSession | null;
@@ -45,6 +58,7 @@ interface ContextValue {
     persona: string,
     metadata?: Record<string, unknown>,
     container?: HTMLElement,
+    options?: ConnectOptions,
   ) => Promise<void>;
   end: () => Promise<void>;
   switchProvider: (target?: Provider) => Promise<void>;
@@ -104,7 +118,12 @@ export function PersonaProvider({
     listeners.current.state.forEach((fn) => fn(next));
   }, []);
   const connect = useCallback(
-    async (persona: string, metadata?: Record<string, unknown>, container?: HTMLElement) => {
+    async (
+      persona: string,
+      metadata?: Record<string, unknown>,
+      container?: HTMLElement,
+      options: ConnectOptions = {},
+    ) => {
       setError(null);
       setTranscript([]);
       setSpeaking(false);
@@ -118,16 +137,15 @@ export function PersonaProvider({
       const controller = new AbortController();
       connecting.current = controller;
       try {
-        const permissions = await owned.requestPermissions({ audio: true, video: false });
-        if (permissions.audio === 'denied')
-          throw new PersonaError('mic_permission_denied', 'Microphone permission denied');
-        // The core returns after startup; the connection stage is represented locally.
-        emitState('connecting');
+        // The core acquires the microphone (and releases it if connecting fails) before it
+        // asks the server for a session; the stages are represented locally.
         const next = await owned.connect({
           persona,
           metadata,
           container,
           signal: controller.signal,
+          inputMode: options.inputMode,
+          devices: chosenDevices(options.devices),
         });
         current.current = next;
         setSession(next);
@@ -174,6 +192,11 @@ export function PersonaProvider({
           );
         emitState(next.getState());
       } catch (cause) {
+        if (connecting.current === controller) {
+          // No session holds the devices: a mic or camera opened before connecting (level
+          // test, preview) must not stay on after a failed or cancelled start.
+          owned.devices.stop();
+        }
         if (controller.signal.aborted) {
           // Cancelled by end() or unmount (not an error); a newer connect owns the state.
           if (connecting.current === controller) emitState('ended');
@@ -202,9 +225,15 @@ export function PersonaProvider({
   useEffect(
     () => () => {
       connecting.current?.abort();
-      void current.current?.end();
+      const ending = current.current?.end();
+      // Release every local device of this room (prejoin level test or camera preview too).
+      void Promise.resolve(ending)
+        .catch(() => undefined)
+        .finally(() => {
+          owned.devices.stop();
+        });
     },
-    [],
+    [owned],
   );
   const subscribe = useCallback(<T,>(set: Set<Listener<T>>, fn: Listener<T>) => {
     set.add(fn);
@@ -349,9 +378,23 @@ export function useDevices() {
   };
 }
 /** What started the current hold; each trigger releases only its own hold. */
-type HoldTrigger = 'key' | 'pointer' | 'touch' | 'button-key' | 'manual';
+type HoldTrigger = 'key' | 'pointer' | 'touch' | 'button-key' | 'click' | 'manual';
 /** How long the "nothing heard" notice stays up after an empty hold. */
 const MISSED_NOTICE_MS = 1500;
+/**
+ * Controls that Space activates natively (other than the talk button): Space there belongs to
+ * the control, not to push to talk.
+ */
+function isOtherControl(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    !target.closest('[data-psdk-talk]') &&
+    (['BUTTON', 'A', 'SUMMARY'].includes(target.tagName) ||
+      ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'option'].includes(
+        target.getAttribute('role') ?? '',
+      ))
+  );
+}
 function isTypingTarget(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -381,9 +424,10 @@ export function usePushToTalk({
   const start = useCallback(
     (trigger: HoldTrigger) => {
       if (owner.current) return;
+      // Refused until the server confirms push to talk (the mic stays muted meanwhile).
+      if (session?.pushToTalk(true) === false) return;
       owner.current = trigger;
       setPressed(true);
-      session?.pushToTalk(true);
     },
     [session],
   );
@@ -418,11 +462,14 @@ export function usePushToTalk({
   useEffect(() => {
     if (!enabled) return;
     const down = (event: KeyboardEvent) => {
-      if (event.code !== key || event.repeat || isTypingTarget(event.target)) return;
+      if (event.code !== key || event.repeat) return;
+      if (isTypingTarget(event.target) || isOtherControl(event.target)) return;
       event.preventDefault();
       start('key');
     };
     const up = (event: KeyboardEvent) => {
+      // Enter held on the talk button ends wherever focus went meanwhile.
+      if (event.code === 'Enter' || event.code === 'NumpadEnter') stop('button-key');
       if (event.code !== key || owner.current !== 'key') return;
       event.preventDefault();
       stop('key');
@@ -456,6 +503,16 @@ export function usePushToTalk({
     release: () => stop('manual'),
     buttonProps: {
       'aria-pressed': pressed,
+      'data-psdk-talk': '',
+      /** Activation without a pointer or key events (assistive technology): toggle a hold. */
+      onClick: (event: ReactMouseEvent<HTMLButtonElement>) => {
+        if (event.detail !== 0) return;
+        if (owner.current === 'click') stop('click');
+        else start('click');
+      },
+      onBlur: () => {
+        stop('button-key');
+      },
       onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
         if (event.pointerType !== 'touch') start('pointer');
         else if (owner.current === 'touch') stop('touch');
@@ -465,10 +522,11 @@ export function usePushToTalk({
         event.preventDefault();
       },
       onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-        if (event.code === 'Enter' && !event.repeat) start('button-key');
+        if ((event.code === 'Enter' || event.code === 'NumpadEnter') && !event.repeat)
+          start('button-key');
       },
       onKeyUp: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-        if (event.code === 'Enter') stop('button-key');
+        if (event.code === 'Enter' || event.code === 'NumpadEnter') stop('button-key');
       },
     },
   };
@@ -518,7 +576,12 @@ export function PersonaRoom({
   /** The mode the user (or `initialInputMode`) asked for; unset, the session's own mode wins. */
   const chosenMode = useRef<InputMode | undefined>(initialInputMode);
   const ptt = usePushToTalk({ enabled: mode === 'push_to_talk' });
-  const [mic, setMic] = useState(true);
+  /** Mic toggle of one session; a new session starts with the mic on (as the core does). */
+  const [micChoice, setMicChoice] = useState<{ from: PersonaSession | null; on: boolean }>({
+    from: null,
+    on: true,
+  });
+  const mic = micChoice.from === session ? micChoice.on : true;
   const [camera, setCamera] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -546,9 +609,18 @@ export function PersonaRoom({
       endOfTranscript.current.scrollIntoView({ block: 'nearest' });
   }, [turns, collapsed]);
   useEffect(() => {
-    if (preview.current)
-      preview.current.srcObject = camera ? (room.client.getPreviewStream() ?? null) : null;
-  }, [camera, room.client]);
+    const element = preview.current;
+    if (!element) return;
+    // The preview shows clones of the camera tracks; each clone is stopped with this view.
+    const stream = camera ? room.client.getPreviewStream() : undefined;
+    element.srcObject = stream ?? null;
+    return () => {
+      stream?.getTracks().forEach((track) => {
+        track.stop();
+      });
+      if (element.srcObject === stream) element.srcObject = null;
+    };
+  }, [camera, room.client, session]);
   useEffect(() => {
     if (!meterOn || state !== 'idle' || typeof AudioContext === 'undefined') return;
     const stream = room.client.devices.getStream();
@@ -574,7 +646,8 @@ export function PersonaRoom({
   useEffect(() => {
     if (!session || state !== 'live') return;
     const chosen = chosenMode.current;
-    if (chosen) void session.setInputMode(chosen);
+    // The session was created in the chosen mode; only a change made since needs sending.
+    if (chosen && session.getInputMode() !== chosen) void session.setInputMode(chosen);
     else setMode(session.getInputMode());
   }, [session, state]);
   const act = (task: Promise<unknown>) => {
@@ -584,7 +657,12 @@ export function PersonaRoom({
   };
   const start = () => {
     setLocalError('');
-    act(room.connect(persona, metadata, video.current ?? undefined));
+    act(
+      room.connect(persona, metadata, video.current ?? undefined, {
+        inputMode: chosenMode.current,
+        devices: devices.selected,
+      }),
+    );
   };
   const finish = () => {
     act(room.end().then(() => onEnd?.()));
@@ -594,8 +672,14 @@ export function PersonaRoom({
     const task = session
       ? session.setCameraEnabled(next)
       : next
-        ? room.client.devices.requestCamera().then(() => ({ supported: false }))
-        : Promise.resolve({ supported: false });
+        ? room.client.devices
+            .requestCamera(devices.selected.camera || undefined)
+            .then(() => ({ supported: false }))
+        : Promise.resolve().then(() => {
+            // No session: stop the prejoin camera now (nothing else would).
+            room.client.devices.stopCamera();
+            return { supported: false };
+          });
     act(task.then(() => setCamera(next)));
   };
   const choose = (
@@ -749,7 +833,7 @@ export function PersonaRoom({
               type="button"
               disabled={state === 'failing_over'}
               onClick={() => {
-                setMic(!mic);
+                setMicChoice({ from: session, on: !mic });
                 if (session) act(session.setMicEnabled(!mic));
               }}
             >

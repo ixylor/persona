@@ -65,6 +65,9 @@ class Provider:
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         return False
 
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        return None
+
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         return None
 

@@ -9,14 +9,16 @@ type Call = ReturnType<typeof Daily.createCallObject>;
 const PTT_PAUSE_SENSITIVITY = 'high';
 const HANDS_FREE_PAUSE_SENSITIVITY = 'auto';
 /**
- * Daily call objects created by this SDK. Module-level singleton on purpose: Daily allows one
- * call object per page, so ownership must be known across adapter instances. Weak, so a
- * destroyed call is never retained.
+ * Daily call objects created by this SDK, with the adapter using each. Module-level singleton
+ * on purpose: Daily allows one call object per page, so ownership must be known across
+ * adapter instances. Weak, so a destroyed call is never retained.
  */
-const ownedCalls = new WeakSet<Call>();
+const ownedCalls = new WeakMap<Call, TavusAdapter>();
 /** Daily based Tavus adapter. */
 export class TavusAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
+  /** Tavus echoes `conversation.respond` text back as a user utterance. */
+  readonly echoesUserMessages = true;
   private call?: Call;
   private context?: AdapterContext;
   private stopping = false;
@@ -48,6 +50,14 @@ export class TavusAdapter implements ClientAdapter {
         'Another Daily call is active on this page',
         'tavus',
       );
+    const owner = existing ? ownedCalls.get(existing) : undefined;
+    if (owner && owner !== this && owner.call === existing && !owner.isStopping())
+      // Another persona room of this page is live on it: never cut its call.
+      throw new PersonaError(
+        'daily_call_conflict',
+        'Another persona session is using the Daily call on this page',
+        'tavus',
+      );
     if (existing) {
       // A call this SDK created and failed to release (e.g. a timed-out stop).
       ownedCalls.delete(existing);
@@ -65,7 +75,7 @@ export class TavusAdapter implements ClientAdapter {
       audioSource: context.micStream.getAudioTracks()[0],
       inputSettings: { audio: { processor: { type: 'none' } } },
     });
-    ownedCalls.add(call);
+    ownedCalls.set(call, this);
     this.call = call;
     let firstFrame: () => void = () => undefined;
     const ready = new Promise<void>((resolve) => {

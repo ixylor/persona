@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "_TurnCancel": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "cancel",
+          "title": "Action",
+          "type": "string"
+        },
+        "turn_id": {
+          "description": "Withdraw this turn's pending commit; it then admits no brain call.",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "turn_id"
+      ],
+      "title": "_TurnCancel",
+      "type": "object"
+    },
     "_TurnCommit": {
       "additionalProperties": false,
       "properties": {
@@ -9,7 +31,7 @@
           "type": "string"
         },
         "text_sha256": {
-          "description": "Lowercase hex SHA-256 of the UTF-8 committed text after whitespace normalisation (split on any whitespace, join with one space). Admits one brain call within 30 s.",
+          "description": "Lowercase hex SHA-256 of the UTF-8 canonical committed text (NFC, whitespace runs collapsed to one space, trimmed; fixtures in ptt-canonical.json). Admits one brain call within 30 s.",
           "pattern": "^[0-9a-f]{64}$",
           "title": "Text Sha256",
           "type": "string"
@@ -55,6 +77,7 @@
   },
   "discriminator": {
     "mapping": {
+      "cancel": "#/$defs/_TurnCancel",
       "commit": "#/$defs/_TurnCommit",
       "mode": "#/$defs/_TurnMode"
     },
@@ -66,6 +89,9 @@
     },
     {
       "$ref": "#/$defs/_TurnCommit"
+    },
+    {
+      "$ref": "#/$defs/_TurnCancel"
     }
   ],
   "title": "_TurnRequest"

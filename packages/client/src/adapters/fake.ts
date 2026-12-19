@@ -23,6 +23,10 @@ export class FakeAdapter implements ClientAdapter {
       echoUserMessage?: boolean;
     } = {},
   ) {}
+  /** True when the script echoes user messages back (as Tavus does). */
+  get echoesUserMessages(): boolean {
+    return this.script.echoUserMessage === true;
+  }
   /** Start according to the configured script. */
   async start(_credentials: SessionGrant['credentials'], context: AdapterContext): Promise<void> {
     this.calls.push('start');

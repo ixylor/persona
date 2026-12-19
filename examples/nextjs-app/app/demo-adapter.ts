@@ -32,6 +32,8 @@ export class DemoAdapter extends FakeAdapter {
   private speechId = '';
   private provider: Provider;
   private inputMode: AdapterContext['inputMode'] = 'hands_free';
+  /** SDK session id, from the fake credential (`fake-<session id>-<attempt key>`). */
+  private sessionId = '';
   private readonly speak = (text: string, options: FakeSpeechOptions = {}): void => {
     this.hear(text, options);
   };
@@ -39,12 +41,40 @@ export class DemoAdapter extends FakeAdapter {
     super();
     this.provider = provider;
   }
+  /** Like Tavus, the fake Tavus echoes a sent user message back as a user transcript. */
+  override get echoesUserMessages(): boolean {
+    return this.provider === 'tavus';
+  }
+  /**
+   * Ask the SDK server's brain route for the answer, the way a real provider does, so the
+   * push-to-talk gate applies: an uncommitted call answers with nothing.
+   */
+  private async respond(text: string): Promise<void> {
+    const response = await fetch(
+      `/persona-example/fake-provider/${encodeURIComponent(this.sessionId)}/respond`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      },
+    );
+    if (!response.ok) throw new Error(`Fake provider brain call failed: ${response.status}`);
+    const body: unknown = await response.json();
+    const reply =
+      typeof body === 'object' && body !== null && 'text' in body && typeof body.text === 'string'
+        ? body.text
+        : '';
+    if (reply) this.say(reply);
+  }
   override async start(
     credentials: SessionGrant['credentials'],
     context: AdapterContext,
   ): Promise<void> {
     if (this.provider === 'tavus') await new Promise<void>((resolve) => setTimeout(resolve, 400));
     await super.start(credentials, context);
+    const id =
+      credentials.type === 'anam' ? credentials.session_token : credentials.conversation_id;
+    this.sessionId = /^fake-(ps_[0-9a-f]{26})/.exec(id)?.[1] ?? '';
     activeFake.current = this;
     this.inputMode = context.inputMode;
     window.__psdkFakeSpeak = this.speak;
@@ -150,9 +180,9 @@ export class DemoAdapter extends FakeAdapter {
     this.inputMode = mode;
   }
   /**
-   * Simulated provider speech-to-text. Hands free: a final piece ends the user's turn and the
-   * avatar answers, like a provider's own end-of-turn detection. Push to talk: pieces are only
-   * transcribed; the avatar answers once, to the committed `sendUserMessage`.
+   * Simulated provider speech-to-text. Like a provider's own end-of-turn detection, each final
+   * piece goes to the brain. Hands free, the server answers it; push to talk, the server holds
+   * it back, and the avatar answers once, to the committed `sendUserMessage`.
    */
   hear(text: string, { final = true, id }: FakeSpeechOptions = {}): void {
     this.emit('transcript', {
@@ -163,7 +193,9 @@ export class DemoAdapter extends FakeAdapter {
       interrupted: false,
       provider: this.provider,
     });
-    if (final && this.inputMode === 'hands_free') this.say(`You said: "${text}".`);
+    // A provider sends each final piece to the LLM; the SDK server decides whether it is
+    // answered (hands free) or held back until a push-to-talk commit.
+    if (final) void this.respond(text).catch(() => this.fail());
   }
   /** One committed push-to-talk turn: echoed back like Tavus does, then answered once. */
   override sendUserMessage(text: string): void {
@@ -177,7 +209,7 @@ export class DemoAdapter extends FakeAdapter {
         interrupted: false,
         provider: this.provider,
       });
-    this.say(`You said: "${text}". Thanks for holding to talk.`);
+    void this.respond(text).catch(() => this.fail());
   }
   fail(): void {
     this.emit('failure', { provider: this.provider, kind: 'simulated_failure' });

@@ -72,8 +72,8 @@ export class PersonaSession {
   private devices: { mic?: string; camera?: string; speaker?: string } = {};
   /** Push-to-talk turn buffer and server mode/commit calls. */
   private readonly turns: TurnController;
-  /** Committed turns waiting for a live provider (committed during a failover). */
-  private pendingUserMessages: string[] = [];
+  /** A delivered push-to-talk turn whose reply has not finished yet. */
+  private awaitingReply = false;
   /** Highest provider transcript `seq` seen in the current attempt. */
   private lastSeq?: number;
   /** Per-session bearer capability; in memory only, never logged. */
@@ -132,8 +132,10 @@ export class PersonaSession {
     private readonly clock: Clock,
     container?: HTMLElement,
     private readonly logger: Logger = createLogger(),
+    devices: { mic?: string; camera?: string; speaker?: string } = {},
   ) {
     this.mode = grant.client_config.input_mode;
+    this.devices = { ...devices };
     this.clientToken = grant.client_token;
     this.usedProviders.add(grant.provider);
     this.videoEl = document.createElement('video');
@@ -160,39 +162,29 @@ export class PersonaSession {
         emitError: (error) => {
           this.events.emit('error', error);
         },
+        isReady: () =>
+          this.adapter !== undefined &&
+          (this.state === 'live' || this.state === 'needs_user_gesture'),
+        echoes: () => this.adapter?.echoesUserMessages === true,
+        modeChanged: () => {
+          void Promise.resolve(this.adapter?.setMicMuted(this.muted())).catch((cause: unknown) => {
+            this.events.emit('error', this.toError(cause));
+          });
+        },
+        delivered: () => {
+          this.awaitingReply = true;
+        },
       },
       this.mode,
     );
     window.addEventListener('pagehide', this.pagehide);
+    if (devices.speaker) void this.setSpeakerDevice(devices.speaker).catch(() => undefined);
   }
-  /** Send a committed turn to the live provider, or keep it until the next one is live. */
+  /** Send a committed turn to the live provider (the turn controller waits for one). */
   private async deliver(text: string): Promise<void> {
     const adapter = this.adapter;
-    if (adapter && (this.state === 'live' || this.state === 'needs_user_gesture')) {
-      await adapter.sendUserMessage(text);
-      return;
-    }
-    this.pendingUserMessages.push(text);
-  }
-  private async flushUserMessages(adapter: ClientAdapter): Promise<void> {
-    const pending = this.pendingUserMessages;
-    this.pendingUserMessages = [];
-    for (const text of pending) {
-      try {
-        await adapter.sendUserMessage(text);
-      } catch (cause) {
-        this.logger.warn('turn.send_failed', { session_id: this.grant.session_id });
-        this.events.emit(
-          'error',
-          new PersonaError(
-            'turn_send_failed',
-            'Could not send the turn',
-            this.grant.provider,
-            cause,
-          ),
-        );
-      }
-    }
+    if (!adapter) throw new PersonaError('provider_unavailable', 'No live provider');
+    await adapter.sendUserMessage(text);
   }
   /** The single user transcript entry of a committed push-to-talk turn. */
   private recordTurn(text: string, turnId: string): void {
@@ -379,11 +371,13 @@ export class PersonaSession {
     adapter.events.on('transcript', (turn) => {
       if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
         this.lastSeq = turn.seq;
+      if (turn.role === 'assistant' && turn.final) this.awaitingReply = false;
       if (this.turns.handleTranscript(turn)) return;
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
     });
     adapter.events.on('speaking', (value) => {
       if (value.role === 'assistant') this.speaking = value.speaking;
+      else this.turns.handleSpeech(value.speaking);
       this.events.emit('speaking', value);
     });
     adapter.events.on('providerSessionId', (id) => {
@@ -446,7 +440,8 @@ export class PersonaSession {
       if (!this.isAutoplayBlocked()) this.scheduleStall(token);
       // The server gate follows the session's mode; tell it again for every live provider.
       void this.turns.syncMode();
-      void this.flushUserMessages(adapter);
+      // Turns finished while no provider was live are committed and sent now.
+      this.turns.resume();
     } catch (cause) {
       if (this.isAttemptCancelled(token)) return;
       this.logger.warn('provider.start.failed', {
@@ -697,8 +692,6 @@ export class PersonaSession {
       );
       if (this.failoverAbort === abort) this.failoverAbort = undefined;
       if (this.isEnded()) return;
-      if (!manual && this.usedProviders.has(next.provider))
-        throw new PersonaError('no_provider_left', 'No unused provider remains');
       this.grant = next;
       this.clientToken = next.client_token ?? this.clientToken;
       this.usedProviders.add(next.provider);
@@ -745,8 +738,13 @@ export class PersonaSession {
     this.events.emit('error', error);
     return error;
   }
+  /** Mic off, a mode change not yet confirmed by the server, or push to talk not held. */
   private muted(): boolean {
-    return !this.micEnabled || (this.mode === 'push_to_talk' && !this.pttHeld);
+    return (
+      !this.micEnabled ||
+      this.turns.isTransitioning() ||
+      (this.mode === 'push_to_talk' && !this.pttHeld)
+    );
   }
   /** Providers a manual switch may move to: every known provider except the active one. */
   private switchTargets(): Array<'anam' | 'tavus'> {
@@ -799,14 +797,29 @@ export class PersonaSession {
   /**
    * Press or release push to talk; repeated state is ignored. While held, the provider's user
    * transcript is buffered; on release it is committed as one user message (see `turn` events).
+   * Returns false when a press is refused: push to talk is not selected, or the server has
+   * not confirmed it yet (the mic then stays muted).
    */
-  pushToTalk(pressed: boolean): void {
-    if (this.mode !== 'push_to_talk' || this.pttHeld === pressed) return;
+  pushToTalk(pressed: boolean): boolean {
+    if (this.mode !== 'push_to_talk') return false;
+    if (this.pttHeld === pressed) return true;
+    if (pressed) {
+      if (!this.turns.canHold()) {
+        this.logger.warn('ptt.hold_rejected', { session_id: this.grant.session_id });
+        return false;
+      }
+      // A reply to an earlier turn must not start (or go on) during this hold.
+      if (this.speaking || this.awaitingReply) this.adapter?.interrupt();
+      this.awaitingReply = false;
+      this.turns.press();
+    }
     this.pttHeld = pressed;
-    if (pressed && this.speaking) this.adapter?.interrupt();
-    if (pressed) this.turns.press();
     void this.adapter?.setMicMuted(this.muted());
-    if (!pressed) this.turns.release();
+    if (!pressed) {
+      this.turns.release();
+      this.turns.resume();
+    }
+    return true;
   }
   /** Enable or disable the microphone. */
   async setMicEnabled(enabled: boolean): Promise<void> {
@@ -876,7 +889,6 @@ export class PersonaSession {
     this.ended = true;
     ++this.generation;
     this.turns.dispose();
-    this.pendingUserMessages = [];
     this.failoverAbort?.abort();
     this.cancelWait?.();
     this.removePagehideListener();

@@ -1,22 +1,42 @@
 """Provider session markers and input sanitization."""
 
+from __future__ import annotations
+
 import re
+import unicodedata
 
-_MARKER = re.compile(r"\[\[psdk:(ps_[a-f0-9]{26})\]\]")
+_SID = r"ps_[a-f0-9]{26}"
+_KEY = r"[a-f0-9]{12}"
+_MARKER = re.compile(rf"\[\[psdk:({_SID})(?:\.({_KEY}))?\]\]")
 _PERCEPTION = re.compile(r"<((?:user_[\w-]+)|camera_timeline)>.*?</\1>", re.DOTALL)
+_TURN_SPACE = re.compile(
+    r"[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
+)
+"""Whitespace for push-to-talk canonical text: the union of what Python and JavaScript call
+whitespace, listed explicitly so both implementations split on exactly the same characters."""
 
 
-def make_marker(session_id: str) -> str:
-    """Create a provider context marker."""
-    if not re.fullmatch(r"ps_[a-f0-9]{26}", session_id):
+def make_marker(session_id: str, attempt_key: str | None = None) -> str:
+    """Create a provider context marker, optionally naming one provider attempt."""
+    if not re.fullmatch(_SID, session_id):
         raise ValueError("invalid session_id")
-    return f"[[psdk:{session_id}]]"
+    if attempt_key is None:
+        return f"[[psdk:{session_id}]]"
+    if not re.fullmatch(_KEY, attempt_key):
+        raise ValueError("invalid attempt_key")
+    return f"[[psdk:{session_id}.{attempt_key}]]"
 
 
 def find_marker(content: str) -> str | None:
     """Find an SDK session id in text."""
     match = _MARKER.search(content)
     return match.group(1) if match else None
+
+
+def find_marker_parts(content: str) -> tuple[str, str | None] | None:
+    """Find an SDK marker and return ``(session_id, attempt_key or None)``."""
+    match = _MARKER.search(content)
+    return (match.group(1), match.group(2)) if match else None
 
 
 def strip_marker(content: str) -> str:
@@ -33,6 +53,15 @@ def strip_perception(content: str) -> str:
     return _PERCEPTION.sub("", content).strip()
 
 
-def placeholder(session_id: str) -> str:
+def canonical_turn_text(text: str) -> str:
+    """Canonical push-to-talk text: NFC, whitespace runs collapsed to one space, trimmed.
+
+    The browser computes the same form (``contracts/ptt-canonical.json`` holds shared fixtures).
+    """
+    return " ".join(part for part in _TURN_SPACE.split(unicodedata.normalize("NFC", text)) if part)
+
+
+def placeholder(session_id: str, attempt_key: str | None = None) -> str:
     """Create the minimal provider prompt."""
-    return f"You are a voice avatar. Replies are generated externally. {make_marker(session_id)}"
+    marker = make_marker(session_id, attempt_key)
+    return f"You are a voice avatar. Replies are generated externally. {marker}"

@@ -111,8 +111,8 @@ ixylor-persona setup --personas ./personas --public-base-url https://your-public
 ```
 
 Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona file. Providers call your
-brain endpoint over the internet, so in development expose the server with a tunnel and re-run `setup` whenever
-the URL changes.
+brain endpoint over the internet, so in development expose the server with a tunnel and re-run
+`setup --replace` whenever the URL or the brain secret changes (without it, existing resources are kept).
 
 ### 4. Browser
 
@@ -145,8 +145,9 @@ Environment variables used by the server (see [`.env.example`](.env.example)):
 | `PERSONA_PUBLIC_BASE_URL`       | Public HTTPS URL where providers can reach your server  |
 | `ANAM_LLM_ID`                   | Custom LLM id printed by `ixylor-persona setup`         |
 
-Useful `PersonaServer` options: `on_transcript`, `on_session_event`, `authorize` (your auth check for new sessions),
-`store` (a shared `SessionStore` for multi-worker deployments; the default is in-memory, one worker),
+Useful `PersonaServer` options: `on_transcript`, `on_session_event`, `authorize` (your auth check for new sessions;
+set it whenever real provider keys are configured), `store` (a custom `SessionStore` for persistence; run exactly
+one worker process either way),
 `max_concurrent_sessions` (default 3), `heartbeat_timeout_seconds` (default 30) and `dev_mode` (Tavus test mode).
 
 ## Cost safety commands
@@ -163,6 +164,7 @@ The examples run fully offline with fake providers, so you can try the room with
 
 ```sh
 npm install
+npm run build          # builds @ixylor/persona and @ixylor/persona-react for the example
 cd examples/fastapi-server
 PERSONA_MODE=fake uv run --project ../../packages/python uvicorn app:app --port 8000
 ```
@@ -172,8 +174,10 @@ npm run dev -w ixylor-persona-example-nextjs
 ```
 
 Open <http://localhost:3000>. The room supports push to talk, interruption, manual switching and simulated
-failover. For a real session, fill in `.env` from `.env.example`, run `ixylor-persona setup`, then start the server
-with `PERSONA_MODE=real`; the example allows one session at a time with a five-minute cap.
+failover. For a real session, fill in `.env` from `.env.example` (including `TAVUS_PAL_ID` and
+`PERSONA_DEMO_ACCESS_KEY`), run `ixylor-persona setup`, then start the server with `PERSONA_MODE=real`. The page
+asks for the access key; the example allows one session at a time, five session starts per minute per address and
+a five-minute cap.
 
 ## Development
 

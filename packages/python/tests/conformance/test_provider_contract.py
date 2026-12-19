@@ -24,8 +24,17 @@ FIXTURES = Path(__file__).parents[1] / "personas"
 class _OwnedAnam(AnamAdapter):
     """Real Anam adapter whose ownership check is stubbed (tested in test_blockers/test_ownership)."""
 
+    latest_key: str | None = None
+
+    async def start(self, session: Session, persona: Persona) -> dict[str, str]:
+        self.latest_key = session.attempt_key()
+        return await super().start(session, persona)
+
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         return True
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        return self.latest_key
 
 
 @pytest.fixture(params=["anam", "tavus", "fake"])

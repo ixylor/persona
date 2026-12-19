@@ -1,4 +1,5 @@
 import { Emitter } from '../events';
+import { PersonaError } from '../errors';
 import type { AdapterContext, AdapterEvents, ClientAdapter } from './types';
 import type { SessionGrant } from '../api';
 
@@ -17,6 +18,8 @@ export class AnamAdapter implements ClientAdapter {
   private chunks = new Map<string, string>();
   private listeners: Array<{ event: string; callback: (...args: never[]) => void }> = [];
   private reportedId?: string;
+  /** The data channel that carries typed user messages is open (DATA_CHANNEL_OPEN seen). */
+  private channelOpen = false;
   private idPoll?: ReturnType<typeof setInterval>;
   private startInFlight?: Promise<void>;
   /** Re-read the flag after an await; `stop()` may have set it meanwhile. */
@@ -69,7 +72,11 @@ export class AnamAdapter implements ClientAdapter {
       metrics: { disableClientMetrics: true },
     });
     this.client = client;
+    this.listen(client, 'DATA_CHANNEL_OPEN', () => {
+      this.channelOpen = true;
+    });
     this.listen(client, 'CONNECTION_CLOSED', (reason: string, detail?: string) => {
+      this.channelOpen = false;
       if (this.closed || this.stopping) return;
       this.closed = true;
       if (reason !== 'CONNECTION_CLOSED_CODE_NORMAL')
@@ -265,6 +272,10 @@ export class AnamAdapter implements ClientAdapter {
   /** Send typed user input over the data channel (Anam `sendUserMessage`). */
   sendUserMessage(text: string): void {
     if (!this.client) throw new Error('Anam client is not started');
+    // The Anam SDK silently drops a message when its data channel is not open: refuse
+    // instead, so the turn is reported as failed and its commit is withdrawn.
+    if (!this.channelOpen || this.closed || this.stopping)
+      throw new PersonaError('anam_channel_closed', 'Anam data channel is not open', 'anam');
     this.client.sendUserMessage(text);
   }
 }

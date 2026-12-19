@@ -1,5 +1,5 @@
 import { PersonaError } from './errors';
-import type { TurnRequest } from './turn';
+import type { InputMode, TurnRequest } from './turn';
 
 /** Credentials and client settings returned by the server. */
 export interface SessionGrant {
@@ -87,8 +87,26 @@ function validateGrant(value: unknown): SessionGrant {
     throw new PersonaError('invalid_grant', 'Server returned invalid client settings');
   return value as unknown as SessionGrant;
 }
-function bearer(token: string | undefined): Record<string, string> {
-  return token ? { Authorization: `Bearer ${token}` } : {};
+/**
+ * Request headers: the application's headers, then JSON content type and, for session routes,
+ * the session capability. `Headers` compares names case-insensitively, so an application
+ * `authorization` header is replaced, never merged into `Bearer app, Bearer session`.
+ */
+function requestHeaders(app: Record<string, string>, token: string | undefined): Headers {
+  const headers = new Headers(app);
+  headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  return headers;
+}
+/** Answer of `POST /turn`: the input mode the server applied. */
+function turnMode(value: unknown): InputMode {
+  if (
+    !isRecord(value) ||
+    value.ok !== true ||
+    (value.mode !== 'hands_free' && value.mode !== 'push_to_talk')
+  )
+    throw new PersonaError('invalid_response', 'Server returned an invalid turn answer');
+  return value.mode;
 }
 /** Thin typed wrapper over the SDK server routes. Session routes carry the client token. */
 export class Api {
@@ -107,7 +125,7 @@ export class Api {
     try {
       response = await this.request(`${this.baseUrl}${path}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...this.headers(), ...bearer(token) },
+        headers: requestHeaders(this.headers(), token),
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
       });
@@ -127,9 +145,11 @@ export class Api {
           ? 'deadline_reached'
           : response.status === 401
             ? 'unauthorized'
-            : response.status === 409
-              ? 'no_provider_left'
-              : 'server_error';
+            : response.status === 429 && detail?.error === 'budget_exceeded'
+              ? 'budget_exceeded'
+              : response.status === 409
+                ? 'no_provider_left'
+                : 'server_error';
       throw new PersonaError(
         code,
         `Server returned ${response.status}`,
@@ -145,8 +165,7 @@ export class Api {
       if (
         path.endsWith('/end') ||
         path.endsWith('/provider-session') ||
-        path.endsWith('/heartbeat') ||
-        path.endsWith('/turn')
+        path.endsWith('/heartbeat')
       )
         return undefined as T;
       throw new PersonaError('invalid_response', 'Server returned invalid JSON', undefined, cause);
@@ -155,8 +174,19 @@ export class Api {
   private sessionPath(sid: string, route: string): string {
     return `/sessions/${encodeURIComponent(sid)}/${route}`;
   }
-  async create(persona: string, metadata?: Record<string, unknown>): Promise<SessionGrant> {
-    return validateGrant(await this.post('/sessions', { persona, metadata }));
+  /** Create a session; `inputMode` (when given) applies before the provider starts. */
+  async create(
+    persona: string,
+    metadata?: Record<string, unknown>,
+    inputMode?: InputMode,
+  ): Promise<SessionGrant> {
+    return validateGrant(
+      await this.post('/sessions', {
+        persona,
+        metadata,
+        ...(inputMode ? { input_mode: inputMode } : {}),
+      }),
+    );
   }
   async failover(
     sid: string,
@@ -191,9 +221,17 @@ export class Api {
   heartbeat(sid: string, signal?: AbortSignal, token?: string): Promise<void> {
     return this.post(this.sessionPath(sid, 'heartbeat'), undefined, signal, token);
   }
-  /** Push-to-talk control: set the input mode or commit a finished turn's text hash. */
-  turn(sid: string, body: TurnRequest, signal?: AbortSignal, token?: string): Promise<void> {
-    return this.post(this.sessionPath(sid, 'turn'), body, signal, token);
+  /**
+   * Push-to-talk control: set the input mode, commit a finished turn's text hash or withdraw
+   * a commit. Resolves with the input mode the server applied (validated).
+   */
+  async turn(
+    sid: string,
+    body: TurnRequest,
+    signal?: AbortSignal,
+    token?: string,
+  ): Promise<InputMode> {
+    return turnMode(await this.post(this.sessionPath(sid, 'turn'), body, signal, token));
   }
   end(sid: string, token?: string, signal?: AbortSignal): Promise<void> {
     return this.post(this.sessionPath(sid, 'end'), undefined, signal, token);
@@ -221,10 +259,20 @@ export class Api {
       return this.request(url, {
         method: 'POST',
         keepalive: true,
-        headers: { 'Content-Type': 'application/json', ...this.headers(), ...bearer(token) },
+        headers: requestHeaders(this.headers(), token),
         body,
       }).then(
-        () => undefined,
+        (response) => {
+          // A refused fallback must surface: the server never learned that the call ended.
+          if (!response.ok)
+            throw new PersonaError(
+              'server_error',
+              `Server returned ${response.status}`,
+              undefined,
+              undefined,
+              response.status,
+            );
+        },
         (cause: unknown) => {
           throw failed(cause);
         },

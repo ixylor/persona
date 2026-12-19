@@ -29,7 +29,8 @@ class InMemoryStore:
     """Process-local store with lazy TTL cleanup.
 
     Single process, single worker only: each worker would have its own sessions, budget and
-    watchdog. Production deployments with several workers need a persistent shared store.
+    watchdog. A custom store adds persistence, not multi-worker support: the budget lock,
+    brain runs and push-to-talk commits stay process-local, so run exactly one worker.
     """
 
     def __init__(self, ttl_seconds: int = 86400) -> None:
