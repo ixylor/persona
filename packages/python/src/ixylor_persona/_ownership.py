@@ -1,0 +1,62 @@
+"""Decide whether a provider session belongs to this SDK.
+
+Provider accounts are often shared with other apps, so cleanup code must never
+stop a session it cannot prove it created. A session counts as ours only when
+two independent marks agree; anything missing or malformed means "not ours".
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime
+
+from .marker import find_marker
+
+CLIENT_LABEL = "ixylor-persona"
+"""Anam ``clientLabel`` stamped on every session token this SDK mints."""
+
+_SESSION_ID = re.compile(r"ps_[a-f0-9]{26}")
+
+
+def parse_time(value: object) -> datetime | None:
+    """Parse a provider ISO-8601 timestamp; ``None`` when absent or malformed."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def owned_tavus(entry: dict[str, object]) -> str | None:
+    """Return our session id if a Tavus conversation is ours, else ``None``.
+
+    Both marks must hold: ``conversation_name`` is a full SDK session id (Tavus may store the
+    underscore as a space), and the ``conversational_context`` carries the marker for that id.
+    """
+    name = entry.get("conversation_name")
+    context = entry.get("conversational_context")
+    if isinstance(name, str):
+        # Live finding: Tavus stores "ps_<hex>" as "ps <hex>".
+        name = name.replace(" ", "_")
+    if not isinstance(name, str) or not _SESSION_ID.fullmatch(name):
+        return None
+    if not isinstance(context, str) or find_marker(context) != name:
+        return None
+    return name
+
+
+def owned_anam(entry: dict[str, object]) -> str | None:
+    """Return our session id if an Anam session is ours, else ``None``.
+
+    Both marks must hold: ``clientLabel`` equals :data:`CLIENT_LABEL`, and the
+    session's ``personaConfig.systemPrompt`` carries an SDK marker.
+    """
+    if entry.get("clientLabel") != CLIENT_LABEL:
+        return None
+    config = entry.get("personaConfig")
+    prompt = config.get("systemPrompt") if isinstance(config, dict) else None
+    if not isinstance(prompt, str):
+        return None
+    return find_marker(prompt)
