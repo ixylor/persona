@@ -1,0 +1,31 @@
+{
+  "name": "@ixylor/persona",
+  "version": "0.1.0",
+  "description": "Browser client for real-time avatar personas on Anam and Tavus with automatic failover",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm,cjs --dts --clean --external @anam-ai/js-sdk --external @daily-co/daily-js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@anam-ai/js-sdk": "^4.31.0",
+    "@daily-co/daily-js": "^0.96.0"
+  }
+}

@@ -1,0 +1,929 @@
+import type { SessionGrant } from './api';
+import { Api } from './api';
+import type { AdapterFactory, ClientAdapter, FailureSignal } from './adapters/types';
+import { Emitter } from './events';
+import { PersonaError } from './errors';
+import { DeviceManager } from './media';
+import type { Clock } from './timers';
+import { TranscriptStore } from './transcript';
+import type { TranscriptEvent } from './transcript';
+import { createLogger } from './logger';
+import type { Logger } from './logger';
+import { TurnController } from './turn';
+import type { TurnEvent } from './turn';
+
+/** Upper bound for applying controls (mode, mute, devices) to a freshly started provider. */
+const CONTROL_TIMEOUT_MS = 5000;
+/** Upper bound for the server `/end` call; local media is released before it regardless. */
+const END_TIMEOUT_MS = 5000;
+/** State of a browser persona session. */
+export type SessionState =
+  | 'idle'
+  | 'requesting_permissions'
+  | 'connecting'
+  | 'live'
+  | 'failing_over'
+  | 'needs_user_gesture'
+  | 'ended'
+  | 'error';
+/** Events emitted by a persona session. */
+export interface SessionEvents {
+  state: SessionState;
+  transcript: TranscriptEvent;
+  failover: { from: string; to: string; reason: string; manual: boolean };
+  provider: 'anam' | 'tavus';
+  speaking: { role: 'user' | 'assistant'; speaking: boolean };
+  error: PersonaError;
+  /** Push-to-talk turn progress: live caption, sending, committed, nothing heard, failed. */
+  turn: TurnEvent;
+}
+/** One browser session, including provider failover and local controls. */
+export class PersonaSession {
+  private readonly events = new Emitter<SessionEvents>();
+  private readonly transcript = new TranscriptStore();
+  private readonly usedProviders = new Set<'anam' | 'tavus'>();
+  private readonly videoEl: HTMLVideoElement;
+  private readonly audioEl: HTMLAudioElement;
+  private state: SessionState = 'idle';
+  private adapter?: ClientAdapter;
+  private attemptStream?: MediaStream;
+  private queue: Promise<void> = Promise.resolve();
+  private ended = false;
+  private serverEnded = false;
+  private endReason = 'user';
+  private pagehideListening = true;
+  private generation = 0;
+  private latched = false;
+  private pendingFailure?: FailureSignal;
+  private watchdog?: ReturnType<typeof setTimeout>;
+  private heartbeatTimer?: ReturnType<typeof setTimeout>;
+  private heartbeatDeadline?: ReturnType<typeof setTimeout>;
+  private heartbeatAbort?: AbortController;
+  private cancelWait?: () => void;
+  private failoverAbort?: AbortController;
+  private lastFrame = 0;
+  private attemptStarted = 0;
+  private mode: 'hands_free' | 'push_to_talk';
+  private micEnabled = true;
+  private pttHeld = false;
+  private cameraEnabled = false;
+  private speaking = false;
+  private autoplayBlocked = false;
+  private devices: { mic?: string; camera?: string; speaker?: string } = {};
+  /** Push-to-talk turn buffer and server mode/commit calls. */
+  private readonly turns: TurnController;
+  /** Committed turns waiting for a live provider (committed during a failover). */
+  private pendingUserMessages: string[] = [];
+  /** Highest provider transcript `seq` seen in the current attempt. */
+  private lastSeq?: number;
+  /** Per-session bearer capability; in memory only, never logged. */
+  private clientToken?: string;
+  /** Pending manual switch; concurrent requests share it instead of switching twice. */
+  private switching?: Promise<void>;
+  /**
+   * The page is going away: become terminal synchronously (a restored page must not resume
+   * obsolete work), invalidate any in-flight start, stop timers, release media and ask the
+   * server to end the session with a beacon (keepalive fetch if the beacon is refused).
+   */
+  private readonly pagehide = (): void => {
+    if (this.ended) return;
+    this.ended = true;
+    this.endReason = 'pagehide';
+    ++this.generation;
+    this.stopHeartbeat();
+    this.clearWatchdog();
+    this.turns.dispose();
+    this.failoverAbort?.abort();
+    this.cancelWait?.();
+    this.removePagehideListener();
+    this.serverEnded = true;
+    this.api.beacon(this.grant.session_id, this.clientToken).catch((cause: unknown) => {
+      this.logger.warn('session.end_beacon_failed', { session_id: this.grant.session_id });
+      this.events.emit('error', this.toError(cause));
+    });
+    this.releaseLocalMedia();
+    this.setState('ended');
+    void this.enqueue(async () => {
+      await this.stopAdapter();
+      this.videoEl.remove();
+      this.audioEl.remove();
+    });
+  };
+  private releaseLocalMedia(): void {
+    this.media.stop();
+    this.attemptStream?.getTracks().forEach((track) => {
+      track.stop();
+    });
+  }
+  private clearWatchdog(): void {
+    if (this.watchdog) this.clock.clearTimeout(this.watchdog);
+    this.watchdog = undefined;
+  }
+  private removePagehideListener(): void {
+    if (!this.pagehideListening) return;
+    window.removeEventListener('pagehide', this.pagehide);
+    this.pagehideListening = false;
+  }
+  constructor(
+    private grant: SessionGrant,
+    private readonly api: Api,
+    private readonly factories: Record<'anam' | 'tavus', AdapterFactory>,
+    private readonly media: DeviceManager,
+    private readonly clock: Clock,
+    container?: HTMLElement,
+    private readonly logger: Logger = createLogger(),
+  ) {
+    this.mode = grant.client_config.input_mode;
+    this.clientToken = grant.client_token;
+    this.usedProviders.add(grant.provider);
+    this.videoEl = document.createElement('video');
+    this.videoEl.id = `psdk-video-${Math.random().toString(36).slice(2)}`;
+    this.videoEl.autoplay = true;
+    this.videoEl.playsInline = true;
+    this.audioEl = document.createElement('audio');
+    this.audioEl.autoplay = true;
+    this.audioEl.hidden = true;
+    (container ?? document.body).append(this.videoEl, this.audioEl);
+    this.turns = new TurnController(
+      {
+        clock,
+        logger,
+        post: (body, signal) =>
+          this.api.turn(this.grant.session_id, body, signal, this.clientToken),
+        deliver: (text) => this.deliver(text),
+        record: (text, turnId) => {
+          this.recordTurn(text, turnId);
+        },
+        emitTurn: (event) => {
+          this.events.emit('turn', event);
+        },
+        emitError: (error) => {
+          this.events.emit('error', error);
+        },
+      },
+      this.mode,
+    );
+    window.addEventListener('pagehide', this.pagehide);
+  }
+  /** Send a committed turn to the live provider, or keep it until the next one is live. */
+  private async deliver(text: string): Promise<void> {
+    const adapter = this.adapter;
+    if (adapter && (this.state === 'live' || this.state === 'needs_user_gesture')) {
+      await adapter.sendUserMessage(text);
+      return;
+    }
+    this.pendingUserMessages.push(text);
+  }
+  private async flushUserMessages(adapter: ClientAdapter): Promise<void> {
+    const pending = this.pendingUserMessages;
+    this.pendingUserMessages = [];
+    for (const text of pending) {
+      try {
+        await adapter.sendUserMessage(text);
+      } catch (cause) {
+        this.logger.warn('turn.send_failed', { session_id: this.grant.session_id });
+        this.events.emit(
+          'error',
+          new PersonaError(
+            'turn_send_failed',
+            'Could not send the turn',
+            this.grant.provider,
+            cause,
+          ),
+        );
+      }
+    }
+  }
+  /** The single user transcript entry of a committed push-to-talk turn. */
+  private recordTurn(text: string, turnId: string): void {
+    const turn: TranscriptEvent = {
+      id: `ptt:${turnId}`,
+      role: 'user',
+      text,
+      final: true,
+      interrupted: false,
+      provider: this.grant.provider,
+      // Between the last provider turn and the reply the provider will number next.
+      seq: this.lastSeq === undefined ? undefined : this.lastSeq + 0.5,
+    };
+    // A fresh id: always inserted.
+    this.transcript.upsert(turn, this.grant.attempt);
+    this.events.emit('transcript', turn);
+  }
+  /** Subscribe to a typed session event. */
+  on<K extends keyof SessionEvents>(
+    event: K,
+    callback: (value: SessionEvents[K]) => void,
+  ): () => void {
+    return this.events.on(event, callback);
+  }
+  private setState(value: SessionState): void {
+    this.state = value;
+    this.logger.info('state.changed', {
+      session_id: this.grant.session_id,
+      provider: this.grant.provider,
+      state: value,
+    });
+    this.events.emit('state', value);
+    if (value === 'error' || value === 'ended') this.stopHeartbeat();
+    else if (value !== 'idle') this.scheduleHeartbeat();
+  }
+  private scheduleHeartbeat(): void {
+    if (this.ended || this.heartbeatTimer || this.heartbeatAbort) return;
+    this.heartbeatTimer = this.clock.setTimeout(() => {
+      this.heartbeatTimer = undefined;
+      void this.sendHeartbeat();
+    }, 10000);
+  }
+  private async sendHeartbeat(): Promise<void> {
+    if (this.ended || this.state === 'error' || this.state === 'ended') return;
+    const controller = new AbortController();
+    this.heartbeatAbort = controller;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timeout = this.clock.setTimeout(() => {
+        this.heartbeatDeadline = undefined;
+        controller.abort();
+        reject(new PersonaError('heartbeat_timeout', 'Heartbeat timed out'));
+      }, 8000);
+      this.heartbeatDeadline = timeout;
+    });
+    try {
+      await Promise.race([
+        this.api.heartbeat(this.grant.session_id, controller.signal, this.clientToken),
+        deadline,
+      ]);
+    } catch (cause) {
+      if (!this.isEnded() && !this.isErrorState())
+        this.logger.warn('heartbeat.failed', {
+          session_id: this.grant.session_id,
+          code: cause instanceof PersonaError ? cause.code : 'network_error',
+        });
+    } finally {
+      if (timeout) this.clock.clearTimeout(timeout);
+      if (this.heartbeatDeadline === timeout) this.heartbeatDeadline = undefined;
+      if (this.heartbeatAbort === controller) this.heartbeatAbort = undefined;
+      this.scheduleHeartbeat();
+    }
+  }
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) this.clock.clearTimeout(this.heartbeatTimer);
+    if (this.heartbeatDeadline) this.clock.clearTimeout(this.heartbeatDeadline);
+    this.heartbeatTimer = undefined;
+    this.heartbeatDeadline = undefined;
+    this.heartbeatAbort?.abort();
+    this.heartbeatAbort = undefined;
+  }
+  private isErrorState(): boolean {
+    return this.state === 'error';
+  }
+  private isEnded(): boolean {
+    return this.ended;
+  }
+  private isAttemptCancelled(token: number): boolean {
+    return this.ended || token !== this.generation;
+  }
+  private isAutoplayBlocked(): boolean {
+    return this.autoplayBlocked;
+  }
+  private takePendingFailure(): FailureSignal | undefined {
+    const signal = this.pendingFailure;
+    this.pendingFailure = undefined;
+    return signal;
+  }
+  private enqueue(work: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(work, work);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+  /** Begin the first provider attempt. */
+  connect(): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.ended) return;
+      this.setState('requesting_permissions');
+      if (!this.media.getStream()?.getAudioTracks().length) {
+        let permission: Awaited<ReturnType<DeviceManager['requestPermissions']>>;
+        try {
+          // An ignored prompt has no natural deadline; end() (or pagehide) cancels the wait.
+          permission = await this.withTimeout(
+            this.media.requestPermissions({ audio: true, video: false }),
+            undefined,
+            'permission_timeout',
+          );
+        } catch (cause) {
+          if (this.isEnded()) return;
+          throw cause;
+        }
+        this.logger.info('media.permission', {
+          session_id: this.grant.session_id,
+          audio: permission.audio,
+          video: permission.video,
+        });
+        if (permission.audio === 'denied') {
+          this.error('mic_permission_denied', 'Microphone permission denied');
+          await this.closeFailedSession();
+          return;
+        }
+      }
+      this.setState('connecting');
+      await this.attempt();
+    });
+  }
+  private async attempt(): Promise<void> {
+    if (this.ended) return;
+    const token = ++this.generation;
+    const attemptNumber = this.grant.attempt;
+    this.attemptStarted = this.clock.now();
+    this.latched = false;
+    this.pendingFailure = undefined;
+    this.autoplayBlocked = false;
+    this.lastSeq = undefined;
+    const provider = this.grant.provider;
+    this.logger.info('provider.start.requested', {
+      session_id: this.grant.session_id,
+      provider,
+      attempt: this.grant.attempt,
+    });
+    let adapter: ClientAdapter;
+    try {
+      const loading = Promise.resolve(this.factories[provider]()).then(async (loaded) => {
+        if (this.ended || token !== this.generation) {
+          await loaded.stop();
+          throw new PersonaError('ended', 'Session ended');
+        }
+        return loaded;
+      });
+      adapter = await this.withTimeout(
+        loading,
+        this.grant.client_config.start_timeout_ms,
+        'start_timeout',
+      );
+    } catch (cause) {
+      if (this.isAttemptCancelled(token)) return;
+      this.logger.warn('provider.start.failed', {
+        session_id: this.grant.session_id,
+        provider,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+      await this.failover('start_failure', undefined, false, cause);
+      return;
+    }
+    if (this.isAttemptCancelled(token)) {
+      await adapter.stop();
+      return;
+    }
+    this.adapter = adapter;
+    adapter.events.on('failure', (signal) => {
+      this.failure(signal);
+    });
+    adapter.events.on('transcript', (turn) => {
+      if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
+        this.lastSeq = turn.seq;
+      if (this.turns.handleTranscript(turn)) return;
+      if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
+    });
+    adapter.events.on('speaking', (value) => {
+      if (value.role === 'assistant') this.speaking = value.speaking;
+      this.events.emit('speaking', value);
+    });
+    adapter.events.on('providerSessionId', (id) => {
+      // Not tied to this attempt: a late id (after stop/failover/end) must still reach
+      // the server, which verifies ownership and stops that provider session.
+      this.reportProviderSession(provider, id);
+    });
+    adapter.events.on('videoFrame', () => {
+      this.lastFrame = this.clock.now();
+    });
+    adapter.events.on('autoplayBlocked', () => {
+      this.autoplayBlocked = true;
+      if (this.state === 'live') this.setState('needs_user_gesture');
+    });
+    const context = {
+      videoEl: this.videoEl,
+      audioEl: this.audioEl,
+      micStream: this.media.clone(),
+      inputMode: this.mode,
+      micMuted: this.muted(),
+      cameraEnabled: this.cameraEnabled,
+      cameraToProvider: this.grant.client_config.camera_to_provider,
+      devices: this.devices,
+    };
+    this.attemptStream = context.micStream;
+    try {
+      const starting = adapter.start(this.grant.credentials, context);
+      if (this.isErrorState()) {
+        void starting.catch((cause: unknown) => {
+          this.events.emit('error', this.toError(cause));
+        });
+        await this.closeFailedSession();
+        return;
+      }
+      const earlyFailure = this.takePendingFailure();
+      if (earlyFailure) {
+        void starting.catch((cause: unknown) => {
+          this.events.emit('error', this.toError(cause));
+        });
+        await this.failover(earlyFailure.kind);
+        return;
+      }
+      await this.withTimeout(starting, this.grant.client_config.start_timeout_ms, 'start_timeout');
+      if (this.isAttemptCancelled(token) || this.isErrorState()) return;
+      await this.withTimeout(this.applyControls(adapter), CONTROL_TIMEOUT_MS, 'control_timeout');
+      if (this.isAttemptCancelled(token) || this.isErrorState()) return;
+      const lateFailure = this.takePendingFailure();
+      if (lateFailure) {
+        await this.failover(lateFailure.kind);
+        return;
+      }
+      this.setState(this.isAutoplayBlocked() ? 'needs_user_gesture' : 'live');
+      this.logger.info('provider.start.ok', {
+        session_id: this.grant.session_id,
+        provider,
+        attempt: this.grant.attempt,
+      });
+      this.events.emit('provider', provider);
+      this.lastFrame = this.clock.now();
+      if (!this.isAutoplayBlocked()) this.scheduleStall(token);
+      // The server gate follows the session's mode; tell it again for every live provider.
+      void this.turns.syncMode();
+      void this.flushUserMessages(adapter);
+    } catch (cause) {
+      if (this.isAttemptCancelled(token)) return;
+      this.logger.warn('provider.start.failed', {
+        session_id: this.grant.session_id,
+        provider,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+      if (this.isErrorState()) {
+        await this.closeFailedSession();
+        return;
+      }
+      const failed = this.takePendingFailure();
+      if (failed) {
+        await this.failover(failed.kind);
+        return;
+      }
+      await this.failover('start_failure', undefined, false, cause);
+    }
+  }
+  private async applyControls(adapter: ClientAdapter): Promise<void> {
+    await adapter.setInputMode(this.mode);
+    await adapter.setMicMuted(this.muted());
+    if (this.devices.mic) await adapter.setMicDevice(this.devices.mic);
+    if (this.devices.camera) await adapter.setCameraDevice(this.devices.camera);
+    await adapter.setCameraEnabled(
+      this.cameraEnabled && this.grant.client_config.camera_to_provider,
+    );
+  }
+  /** Await `promise` with an optional deadline; end() rejects it at once via `cancelWait`. */
+  private withTimeout<T>(promise: Promise<T>, ms: number | undefined, code: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const id =
+        ms === undefined
+          ? undefined
+          : this.clock.setTimeout(() => {
+              this.cancelWait = undefined;
+              reject(new PersonaError(code, code));
+            }, ms);
+      const clear = (): void => {
+        if (id !== undefined) this.clock.clearTimeout(id);
+      };
+      const cancel = (): void => {
+        clear();
+        this.cancelWait = undefined;
+        reject(new PersonaError('ended', 'Session ended'));
+      };
+      this.cancelWait = cancel;
+      promise.then(
+        (value) => {
+          clear();
+          if (this.cancelWait === cancel) this.cancelWait = undefined;
+          resolve(value);
+        },
+        (cause: unknown) => {
+          clear();
+          if (this.cancelWait === cancel) this.cancelWait = undefined;
+          reject(
+            cause instanceof Error
+              ? cause
+              : new PersonaError('provider_error', 'Provider failed', this.grant.provider, cause),
+          );
+        },
+      );
+    });
+  }
+  private scheduleStall(token: number): void {
+    if (this.watchdog) return;
+    this.watchdog = this.clock.setTimeout(
+      () => {
+        this.watchdog = undefined;
+        if (
+          !this.ended &&
+          token === this.generation &&
+          this.state === 'live' &&
+          this.clock.now() - this.lastFrame >= this.grant.client_config.media_stall_ms
+        ) {
+          this.failure({ provider: this.grant.provider, kind: 'media_stall' });
+        } else if (!this.ended && token === this.generation && this.state === 'live') {
+          this.scheduleStall(token);
+        }
+      },
+      Math.max(1, this.grant.client_config.media_stall_ms / 2),
+    );
+  }
+  private failure(signal: FailureSignal): void {
+    if (this.ended || this.latched || signal.provider !== this.grant.provider) return;
+    this.logger.warn('adapter.failure', {
+      session_id: this.grant.session_id,
+      provider: signal.provider,
+      reason: signal.kind,
+    });
+    if (
+      signal.kind === 'mic_permission_denied' ||
+      signal.kind === 'CONNECTION_CLOSED_CODE_MICROPHONE_PERMISSION_DENIED'
+    ) {
+      this.latched = true;
+      const connecting = this.state === 'connecting';
+      this.error('mic_permission_denied', 'Microphone permission denied');
+      if (connecting) this.cancelWait?.();
+      else void this.enqueue(() => this.closeFailedSession());
+      return;
+    }
+    if (signal.kind === 'CONNECTION_CLOSED_CODE_NORMAL') return;
+    if (
+      signal.kind === 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION' &&
+      this.attemptAllowanceSeconds() !== undefined &&
+      this.clock.now() - this.attemptStarted >= ((this.attemptAllowanceSeconds() ?? 0) - 5) * 1000
+    ) {
+      this.endReason = 'max_session';
+      void this.end();
+      return;
+    }
+    this.latched = true;
+    if (this.state === 'connecting') {
+      this.pendingFailure = signal;
+      this.cancelWait?.();
+      return;
+    }
+    void this.enqueue(() => this.failover(signal.kind, undefined, false));
+  }
+  /** Seconds this provider attempt may run, from the grant (server-capped). */
+  private attemptAllowanceSeconds(): number | undefined {
+    return this.grant.max_session_seconds ?? this.grant.client_config.max_session_seconds;
+  }
+  /**
+   * Report a provider session id to the server, retrying transient failures (network, 5xx)
+   * with bounded backoff. 4xx answers are final: 403 means the server could not verify the
+   * id as ours, which is logged, never shown to the user as a call failure.
+   */
+  private reportProviderSession(provider: 'anam' | 'tavus', id: string, tryNumber = 0): void {
+    // Anam may not list a just-created session for a few seconds (live finding), so retry ~15 s.
+    const delays = [500, 1000, 2000, 4000, 8000];
+    const request = this.api.providerSession(this.grant.session_id, provider, id, this.clientToken);
+    request.catch((cause: unknown) => {
+      const status = cause instanceof PersonaError ? cause.status : undefined;
+      const transient = status === undefined || status >= 500 || status === 429;
+      const delay = delays[tryNumber];
+      if (transient && delay !== undefined) {
+        this.clock.setTimeout(() => {
+          this.reportProviderSession(provider, id, tryNumber + 1);
+        }, delay);
+        return;
+      }
+      this.logger.warn('provider_session.report_failed', {
+        session_id: this.grant.session_id,
+        provider,
+        status: status ?? null,
+      });
+    });
+  }
+  private async stopAdapter(): Promise<void> {
+    // Reset the handle too: the next live attempt must get its own stall watchdog.
+    this.clearWatchdog();
+    const adapter = this.adapter;
+    this.adapter = undefined;
+    if (!adapter) return;
+    this.logger.info('provider.stop.requested', {
+      session_id: this.grant.session_id,
+      provider: this.grant.provider,
+    });
+    try {
+      await this.withTimeout(adapter.stop(), 3000, 'stop_timeout');
+      this.logger.info('provider.stop.ok', {
+        session_id: this.grant.session_id,
+        provider: this.grant.provider,
+      });
+    } catch (cause) {
+      this.logger.error('provider.stop.failed', {
+        session_id: this.grant.session_id,
+        provider: this.grant.provider,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+      this.events.emit('error', this.toError(cause));
+    } finally {
+      this.attemptStream?.getTracks().forEach((track) => {
+        track.stop();
+      });
+      this.attemptStream = undefined;
+    }
+  }
+  /** Ask the server to end the session, bounded so a hung request cannot block cleanup. */
+  private async endOnServer(reason: string): Promise<void> {
+    if (this.serverEnded) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = this.clock.setTimeout(() => {
+        abort.abort();
+        reject(new PersonaError('end_timeout', 'Server end request timed out'));
+      }, END_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([
+        this.api.end(this.grant.session_id, this.clientToken, abort.signal),
+        deadline,
+      ]);
+    } finally {
+      if (timer) this.clock.clearTimeout(timer);
+    }
+    this.serverEnded = true;
+    this.logger.info('session.ended', {
+      session_id: this.grant.session_id,
+      provider: this.grant.provider,
+      reason,
+    });
+  }
+  private async closeFailedSession(): Promise<void> {
+    if (this.isEnded()) return;
+    this.turns.dispose();
+    await this.stopAdapter();
+    this.removePagehideListener();
+    this.media.stop();
+    await this.endOnServer('error');
+  }
+  private async failover(
+    reason: string,
+    target?: string,
+    manual = false,
+    cause?: unknown,
+  ): Promise<void> {
+    if (this.ended || this.state === 'error') return;
+    this.latched = true;
+    const from = this.grant.provider;
+    this.logger.warn('failover.triggered', {
+      session_id: this.grant.session_id,
+      provider: from,
+      reason,
+      manual,
+    });
+    this.setState('failing_over');
+    ++this.generation;
+    await this.stopAdapter();
+    if (this.isEnded()) return;
+    try {
+      const abort = new AbortController();
+      this.failoverAbort = abort;
+      const next = await this.withTimeout(
+        this.api.failover(
+          this.grant.session_id,
+          from,
+          reason,
+          target,
+          abort.signal,
+          this.clientToken,
+        ),
+        30000,
+        'server_timeout',
+      );
+      if (this.failoverAbort === abort) this.failoverAbort = undefined;
+      if (this.isEnded()) return;
+      if (!manual && this.usedProviders.has(next.provider))
+        throw new PersonaError('no_provider_left', 'No unused provider remains');
+      this.grant = next;
+      this.clientToken = next.client_token ?? this.clientToken;
+      this.usedProviders.add(next.provider);
+      this.events.emit('failover', { from, to: next.provider, reason, manual });
+      this.setState('connecting');
+      await this.attempt();
+      if (this.state === 'live' || this.state === 'needs_user_gesture')
+        this.logger.info('failover.completed', {
+          session_id: this.grant.session_id,
+          provider: next.provider,
+          attempt: next.attempt,
+        });
+    } catch (error) {
+      if (error instanceof PersonaError && error.code === 'deadline_reached' && !this.isEnded()) {
+        // The session's time is used up: end normally instead of reporting a failure.
+        this.endReason = 'max_session';
+        void this.end();
+        return;
+      }
+      if (!this.isEnded()) {
+        this.error(
+          error instanceof PersonaError ? error.code : 'server_error',
+          'Failover failed',
+          error ?? cause,
+        );
+        try {
+          await this.closeFailedSession();
+        } catch (cleanupCause) {
+          this.events.emit('error', this.toError(cleanupCause));
+        }
+      }
+    } finally {
+      this.failoverAbort = undefined;
+    }
+  }
+  private toError(cause: unknown): PersonaError {
+    return cause instanceof PersonaError
+      ? cause
+      : new PersonaError('provider_error', 'Provider failed', this.grant.provider, cause);
+  }
+  private error(code: string, message: string, cause?: unknown): PersonaError {
+    const error = new PersonaError(code, message, this.grant.provider, cause);
+    this.setState('error');
+    this.events.emit('error', error);
+    return error;
+  }
+  private muted(): boolean {
+    return !this.micEnabled || (this.mode === 'push_to_talk' && !this.pttHeld);
+  }
+  /** Providers a manual switch may move to: every known provider except the active one. */
+  private switchTargets(): Array<'anam' | 'tavus'> {
+    return [...new Set([...this.grant.remaining, ...this.usedProviders])].filter(
+      (provider) => provider !== this.grant.provider,
+    );
+  }
+  /**
+   * Switch to the next provider or a named target. Concurrent calls share one switch. The
+   * target is validated before the working provider is torn down; an impossible switch
+   * rejects and leaves the current provider running.
+   */
+  switchProvider(target?: 'anam' | 'tavus'): Promise<void> {
+    if (this.switching) return this.switching;
+    const run = this.enqueue(async () => {
+      if (this.ended || this.state === 'error') return;
+      const targets = this.switchTargets();
+      if (target === undefined ? targets.length === 0 : !targets.includes(target)) {
+        this.logger.warn('failover.manual_rejected', {
+          session_id: this.grant.session_id,
+          provider: this.grant.provider,
+          target: target ?? null,
+        });
+        throw new PersonaError(
+          target === undefined ? 'no_provider_left' : 'provider_unavailable',
+          'No provider is available to switch to',
+          this.grant.provider,
+        );
+      }
+      await this.failover('manual', target, true);
+    });
+    this.switching = run;
+    const clear = (): void => {
+      if (this.switching === run) this.switching = undefined;
+    };
+    run.then(clear, clear);
+    return run;
+  }
+  /** Change between hands free and push to talk. */
+  async setInputMode(mode: 'hands_free' | 'push_to_talk'): Promise<void> {
+    if (this.mode === mode) return;
+    this.mode = mode;
+    this.pttHeld = false;
+    // Commits an active hold first, then tells the server (never rejects; failures are events).
+    const synced = this.turns.setMode(mode);
+    await this.adapter?.setInputMode(mode);
+    await this.adapter?.setMicMuted(this.muted());
+    await synced;
+  }
+  /**
+   * Press or release push to talk; repeated state is ignored. While held, the provider's user
+   * transcript is buffered; on release it is committed as one user message (see `turn` events).
+   */
+  pushToTalk(pressed: boolean): void {
+    if (this.mode !== 'push_to_talk' || this.pttHeld === pressed) return;
+    this.pttHeld = pressed;
+    if (pressed && this.speaking) this.adapter?.interrupt();
+    if (pressed) this.turns.press();
+    void this.adapter?.setMicMuted(this.muted());
+    if (!pressed) this.turns.release();
+  }
+  /** Enable or disable the microphone. */
+  async setMicEnabled(enabled: boolean): Promise<void> {
+    this.micEnabled = enabled;
+    await this.adapter?.setMicMuted(this.muted());
+  }
+  /** Enable or disable local camera and provider camera when allowed. */
+  async setCameraEnabled(enabled: boolean): Promise<{ supported: boolean }> {
+    if (enabled) await this.media.requestCamera(this.devices.camera);
+    else this.media.stopCamera();
+    this.cameraEnabled = enabled;
+    return (
+      (await this.adapter?.setCameraEnabled(
+        enabled && this.grant.client_config.camera_to_provider,
+      )) ?? { supported: false }
+    );
+  }
+  /** Select a microphone. */
+  async setMicDevice(id: string): Promise<void> {
+    this.devices.mic = id;
+    await this.media.setMicDevice(id);
+    await this.adapter?.setMicDevice(id);
+  }
+  /** Select a camera. */
+  async setCameraDevice(id: string): Promise<void> {
+    this.devices.camera = id;
+    if (this.cameraEnabled) await this.media.requestCamera(id, true);
+    await this.adapter?.setCameraDevice(id);
+  }
+  /** Select an output speaker when supported by the browser. */
+  async setSpeakerDevice(id: string): Promise<void> {
+    this.devices.speaker = id;
+    if ('setSinkId' in this.audioEl) await this.audioEl.setSinkId(id);
+    if ('setSinkId' in this.videoEl) await this.videoEl.setSinkId(id);
+  }
+  /** Interrupt avatar speech. */
+  interrupt(): void {
+    this.adapter?.interrupt();
+  }
+  /** Resume playback after a browser gesture. */
+  async resumeAudio(): Promise<void> {
+    try {
+      await this.videoEl.play();
+      if (this.audioEl.srcObject) await this.audioEl.play();
+      this.autoplayBlocked = false;
+      if (this.state === 'needs_user_gesture') {
+        this.setState('live');
+        this.lastFrame = this.clock.now();
+        this.scheduleStall(this.generation);
+      }
+    } catch (cause) {
+      this.setState('needs_user_gesture');
+      this.events.emit(
+        'error',
+        new PersonaError(
+          'autoplay_blocked',
+          'Browser blocked playback',
+          this.grant.provider,
+          cause,
+        ),
+      );
+    }
+  }
+  /** End this session and stop the server provider session. */
+  async end(): Promise<void> {
+    if (this.ended) return this.queue;
+    this.ended = true;
+    ++this.generation;
+    this.turns.dispose();
+    this.pendingUserMessages = [];
+    this.failoverAbort?.abort();
+    this.cancelWait?.();
+    this.removePagehideListener();
+    this.stopHeartbeat();
+    this.clearWatchdog();
+    // Release the microphone now, not after queued work or a slow server.
+    this.releaseLocalMedia();
+    return this.enqueue(async () => {
+      try {
+        await this.stopAdapter();
+        this.media.stop();
+        this.videoEl.remove();
+        this.audioEl.remove();
+        await this.endOnServer(this.endReason);
+      } finally {
+        this.setState('ended');
+      }
+    });
+  }
+  /** Current input mode (from the grant until `setInputMode` changes it). */
+  getInputMode(): 'hands_free' | 'push_to_talk' {
+    return this.mode;
+  }
+  /** Current session state. */
+  getState(): SessionState {
+    return this.state;
+  }
+  /** All received transcript turns. */
+  getTranscript(): TranscriptEvent[] {
+    return this.transcript.all();
+  }
+  /** Active provider. */
+  getActiveProvider(): 'anam' | 'tavus' {
+    return this.grant.provider;
+  }
+  /** SDK owned media streams. */
+  getMediaStreams(): {
+    microphone?: MediaStream;
+    avatarVideo?: MediaStream;
+    avatarAudio?: MediaStream;
+  } {
+    return {
+      microphone: this.media.getStream(),
+      avatarVideo:
+        this.videoEl.srcObject instanceof MediaStream ? this.videoEl.srcObject : undefined,
+      avatarAudio:
+        this.audioEl.srcObject instanceof MediaStream ? this.audioEl.srcObject : undefined,
+    };
+  }
+}

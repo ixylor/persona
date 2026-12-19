@@ -1,0 +1,165 @@
+import { Emitter } from './events';
+import { PersonaError } from './errors';
+
+/** Permissions for local microphone and camera. */
+export interface MediaPermissions {
+  audio: 'granted' | 'denied' | 'prompt';
+  video: 'granted' | 'denied' | 'prompt';
+}
+/** Owns the user's media stream, independent of provider clones. */
+export class DeviceManager {
+  private stream?: MediaStream;
+  private readonly events = new Emitter<{ change: undefined }>();
+  private listening = false;
+  private subscribers = 0;
+  /** Bumped by stop(); acquisitions started under an older epoch are discarded. */
+  private epoch = 0;
+  /** Enumerate available browser devices. */
+  listDevices(): Promise<MediaDeviceInfo[]> {
+    return navigator.mediaDevices.enumerateDevices();
+  }
+  /** Request media access and keep the original stream owned by this manager. */
+  async requestPermissions(options: { audio: boolean; video: boolean }): Promise<MediaPermissions> {
+    const epoch = this.epoch;
+    try {
+      const next = this.current(epoch, await navigator.mediaDevices.getUserMedia(options));
+      if (!this.stream) this.stream = next;
+      else {
+        if (options.audio)
+          this.stream.getAudioTracks().forEach((track) => {
+            this.stream?.removeTrack(track);
+            track.stop();
+          });
+        if (options.video)
+          this.stream.getVideoTracks().forEach((track) => {
+            this.stream?.removeTrack(track);
+            track.stop();
+          });
+        next.getTracks().forEach((track) => this.stream?.addTrack(track));
+      }
+      return {
+        audio: options.audio ? 'granted' : 'prompt',
+        video: options.video ? 'granted' : 'prompt',
+      };
+    } catch (cause) {
+      if (cause instanceof PersonaError) throw cause;
+      if (cause instanceof DOMException && cause.name === 'NotAllowedError')
+        return {
+          audio: options.audio ? 'denied' : 'prompt',
+          video: options.video ? 'denied' : 'prompt',
+        };
+      throw new PersonaError('media_error', 'Could not access media devices', undefined, cause);
+    }
+  }
+  /** Stop a stream that arrived after stop(); a released manager must not reopen devices. */
+  private current(epoch: number, stream: MediaStream): MediaStream {
+    if (epoch === this.epoch) return stream;
+    stream.getTracks().forEach((track) => {
+      track.stop();
+    });
+    throw new PersonaError('aborted', 'Media was released while the request was pending');
+  }
+  /** Subscribe to device changes. */
+  onDeviceChange(callback: () => void): () => void {
+    if (!this.listening) {
+      navigator.mediaDevices.addEventListener('devicechange', this.changed);
+      this.listening = true;
+    }
+    this.subscribers++;
+    const off = this.events.on('change', callback);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      off();
+      this.subscribers = Math.max(0, this.subscribers - 1);
+      if (this.subscribers === 0 && this.listening) {
+        navigator.mediaDevices.removeEventListener('devicechange', this.changed);
+        this.listening = false;
+      }
+    };
+  }
+  private readonly changed = (): void => {
+    this.events.emit('change', undefined);
+  };
+  /** Get the SDK-owned stream. */
+  getStream(): MediaStream | undefined {
+    return this.stream;
+  }
+  /** Create a provider-owned copy. */
+  clone(): MediaStream {
+    if (!this.stream)
+      throw new PersonaError('mic_permission_denied', 'Microphone access is required');
+    return this.stream.clone();
+  }
+  /** Create a local camera preview stream. */
+  getPreviewStream(): MediaStream | undefined {
+    const tracks = this.stream?.getVideoTracks();
+    return tracks?.length ? new MediaStream(tracks.map((track) => track.clone())) : undefined;
+  }
+  /** Request a local camera track while retaining the current microphone. */
+  async requestCamera(id?: string, replace = false): Promise<void> {
+    if (this.stream?.getVideoTracks().length && !replace) return;
+    const epoch = this.epoch;
+    let camera: MediaStream;
+    try {
+      camera = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: id ? { deviceId: { exact: id } } : true,
+      });
+    } catch (cause) {
+      throw new PersonaError(
+        'camera_permission_denied',
+        'Could not access camera',
+        undefined,
+        cause,
+      );
+    }
+    this.current(epoch, camera);
+    if (!this.stream) {
+      this.stream = camera;
+      return;
+    }
+    this.stream.getVideoTracks().forEach((track) => {
+      this.stream?.removeTrack(track);
+      track.stop();
+    });
+    camera.getVideoTracks().forEach((track) => this.stream?.addTrack(track));
+  }
+  /** Stop the SDK-owned camera tracks. */
+  stopCamera(): void {
+    this.stream?.getVideoTracks().forEach((track) => {
+      this.stream?.removeTrack(track);
+      track.stop();
+    });
+  }
+  /** Replace the selected microphone stream. */
+  async setMicDevice(id: string): Promise<void> {
+    const epoch = this.epoch;
+    const next = this.current(
+      epoch,
+      await navigator.mediaDevices.getUserMedia({
+        audio: { deviceId: { exact: id } },
+        video: false,
+      }),
+    );
+    this.stream?.getAudioTracks().forEach((track) => {
+      this.stream?.removeTrack(track);
+      track.stop();
+    });
+    if (!this.stream) this.stream = next;
+    else next.getAudioTracks().forEach((track) => this.stream?.addTrack(track));
+  }
+  /** Release owned media and listeners. */
+  stop(): void {
+    this.epoch++;
+    this.stream?.getTracks().forEach((track) => {
+      track.stop();
+    });
+    this.stream = undefined;
+    if (this.listening) navigator.mediaDevices.removeEventListener('devicechange', this.changed);
+    this.listening = false;
+    this.subscribers = 0;
+    this.events.clear();
+  }
+}
