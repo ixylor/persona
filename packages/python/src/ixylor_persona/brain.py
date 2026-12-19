@@ -1,0 +1,631 @@
+"""OpenAI-compatible brain HTTP handling.
+
+Each new user turn starts one *generation*: a task that pulls the application brain and
+stores the result. HTTP requests are *subscribers* that stream a generation's chunks. A
+provider retry of the same user turn joins the in-flight generation, or replays a just
+finished one, so the brain is never invoked twice for one turn (SPEC §5.1).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from .config import ProviderName
+from .marker import find_marker, strip_perception
+from .models import BrainContext, SessionEvent, TranscriptTurn, utcnow
+from .store import SessionStore
+
+Brain = Callable[[BrainContext], AsyncIterator[str]]
+TranscriptHook = Callable[[str, TranscriptTurn], Awaitable[None]]
+EventHook = Callable[[str, SessionEvent], Awaitable[None]]
+CommitGate = Callable[[str, str], Awaitable[bool]]
+"""``(session_id, text_sha256) -> consumed``: atomically consume a matching unexpired PTT commit."""
+_log = logging.getLogger(__name__)
+
+_RETRY_WINDOW_SECONDS = 2.0
+"""A repeated identical user turn within this window is a provider retry, not a new turn."""
+_FINALIZE_TIMEOUT_SECONDS = 5.0
+"""Upper bound for closing the brain and persisting a turn after it finishes or is cancelled."""
+_UNSTARTED_TTL_SECONDS = 30.0
+"""Generations whose response was never streamed are forgotten after this long."""
+
+
+def _chunk(chunk_id: str, model: str, delta: dict[str, str], finish: str | None = None) -> str:
+    return (
+        "data: "
+        + json.dumps(
+            {
+                "id": chunk_id,
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            }
+        )
+        + "\n\n"
+    )
+
+
+def _extra(sid: str, provider: ProviderName, attempt: int, **details: object) -> dict[str, object]:
+    return {"session_id": sid, "provider": provider, "attempt": attempt, **details}
+
+
+def ptt_text_hash(text: str) -> str:
+    """Return the push-to-talk commit hash: SHA-256 hex of whitespace-normalised UTF-8 text."""
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+
+
+class _Generation:
+    """One brain invocation for one user turn, shared by every request for that turn."""
+
+    def __init__(
+        self,
+        *,
+        context: BrainContext,
+        user_text: str,
+        user_turn: TranscriptTurn | None,
+        attempt: int,
+        brain: Brain,
+        store: SessionStore,
+        on_transcript: TranscriptHook | None,
+        on_event: EventHook | None,
+        created: float,
+    ) -> None:
+        self.context = context
+        self.sid = context.session_id
+        self.provider: ProviderName = context.provider
+        self.attempt = attempt
+        self.user_text = user_text
+        self.user_turn = user_turn
+        self.chunks: list[str] = []
+        self.committed = False
+        """True when a PTT commit admitted this turn; only such runs may be joined in PTT."""
+        self.done = False
+        self.failed = False
+        self.interrupted = False
+        self.subscribers = 0
+        self.created = created
+        self.finished_at: float | None = None
+        self.first_token_ms: float | None = None
+        self.task: asyncio.Task[None] | None = None
+        self._brain = brain
+        self._store = store
+        self._on_transcript = on_transcript
+        self._on_event = on_event
+        self._changed = asyncio.Event()
+        self._demand = asyncio.Event()
+        self._cancel_requested = False
+        self._on_done: Callable[[_Generation], None] | None = None
+        self._started_at = time.monotonic()
+
+    @property
+    def changed(self) -> asyncio.Event:
+        """Event set at the next new chunk or at completion (capture it before checking)."""
+        return self._changed
+
+    def _notify(self) -> None:
+        previous, self._changed = self._changed, asyncio.Event()
+        previous.set()
+
+    def request_more(self) -> None:
+        """Ask the generation to pull the next chunk from the brain (pull-based backpressure)."""
+        self._demand.set()
+
+    def ensure_started(self, on_done: Callable[[_Generation], None]) -> None:
+        """Start the brain task once; ``on_done`` runs when it has finished and persisted."""
+        if self.task is None:
+            self._on_done = on_done
+            self.task = asyncio.create_task(self._run())
+
+    def cancel(self) -> None:
+        """Interrupt the brain once; the task then persists the partial answer and finishes."""
+        if self.task is not None and not self.task.done() and not self._cancel_requested:
+            self._cancel_requested = True
+            self.task.cancel()
+
+    async def wait_finished(self, timeout: float) -> None:
+        """Wait (bounded) for the task to finish; never cancels it."""
+        if self.task is not None and not self.task.done():
+            await asyncio.wait({self.task}, timeout=timeout)
+
+    async def _run(self) -> None:
+        generator = self._brain(self.context)
+        try:
+            while True:
+                await self._demand.wait()
+                self._demand.clear()
+                try:
+                    piece = await anext(generator)
+                except StopAsyncIteration:
+                    break
+                if not isinstance(piece, str):
+                    raise TypeError("brain yielded a non-string chunk")
+                if self.first_token_ms is None:
+                    self.first_token_ms = (time.monotonic() - self._started_at) * 1000
+                self.chunks.append(piece)
+                self._notify()
+        except asyncio.CancelledError:
+            self.interrupted = True
+        except Exception as exc:  # noqa: BLE001 - brain failures end the stream cleanly (§5.1.10)
+            # Includes an upstream TimeoutError: it is a brain error, never a keepalive tick.
+            self.failed = True
+            _log.error(
+                "brain.error",
+                extra=_extra(
+                    self.sid,
+                    self.provider,
+                    self.attempt,
+                    event="brain.error",
+                    error_class=type(exc).__name__,
+                ),
+            )
+        try:
+            await asyncio.wait_for(self._finalize(generator), _FINALIZE_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - finalization is bounded and must not leak
+            _log.error(
+                "brain.finalize.failed",
+                extra=_extra(
+                    self.sid,
+                    self.provider,
+                    self.attempt,
+                    event="brain.finalize.failed",
+                    error_class=type(exc).__name__,
+                ),
+            )
+        finally:
+            self.done = True
+            if self._on_done is not None:
+                self._on_done(self)
+            self._notify()
+
+    async def _finalize(self, generator: AsyncIterator[str]) -> None:
+        if self.interrupted:
+            self.context.cancelled.set()
+            _log.info(
+                "brain.turn.cancelled",
+                extra=_extra(self.sid, self.provider, self.attempt, event="brain.turn.cancelled"),
+            )
+        close = getattr(generator, "aclose", None)
+        if callable(close):
+            try:
+                await close()
+            except Exception as exc:  # noqa: BLE001 - a failing close must not lose the turn
+                _log.warning(
+                    "brain.close.failed",
+                    extra=_extra(
+                        self.sid,
+                        self.provider,
+                        self.attempt,
+                        event="brain.close.failed",
+                        error_class=type(exc).__name__,
+                    ),
+                )
+        full = "".join(self.chunks)
+        stale = await self._is_stale()
+        turn = None
+        if full:
+            # The turn keeps the provider that asked for it; after failover or end it is a
+            # cut-off answer of the old attempt, never a turn of the new provider.
+            turn = TranscriptTurn(
+                "assistant",
+                full,
+                self.provider,
+                "brain",
+                self.interrupted or self.failed or stale,
+            )
+            await self._store.append_turn(self.sid, turn)
+        # Persist first, then hooks: a failing hook never prevents persistence.
+        if not self.interrupted:
+            if self.user_turn is not None:
+                await self._hook(self.user_turn)
+            if turn is not None and not turn.interrupted:
+                await self._hook(turn)
+        if self.failed and self._on_event:
+            try:
+                await self._on_event(self.sid, "error")
+            except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
+                self._log_hook_failure("on_session_event", exc)
+        if not self.interrupted and not self.failed:
+            _log.debug(
+                "brain.turn.completed",
+                extra=_extra(
+                    self.sid,
+                    self.provider,
+                    self.attempt,
+                    event="brain.turn.completed",
+                    first_token_ms=self.first_token_ms,
+                    total_ms=(time.monotonic() - self._started_at) * 1000,
+                ),
+            )
+
+    async def _is_stale(self) -> bool:
+        current = await self._store.get(self.sid)
+        return current is None or current.status == "ended" or len(current.attempts) != self.attempt
+
+    async def _hook(self, turn: TranscriptTurn) -> None:
+        if self._on_transcript is None:
+            return
+        try:
+            await self._on_transcript(self.sid, turn)
+        except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
+            self._log_hook_failure("on_transcript", exc)
+
+    def _log_hook_failure(self, hook: str, exc: Exception) -> None:
+        _log.error(
+            "brain.hook.failed",
+            extra=_extra(
+                self.sid,
+                self.provider,
+                self.attempt,
+                event="brain.hook.failed",
+                hook=hook,
+                error_class=type(exc).__name__,
+            ),
+        )
+
+
+class BrainRuns:
+    """Track brain generations per session: coalesce retries, cancel on transitions.
+
+    Internal: one instance per :class:`PersonaServer`; not part of the public API.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        """Use ``clock`` (monotonic seconds) for the retry window."""
+        self._clock = clock
+        self._active: dict[str, list[_Generation]] = {}
+        self._recent: dict[str, _Generation] = {}
+
+    def in_flight(self, sid: str, user_text: str) -> _Generation | None:
+        """Return the running generation for this exact user turn, if any."""
+        return next(
+            (g for g in self._active.get(sid, []) if g.user_text == user_text and not g.done),
+            None,
+        )
+
+    def replay(self, sid: str, user_text: str) -> _Generation | None:
+        """Return a just-completed generation for this exact user turn, inside the window."""
+        recent = self._recent.get(sid)
+        if (
+            recent is None
+            or recent.user_text != user_text
+            or recent.interrupted
+            or recent.failed
+            or recent.finished_at is None
+            or self._clock() - recent.finished_at > _RETRY_WINDOW_SECONDS
+        ):
+            return None
+        return recent
+
+    def register(self, generation: _Generation) -> None:
+        """Track a new generation and forget expired bookkeeping."""
+        now = self._clock()
+        for sid, recent in list(self._recent.items()):
+            if recent.finished_at is not None and now - recent.finished_at > _RETRY_WINDOW_SECONDS:
+                del self._recent[sid]
+        for sid, items in list(self._active.items()):
+            kept = [
+                g for g in items if g.task is not None or now - g.created <= _UNSTARTED_TTL_SECONDS
+            ]
+            if kept:
+                self._active[sid] = kept
+            else:
+                del self._active[sid]
+        self._active.setdefault(generation.sid, []).append(generation)
+
+    def discard(self, generation: _Generation) -> None:
+        """Forget a generation that was never started."""
+        items = self._active.get(generation.sid, [])
+        if generation in items:
+            items.remove(generation)
+        if not items:
+            self._active.pop(generation.sid, None)
+
+    def finished(self, generation: _Generation) -> None:
+        """Move a finished generation from active to the replay slot."""
+        generation.finished_at = self._clock()
+        self.discard(generation)
+        self._recent[generation.sid] = generation
+
+    async def cancel_session(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
+        """Cancel every generation of a session and wait (bounded) until each is persisted."""
+        self._recent.pop(sid, None)
+        generations = list(self._active.pop(sid, []))
+        for generation in generations:
+            generation.cancel()
+        tasks = {g.task for g in generations if g.task is not None and not g.task.done()}
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
+    async def cancel_all(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
+        """Cancel every generation of every session (shutdown)."""
+        for sid in list(self._active):
+            await self.cancel_session(sid, timeout)
+
+    async def wait_idle(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
+        """Wait (bounded) until no started generation is running; used by tests and shutdown."""
+        tasks = {
+            g.task
+            for items in self._active.values()
+            for g in items
+            if g.task is not None and not g.task.done()
+        }
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
+
+def _brain_history(
+    turns: list[TranscriptTurn], *, retry_of_last_user: bool
+) -> list[dict[str, str]]:
+    """Build ``ctx.messages`` from SDK brain history.
+
+    A cut-off assistant turn followed by another assistant turn is dropped, and a retry of
+    the last user turn drops whatever answers it already got, so the brain always sees
+    history that ends with the user turn it must answer.
+    """
+    brain_turns = [turn for turn in turns if turn.source == "brain"]
+    if retry_of_last_user:
+        last_user = max(
+            (i for i, turn in enumerate(brain_turns) if turn.role == "user"), default=-1
+        )
+        brain_turns = brain_turns[: last_user + 1]
+    messages: list[dict[str, str]] = []
+    for index, turn in enumerate(brain_turns):
+        following = brain_turns[index + 1] if index + 1 < len(brain_turns) else None
+        if (
+            turn.role == "assistant"
+            and turn.interrupted
+            and following is not None
+            and following.role == "assistant"
+        ):
+            continue
+        messages.append({"role": turn.role, "content": turn.text})
+    return messages
+
+
+async def handle_brain(
+    request: Request,
+    store: SessionStore,
+    brain: Brain,
+    on_transcript: TranscriptHook | None = None,
+    on_event: EventHook | None = None,
+    keepalive_seconds: float = 10,
+    runs: BrainRuns | None = None,
+    consume_commit: CommitGate | None = None,
+) -> StreamingResponse | JSONResponse:
+    """Resolve provider input to SDK history and stream the application brain.
+
+    In ``push_to_talk`` mode only a call whose user text matches a commit consumed through
+    ``consume_commit`` (or that joins a running committed turn) reaches the brain; every other
+    call gets an empty completion and is neither stored nor hooked (SPEC §5.1 item 12).
+    """
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+            return JSONResponse({"error": "invalid_request"}, status_code=400)
+        model = str(body.get("model", "ixylor-persona-brain"))
+        messages = body["messages"]
+        sid = next(
+            (
+                sid
+                for message in messages
+                if isinstance(message, dict)
+                and message.get("role") == "system"
+                and isinstance(message.get("content"), str)
+                if (sid := find_marker(message["content"]))
+            ),
+            None,
+        )
+        if sid is None:
+            _log.warning("Brain request missing session marker")
+            return _error_response(model, "session_not_found", body.get("stream") is True)
+        session = await store.get(sid)
+        if session is None:
+            _log.warning("Brain request for unknown session")
+            return _error_response(model, "session_not_found", body.get("stream") is True)
+        if session.status == "ended":
+            return JSONResponse({"error": "session_ended"}, status_code=410)
+        user_text = next(
+            (
+                strip_perception(message["content"])
+                for message in reversed(messages)
+                if isinstance(message, dict)
+                and message.get("role") == "user"
+                and isinstance(message.get("content"), str)
+            ),
+            None,
+        )
+        if user_text is None:
+            return JSONResponse({"error": "missing_user_turn"}, status_code=400)
+    except (ValueError, TypeError):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+
+    runs = runs if runs is not None else BrainRuns()
+    committed = False
+    generation = runs.in_flight(sid, user_text)
+    if session.input_mode == "push_to_talk":
+        # Commit-only gate: a provider retry may join a running committed turn; anything
+        # else needs a fresh commit. Nothing is replayed, so a commit answers exactly once.
+        if generation is None or not generation.committed:
+            generation = None
+            if consume_commit is None or not await consume_commit(sid, ptt_text_hash(user_text)):
+                _log.info(
+                    "ptt.suppressed",
+                    extra=_extra(
+                        sid, session.provider, len(session.attempts), event="ptt.suppressed"
+                    ),
+                )
+                return _empty_completion(model, body.get("stream") is True)
+            committed = True
+    elif generation is None:
+        generation = runs.replay(sid, user_text)
+    if generation is None:
+        previous = next(
+            (
+                turn
+                for turn in reversed(session.history)
+                if turn.role == "user" and turn.source == "brain"
+            ),
+            None,
+        )
+        # A freshly committed PTT turn is a new turn by definition, never a provider retry.
+        duplicate = not committed and bool(
+            previous
+            and previous.text == user_text
+            and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+        )
+        user_turn: TranscriptTurn | None = None
+        if not duplicate:
+            user_turn = TranscriptTurn("user", user_text, session.provider, "brain")
+            await store.append_turn(sid, user_turn)
+        # A store may return detached copies. Re-read after append so the new turn is included.
+        current = await store.get(sid)
+        if current is None:
+            return JSONResponse({"error": "session_not_found"}, status_code=404)
+        context = BrainContext(
+            current.persona,
+            sid,
+            _brain_history(current.history, retry_of_last_user=duplicate),
+            {**current.persona.metadata, **current.metadata},
+            current.provider,
+        )
+        generation = _Generation(
+            context=context,
+            user_text=user_text,
+            user_turn=user_turn,
+            attempt=len(current.attempts),
+            brain=brain,
+            store=store,
+            on_transcript=on_transcript,
+            on_event=on_event,
+            created=time.monotonic(),
+        )
+        generation.committed = committed
+        runs.register(generation)
+        _log.debug(
+            "brain.turn.started",
+            extra=_extra(sid, generation.provider, generation.attempt, event="brain.turn.started"),
+        )
+    else:
+        _log.info(
+            "brain.turn.retry_joined",
+            extra=_extra(
+                sid, generation.provider, generation.attempt, event="brain.turn.retry_joined"
+            ),
+        )
+    chunk_id = "chatcmpl-" + uuid.uuid4().hex
+    shared = generation
+
+    async def stream() -> AsyncIterator[str]:
+        shared.subscribers += 1
+        index = 0
+        left = False
+        try:
+            yield _chunk(chunk_id, model, {"role": "assistant"})
+            while True:
+                changed = shared.changed
+                if index < len(shared.chunks):
+                    piece = shared.chunks[index]
+                    index += 1
+                    yield _chunk(chunk_id, model, {"content": piece})
+                    continue
+                if shared.done:
+                    break
+                if await request.is_disconnected():
+                    left = True
+                    break
+                shared.ensure_started(runs.finished)
+                shared.request_more()
+                waiter = asyncio.ensure_future(changed.wait())
+                try:
+                    finished, _ = await asyncio.wait({waiter}, timeout=keepalive_seconds)
+                finally:
+                    waiter.cancel()
+                if not finished:
+                    yield ": keepalive\n\n"
+            if not left:
+                yield _chunk(chunk_id, model, {}, "stop")
+                yield "data: [DONE]\n\n"
+        except (asyncio.CancelledError, GeneratorExit):
+            left = True
+            raise
+        finally:
+            shared.subscribers -= 1
+            if left and shared.subscribers == 0:
+                if shared.task is None:
+                    runs.discard(shared)
+                else:
+                    # The generation task persists the partial turn even if this request
+                    # is cancelled again while waiting; the wait only keeps ordering tidy.
+                    shared.cancel()
+                    await shared.wait_finished(_FINALIZE_TIMEOUT_SECONDS)
+
+    if body.get("stream") is True:
+        return StreamingResponse(stream(), media_type="text/event-stream")
+    parts = []
+    async for item in stream():
+        if item.startswith("data: {"):
+            parsed = json.loads(item[6:])
+            content = parsed["choices"][0]["delta"].get("content")
+            if content:
+                parts.append(content)
+    return JSONResponse(
+        {
+            "id": chunk_id,
+            "object": "chat.completion",
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "".join(parts)},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+    )
+
+
+def _empty_completion(model: str, streaming: bool) -> StreamingResponse | JSONResponse:
+    """A valid completion that says nothing: the provider stays silent, nothing is stored."""
+    chunk_id = "chatcmpl-" + uuid.uuid4().hex
+    if not streaming:
+        return JSONResponse(
+            {
+                "id": chunk_id,
+                "object": "chat.completion",
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": ""},
+                        "finish_reason": "stop",
+                    }
+                ],
+            }
+        )
+
+    async def empty() -> AsyncIterator[str]:
+        yield _chunk(chunk_id, model, {"role": "assistant"})
+        yield _chunk(chunk_id, model, {}, "stop")
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(empty(), media_type="text/event-stream")
+
+
+def _error_response(model: str, code: str, streaming: bool) -> StreamingResponse | JSONResponse:
+    if not streaming:
+        return JSONResponse({"error": code}, status_code=404)
+
+    async def error() -> AsyncIterator[str]:
+        yield "data: " + json.dumps({"error": {"code": code, "message": code}}) + "\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(error(), media_type="text/event-stream", status_code=404)

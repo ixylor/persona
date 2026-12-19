@@ -1,0 +1,1130 @@
+"""FastAPI router and session orchestration."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import secrets
+import uuid
+from collections import OrderedDict
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Literal
+
+import httpx
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from ._logging import _install_json_handler
+from .brain import Brain, BrainRuns, handle_brain
+from .config import Persona, ProviderName, env_settings, load_personas
+from .models import (
+    Attempt,
+    InputMode,
+    PendingCommit,
+    Session,
+    SessionEvent,
+    SessionGrant,
+    TranscriptTurn,
+    utcnow,
+)
+from .providers.anam import ANAM_TOKEN_SECONDS, AnamAdapter
+from .providers.base import AmbiguousStartError, ProviderAdapter
+from .providers.tavus import TavusAdapter
+from .store import InMemoryStore, SessionStore
+from .webhooks import verify_signature
+
+_log = logging.getLogger(__name__)
+
+_ANAM_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_SID = re.compile(r"ps_[a-f0-9]{26}")
+_MIN_PROVIDER_SECONDS = 15
+"""Do not start a provider attempt with less session time than this left."""
+_ANAM_TOKEN_SECONDS = ANAM_TOKEN_SECONDS
+_SHUTDOWN_TIMEOUT_SECONDS = 10.0
+"""Total time a graceful lifespan shutdown spends ending sessions and confirming stops."""
+_PTT_COMMIT_SECONDS = 30
+"""A push-to-talk commit admits one brain call within this many seconds of its receipt."""
+_PTT_MAX_COMMITS = 8
+"""Pending commits kept per session; the oldest is dropped beyond this."""
+
+
+def _hash_token(token: str) -> str:
+    """Return the stored form of a client capability token (SHA-256 hex)."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _bearer(request: Request) -> str:
+    scheme, _, value = request.headers.get("authorization", "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else ""
+
+
+class _DeadlineReachedError(Exception):
+    """The session's absolute deadline leaves too little time for a provider attempt."""
+
+
+class _SessionLocks:
+    """Per-session asyncio locks that exist only while someone holds or waits for them."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    @asynccontextmanager
+    async def hold(self, sid: str) -> AsyncIterator[None]:
+        lock, users = self._entries.get(sid, (asyncio.Lock(), 0))
+        self._entries[sid] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            lock, users = self._entries[sid]
+            if users <= 1:
+                del self._entries[sid]
+            else:
+                self._entries[sid] = (lock, users - 1)
+
+
+class _Create(BaseModel):
+    persona: str
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class _Failover(BaseModel):
+    from_provider: ProviderName
+    reason: str
+    target: ProviderName | None = None
+
+
+class _ProviderSession(BaseModel):
+    provider: ProviderName
+    provider_session_id: str = Field(min_length=1, max_length=128)
+
+
+class _Turn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+    provider: ProviderName
+    interrupted: bool = False
+
+
+class _Turns(BaseModel):
+    turns: list[_Turn]
+
+
+class _ModeAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["mode"]
+    mode: InputMode
+
+
+class _CommitAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["commit"]
+    turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+_TurnAction = Annotated[_ModeAction | _CommitAction, Field(discriminator="action")]
+
+
+AuthHook = Callable[[Request], Awaitable[dict[str, object] | None]]
+TranscriptHook = Callable[[str, TranscriptTurn], Awaitable[None]]
+SessionHook = Callable[[str | None, SessionEvent], Awaitable[None]]
+
+
+class PersonaServer:
+    """Mountable FastAPI SDK with provider failover and custom brain."""
+
+    def __init__(
+        self,
+        *,
+        personas: str | Path | list[Persona],
+        brain: Brain,
+        public_base_url: str,
+        anam_api_key: str | None = None,
+        tavus_api_key: str | None = None,
+        brain_secret: str,
+        tavus_callback_secret: str = "",
+        anam_llm_id: str | None = None,
+        store: SessionStore | None = None,
+        on_transcript: TranscriptHook | None = None,
+        on_session_event: SessionHook | None = None,
+        authorize: AuthHook | None = None,
+        prefix: str = "/persona",
+        http_client: httpx.AsyncClient | None = None,
+        adapters: dict[ProviderName, ProviderAdapter] | None = None,
+        brain_keepalive_seconds: float = 10,
+        heartbeat_timeout_seconds: float = 30,
+        max_concurrent_sessions: int = 3,
+        dev_mode: bool = False,
+        log_json: bool = False,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        """Configure personas, provider adapters and routes."""
+        available: set[str] = (
+            set(adapters)
+            if adapters is not None
+            else {name for name, key in (("anam", anam_api_key), ("tavus", tavus_api_key)) if key}
+        )
+        self.personas = {p.name: p for p in load_personas(personas, available=available)}
+        if not self.personas:
+            raise ValueError("personas: at least one persona is required")
+        if not brain_secret or not brain_secret.strip():
+            raise ValueError("brain_secret must be a non-empty secret")
+        if tavus_api_key and adapters is None and not tavus_callback_secret.strip():
+            raise ValueError("tavus_callback_secret is required when Tavus is configured")
+        if (
+            any("anam" in p.failover.order for p in self.personas.values())
+            and not anam_llm_id
+            and adapters is None
+        ):
+            raise ValueError("anam_llm_id missing; run ixylor-persona setup")
+        if tavus_api_key and adapters is None:
+            for persona in self.personas.values():
+                tavus_cfg = persona.providers.tavus
+                if "tavus" in persona.failover.order and (
+                    tavus_cfg is None or not tavus_cfg.pal_id
+                ):
+                    raise ValueError(
+                        f"persona {persona.name}: providers.tavus.pal_id missing; run "
+                        "ixylor-persona setup and save the printed PAL_ID in the persona YAML"
+                    )
+        if brain_keepalive_seconds <= 0:
+            raise ValueError("brain_keepalive_seconds must be positive")
+        if heartbeat_timeout_seconds <= 0:
+            raise ValueError("heartbeat_timeout_seconds must be positive")
+        if max_concurrent_sessions < 1:
+            raise ValueError("max_concurrent_sessions must be at least 1")
+        self.store = store or InMemoryStore()
+        self._brain = brain
+        self._secret = brain_secret
+        self._callback_secret = tavus_callback_secret
+        self._on_transcript = on_transcript
+        self._on_event = on_session_event
+        self._authorize = authorize
+        self._clock = clock
+        self._heartbeat_timeout_seconds = heartbeat_timeout_seconds
+        self._max_concurrent_sessions = max_concurrent_sessions
+        self._create_lock = asyncio.Lock()
+        self._stop_retry_delays: tuple[float, ...] = (0.5, 1.0, 2.0)
+        self._shutdown_timeout_seconds = _SHUTDOWN_TIMEOUT_SECONDS
+        self._loop_tasks: set[asyncio.Task[None]] = set()
+        self._json_handler = _install_json_handler() if log_json else None
+        if dev_mode:
+            _log.warning(
+                "Dev mode enabled: Tavus conversations use test_mode and will not connect",
+                extra={
+                    "event": "dev_mode.enabled",
+                    "session_id": None,
+                    "provider": "tavus",
+                    "attempt": None,
+                },
+            )
+        self._brain_keepalive_seconds = brain_keepalive_seconds
+        self._owned_adapters: list[AnamAdapter | TavusAdapter] = []
+        if adapters is None:
+            self._adapters: dict[ProviderName, ProviderAdapter] = {}
+            if anam_api_key and anam_llm_id:
+                anam = AnamAdapter(anam_api_key, anam_llm_id, http_client)
+                self._adapters["anam"] = anam
+                self._owned_adapters.append(anam)
+            if tavus_api_key:
+                tavus = TavusAdapter(
+                    tavus_api_key,
+                    brain_secret,
+                    tavus_callback_secret,
+                    public_base_url,
+                    prefix,
+                    http_client,
+                    dev_mode,
+                )
+                self._adapters["tavus"] = tavus
+                self._owned_adapters.append(tavus)
+        else:
+            self._adapters = adapters
+        self._locks = _SessionLocks()
+        self._runs = BrainRuns()
+        self._seen_webhooks: OrderedDict[str, None] = OrderedDict()
+        self._webhooks_in_progress: set[str] = set()
+        self._background_tasks: set[asyncio.Task[None]] = set()
+        self.router = APIRouter()
+        self._routes()
+
+    @classmethod
+    def from_env(
+        cls, *, personas: str | Path | list[Persona], brain: Brain, **kwargs: object
+    ) -> PersonaServer:
+        """Create a server from PERSONA_* and provider environment variables."""
+        settings = env_settings()
+        settings.update(kwargs)  # type: ignore[arg-type]
+        if not settings.get("public_base_url") or not settings.get("brain_secret"):
+            raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
+        return cls(personas=personas, brain=brain, **settings)  # type: ignore[arg-type]
+
+    def _routes(self) -> None:
+        router = self.router
+
+        @router.post("/sessions", response_model=None)
+        async def create(payload: _Create, request: Request) -> dict[str, object] | JSONResponse:
+            auth = await self._authorize(request) if self._authorize else {}
+            if auth is None:
+                raise HTTPException(401, detail={"error": "unauthorized"})
+            persona = self.personas.get(payload.persona)
+            if persona is None:
+                raise HTTPException(404, detail={"error": "persona_not_found"})
+            async with self._create_lock:
+                if len(await self.store.list_active()) >= self._max_concurrent_sessions:
+                    return JSONResponse({"error": "budget_exceeded"}, status_code=429)
+                sid = "ps_" + uuid.uuid4().hex[:26]
+                metadata = (
+                    {**payload.metadata, "auth": auth} if self._authorize else payload.metadata
+                )
+                token = secrets.token_urlsafe(32)
+                session = Session(sid, persona, persona.failover.order[0], metadata)
+                session.client_token_hash = _hash_token(token)
+                session.input_mode = persona.input.mode
+                session.status = "starting"
+                now = self._clock()
+                session.created_at = session.last_heartbeat_at = now
+                session.deadline_at = now + timedelta(seconds=persona.max_session_seconds)
+                # Hold the session lock while the provider starts, so the watchdog and /end
+                # wait for the start and then act on the provider session it created.
+                async with self._locks.hold(sid):
+                    await self.store.create(session)
+                    self._log("session.created", session)
+                    failures: list[dict[str, str]] = []
+                    for provider in persona.failover.order:
+                        try:
+                            grant = await self._start(session, provider)
+                        except Exception as exc:  # noqa: BLE001 - classify provider failures
+                            kind = self._adapters[provider].classify_error(exc)
+                            failures.append({"provider": provider, "code": kind})
+                            self._log(
+                                "provider.start.failed",
+                                session,
+                                provider=provider,
+                                level=logging.WARNING,
+                                error_class=type(exc).__name__,
+                            )
+                            continue
+                        session.status = "active"
+                        session.last_heartbeat_at = self._clock()
+                        await self.store.update(session)
+                        if self._on_event:
+                            await self._on_event(sid, "started")
+                        return {**grant.__dict__, "client_token": token}
+                    session.status = "ended"
+                    self._refresh_cleanup(session)
+                    await self.store.update(session)
+                raise HTTPException(502, detail={"error": "providers_failed", "details": failures})
+
+        @router.post("/sessions/{sid}/heartbeat")
+        async def heartbeat(sid: str, request: Request) -> dict[str, bool]:
+            await self._authorized(sid, _bearer(request))
+            async with self._locks.hold(sid):
+                # Re-read under the lock: a heartbeat that waited never revives an ended record.
+                session = await self._live(sid)
+                session.last_heartbeat_at = self._clock()
+                await self.store.update(session)
+            return {"ok": True}
+
+        @router.post("/sessions/{sid}/failover")
+        async def failover(sid: str, payload: _Failover, request: Request) -> dict[str, object]:
+            token = _bearer(request)
+            await self._authorized(sid, token)
+            async with self._locks.hold(sid):
+                session = await self._live(sid)
+                if (
+                    payload.from_provider in session.grants
+                    and session.provider != payload.from_provider
+                ):
+                    return {**session.grants[payload.from_provider].__dict__, "client_token": token}
+                if session.provider != payload.from_provider:
+                    raise HTTPException(409, detail={"error": "provider_mismatch"})
+                order = session.persona.failover.order
+                index = order.index(session.provider)
+                remaining = order[index + 1 :]
+                if payload.reason == "manual" and not remaining:
+                    remaining = list(reversed(order[:index]))
+                if payload.target:
+                    allowed = (
+                        [name for name in order if name != session.provider]
+                        if payload.reason == "manual"
+                        else remaining
+                    )
+                    if payload.target not in allowed:
+                        raise HTTPException(409, detail={"error": "no_provider_left"})
+                    remaining = [payload.target]
+                if not remaining:
+                    raise HTTPException(409, detail={"error": "no_provider_left"})
+                if self._seconds_left(session) < _MIN_PROVIDER_SECONDS:
+                    raise HTTPException(409, detail={"error": "deadline_reached"})
+                self._log(
+                    "failover.triggered", session, level=logging.WARNING, reason=payload.reason
+                )
+                # Brain work belongs to the old attempt: cut it off before switching.
+                await self._runs.cancel_session(sid)
+                await self._stop_current(session, payload.reason)
+                for provider in remaining:
+                    try:
+                        grant = await self._start(session, provider)
+                        session.grants[payload.from_provider] = grant
+                        await self.store.update(session)
+                        if self._on_event:
+                            await self._on_event(sid, "failover")
+                        self._log("failover.completed", session)
+                        return {**grant.__dict__, "client_token": token}
+                    except Exception as exc:  # noqa: BLE001 - adapter classification handles provider failures
+                        _log.warning(
+                            "Failover credential creation failed for %s: %s",
+                            provider,
+                            self._adapters[provider].classify_error(exc),
+                        )
+                raise HTTPException(502, detail={"error": "providers_failed"})
+
+        @router.post("/sessions/{sid}/provider-session")
+        async def provider_session(
+            sid: str, payload: _ProviderSession, request: Request
+        ) -> dict[str, bool]:
+            """Bind the browser-reported Anam session id after verifying we created it.
+
+            The browser is untrusted: an id is bound only if the provider confirms it carries
+            this session's ownership marks, so a forged or foreign id can never be stopped.
+            Tavus ids are known server-side from create and are never taken from the browser.
+            """
+            await self._authorized(sid, _bearer(request))
+            if payload.provider != "anam":
+                raise HTTPException(409, detail={"error": "not_accepted"})
+            provider_id = payload.provider_session_id
+            if not _ANAM_SESSION_ID.fullmatch(provider_id):
+                raise HTTPException(422, detail={"error": "invalid_provider_session_id"})
+            async with self._locks.hold(sid):
+                session = await self.store.get(sid)
+                if session is None:
+                    raise HTTPException(404, detail={"error": "session_not_found"})
+                anam_attempts = [a for a in session.attempts if a.provider == "anam"]
+                if any(a.provider_session_id == provider_id for a in anam_attempts):
+                    return {"ok": True}
+                target = next(
+                    (a for a in reversed(anam_attempts) if a.provider_session_id is None), None
+                )
+                if target is None:
+                    raise HTTPException(409, detail={"error": "provider_mismatch"})
+                try:
+                    owned = await self._adapters["anam"].verify_owner(provider_id, sid)
+                except Exception as exc:
+                    self._log(
+                        "provider_session.unverifiable",
+                        session,
+                        provider="anam",
+                        level=logging.WARNING,
+                        error_class=type(exc).__name__,
+                    )
+                    raise HTTPException(503, detail={"error": "ownership_unverifiable"}) from exc
+                if not owned:
+                    self._log(
+                        "security.provider_session.foreign_rejected",
+                        session,
+                        provider="anam",
+                        level=logging.WARNING,
+                    )
+                    raise HTTPException(403, detail={"error": "not_owned"})
+                target.provider_session_id = provider_id
+                is_current = target is session.attempts[-1] and session.status != "ended"
+                if not is_current or target.stop_state != "none":
+                    await self._stop_attempt(session, target, target.end_reason or "superseded")
+                self._refresh_cleanup(session)
+                await self.store.update(session)
+                return {"ok": True}
+
+        @router.post("/sessions/{sid}/transcript")
+        async def transcript(sid: str, payload: _Turns, request: Request) -> dict[str, bool]:
+            await self._authorized(sid, _bearer(request))
+            await self._live(sid)
+            for turn in payload.turns:
+                await self.store.append_turn(
+                    sid,
+                    TranscriptTurn(turn.role, turn.text, turn.provider, "client", turn.interrupted),
+                )
+            return {"ok": True}
+
+        @router.post("/sessions/{sid}/turn")
+        async def turn(sid: str, payload: _TurnAction, request: Request) -> dict[str, object]:
+            """Set the input mode or commit a push-to-talk turn (SPEC §4.2, §5.1 item 12)."""
+            await self._authorized(sid, _bearer(request))
+            async with self._locks.hold(sid):
+                session = await self._live(sid)
+                if isinstance(payload, _ModeAction):
+                    session.input_mode = payload.mode
+                    if payload.mode == "hands_free":
+                        session.ptt_commits = []
+                elif session.input_mode == "push_to_talk":
+                    now = self._clock()
+                    kept = [
+                        c
+                        for c in session.ptt_commits
+                        if c.expires_at > now and c.turn_id != payload.turn_id
+                    ]
+                    expires = now + timedelta(seconds=_PTT_COMMIT_SECONDS)
+                    kept.append(PendingCommit(payload.turn_id, payload.text_sha256, expires))
+                    session.ptt_commits = kept[-_PTT_MAX_COMMITS:]
+                await self.store.update(session)
+                return {"ok": True, "mode": session.input_mode}
+
+        @router.post("/sessions/{sid}/end")
+        async def end(sid: str, request: Request) -> dict[str, object]:
+            # navigator.sendBeacon cannot set headers, so the token may also arrive in the
+            # body ({"client_token": ...}), as JSON whatever the Content-Type says.
+            token = _bearer(request) or await self._body_token(request)
+            await self._authorized(sid, token)
+            async with self._locks.hold(sid):
+                session = await self.store.get(sid)
+                if session is None:
+                    raise HTTPException(404, detail={"error": "session_not_found"})
+                if session.status == "ended":
+                    return {"ok": True, "stop": await self._settle_stops(session)}
+                await self._runs.cancel_session(sid)
+                await self._mark_ended(session, "ended")
+                stop = await self._settle_stops(session)
+                self._log("session.ended", session, reason="ended")
+                if self._on_event:
+                    await self._on_event(sid, "ended")
+                return {"ok": True, "stop": stop}
+
+        @router.get("/sessions/{sid}")
+        async def get(sid: str, request: Request) -> dict[str, object]:
+            session = await self._authorized(sid, _bearer(request))
+            return {
+                "id": sid,
+                "persona": session.persona.name,
+                "status": session.status,
+                "provider": session.provider,
+                "attempts": [a.__dict__ for a in session.attempts],
+                "history": [t.__dict__ for t in session.history],
+                # The authorize hook's result is server-only; never echo it to the browser.
+                "metadata": {k: v for k, v in session.metadata.items() if k != "auth"},
+                "created_at": session.created_at,
+                "last_heartbeat_at": session.last_heartbeat_at,
+            }
+
+        async def brain_route(request: Request) -> object:
+            if not hmac.compare_digest(_bearer(request), self._secret):
+                raise HTTPException(401, detail={"error": "unauthorized"})
+            return await handle_brain(
+                request,
+                self.store,
+                self._brain,
+                self._on_transcript,
+                self._on_event,
+                self._brain_keepalive_seconds,
+                self._runs,
+                self._consume_commit,
+            )
+
+        for path in (
+            "/brain/v1/chat/completions",
+            "/brain/chat/completions",
+            "/brain/v1/v1/chat/completions",
+        ):
+            router.add_api_route(path, brain_route, methods=["POST"])
+
+        @router.post("/webhooks/tavus")
+        async def tavus_webhook(request: Request) -> dict[str, bool]:
+            if not self._callback_secret.strip():
+                raise HTTPException(404, detail={"error": "not_found"})
+            raw = await request.body()
+            if not verify_signature(
+                raw, request.headers.get("x-tavus-signature"), self._callback_secret
+            ):
+                self._log_webhook_rejected()
+                raise HTTPException(401, detail={"error": "invalid_signature"})
+            try:
+                event = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                self._log_webhook_rejected()
+                raise HTTPException(400, detail={"error": "invalid_json"}) from exc
+            if not isinstance(event, dict):
+                self._log_webhook_rejected()
+                raise HTTPException(400, detail={"error": "invalid_json"})
+            key = "|".join(
+                str(event.get(k, "")) for k in ("conversation_id", "event_type", "timestamp")
+            )
+            if key in self._seen_webhooks or key in self._webhooks_in_progress:
+                return {"ok": True}
+            self._webhooks_in_progress.add(key)
+            try:
+                await self._handle_webhook(event)
+            finally:
+                self._webhooks_in_progress.discard(key)
+            # Recorded only after successful processing, so a failed delivery can be retried.
+            self._seen_webhooks[key] = None
+            if len(self._seen_webhooks) > 10_000:
+                self._seen_webhooks.popitem(last=False)
+            return {"ok": True}
+
+    async def _handle_webhook(self, event: dict[str, object]) -> None:
+        conversation_id = str(event.get("conversation_id", ""))
+        found = await self.store.find_by_provider_session(conversation_id)
+        if found is None:
+            return
+        kind = event.get("event_type")
+        properties = event.get("properties")
+        props = properties if isinstance(properties, dict) else {}
+        if kind == "system.shutdown":
+            async with self._locks.hold(found.id):
+                session = await self.store.get(found.id)
+                if session is None:
+                    return
+                for attempt in session.attempts:
+                    if attempt.provider_session_id == conversation_id:
+                        attempt.ended_at = attempt.ended_at or self._clock()
+                        attempt.stop_state = "confirmed"
+                        attempt.end_reason = attempt.end_reason or str(
+                            props.get("shutdown_reason", "shutdown")
+                        )
+                self._refresh_cleanup(session)
+                await self.store.update(session)
+        elif kind == "application.transcription_ready":
+            items = props.get("transcript", [])
+            for item in items if isinstance(items, list) else []:
+                role = item.get("role") if isinstance(item, dict) else None
+                if role in ("user", "assistant") and isinstance(item, dict):
+                    await self.store.append_turn(
+                        found.id,
+                        TranscriptTurn(role, str(item.get("content", "")), "tavus", "provider"),
+                    )
+
+    @staticmethod
+    def _log_webhook_rejected() -> None:
+        _log.warning(
+            "webhook.rejected",
+            extra={
+                "event": "webhook.rejected",
+                "session_id": None,
+                "provider": "tavus",
+                "attempt": None,
+            },
+        )
+
+    @staticmethod
+    async def _body_token(request: Request) -> str:
+        try:
+            data = json.loads(await request.body() or b"null")
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return ""
+        token = data.get("client_token") if isinstance(data, dict) else None
+        return token if isinstance(token, str) else ""
+
+    async def _authorized(self, sid: str, token: str) -> Session:
+        """Return the session if ``token`` is its capability token; otherwise 401/404.
+
+        A malformed sid is 404 before anything else (no lock or lookup); a missing token is
+        401 before the store is consulted.
+        """
+        if not _SID.fullmatch(sid):
+            raise HTTPException(404, detail={"error": "session_not_found"})
+        if not token:
+            raise HTTPException(401, detail={"error": "unauthorized"})
+        session = await self.store.get(sid)
+        if session is None:
+            raise HTTPException(404, detail={"error": "session_not_found"})
+        expected = session.client_token_hash
+        if expected is None or not hmac.compare_digest(_hash_token(token), expected):
+            self._log("security.client_token.rejected", session, level=logging.WARNING)
+            raise HTTPException(401, detail={"error": "unauthorized"})
+        return session
+
+    async def _consume_commit(self, sid: str, text_sha256: str) -> bool:
+        """Consume one unexpired push-to-talk commit matching ``text_sha256``, atomically."""
+        async with self._locks.hold(sid):
+            session = await self.store.get(sid)
+            if session is None or session.status == "ended":
+                return False
+            now = self._clock()
+            match = next(
+                (
+                    c
+                    for c in session.ptt_commits
+                    if c.expires_at > now and hmac.compare_digest(c.text_sha256, text_sha256)
+                ),
+                None,
+            )
+            if match is None:
+                return False
+            session.ptt_commits = [
+                c for c in session.ptt_commits if c is not match and c.expires_at > now
+            ]
+            await self.store.update(session)
+            return True
+
+    async def _live(self, sid: str) -> Session:
+        session = await self.store.get(sid)
+        if session is None:
+            raise HTTPException(404, detail={"error": "session_not_found"})
+        if session.status == "ended":
+            raise HTTPException(410, detail={"error": "session_ended"})
+        return session
+
+    def _seconds_left(self, session: Session) -> int:
+        if session.deadline_at is None:
+            return session.persona.max_session_seconds
+        return int((session.deadline_at - self._clock()).total_seconds())
+
+    async def _start(self, session: Session, provider: ProviderName) -> SessionGrant:
+        seconds = min(self._seconds_left(session), session.persona.max_session_seconds)
+        if seconds < _MIN_PROVIDER_SECONDS:
+            raise _DeadlineReachedError
+        persona = (
+            session.persona
+            if seconds == session.persona.max_session_seconds
+            else session.persona.model_copy(update={"max_session_seconds": seconds})
+        )
+        self._log("provider.start.requested", session, provider=provider)
+        try:
+            credentials = await self._adapters[provider].start(session, persona)
+        except AmbiguousStartError as exc:
+            await self._compensate_start(session, provider, exc)
+            raise
+        session.provider = provider
+        provider_id = credentials.get("conversation_id")
+        session.attempts.append(Attempt(provider, provider_id, started_at=self._clock()))
+        order = session.persona.failover.order
+        grant = SessionGrant(
+            session.id,
+            session.persona.name,
+            provider,
+            len(session.attempts),
+            order[order.index(provider) + 1 :],
+            credentials,
+            {
+                "start_timeout_ms": session.persona.failover.start_timeout_ms,
+                "media_stall_ms": session.persona.failover.media_stall_ms,
+                "input_mode": session.persona.input.mode,
+                "camera_to_provider": session.persona.input.camera_to_provider,
+                "ptt": self._ptt_config(session.persona),
+            },
+            max_session_seconds=seconds,
+            deadline_at=(session.deadline_at.isoformat() if session.deadline_at else ""),
+        )
+        await self.store.update(session)
+        self._log("provider.start.ok", session)
+        return grant
+
+    async def _compensate_start(
+        self, session: Session, provider: ProviderName, exc: AmbiguousStartError
+    ) -> None:
+        """Stop a provider session that a failed start may have created.
+
+        A known id is recorded as an attempt before anything else, so a failed stop is
+        retried by the sweeper. Without an id, the provider is asked for open sessions that
+        carry this sid's ownership marks.
+        """
+        known = {a.provider_session_id for a in session.attempts}
+        found: list[str] = []
+        if exc.provider_session_id is not None:
+            found.append(exc.provider_session_id)
+        else:
+            try:
+                listed = await self._adapters[provider].list_active()
+            except Exception as list_exc:  # noqa: BLE001 - the orphan sweeper retries later
+                self._log(
+                    "provider.start.unreconciled",
+                    session,
+                    provider=provider,
+                    level=logging.ERROR,
+                    error_class=type(list_exc).__name__,
+                )
+                listed = []
+            found.extend(
+                str(item["provider_session_id"])
+                for item in listed
+                if item.get("session_id") == session.id
+                and isinstance(item.get("provider_session_id"), str)
+            )
+        for provider_id in found:
+            if provider_id in known:
+                continue
+            attempt = Attempt(provider, provider_id, started_at=self._clock())
+            attempt.end_reason = "start_failed"
+            session.attempts.append(attempt)
+            self._log(
+                "provider.start.compensated", session, provider=provider, level=logging.WARNING
+            )
+            await self._stop_attempt(session, attempt, "start_failed")
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+
+    @staticmethod
+    def _ptt_config(persona: Persona) -> dict[str, object]:
+        """Return provider tuning for push-to-talk."""
+        ptt: dict[str, object] = {}
+        if "anam" in persona.failover.order:
+            cfg = persona.providers.anam
+            detection = cfg.voice_detection if cfg else None
+            ptt["anam"] = {
+                "silence_before_auto_end_turn_seconds": (
+                    detection.silence_before_auto_end_turn_seconds
+                    if detection and detection.silence_before_auto_end_turn_seconds is not None
+                    else 0.8
+                ),
+                "end_of_speech_sensitivity": (
+                    detection.end_of_speech_sensitivity
+                    if detection and detection.end_of_speech_sensitivity is not None
+                    else 0.7
+                ),
+            }
+        if "tavus" in persona.failover.order:
+            ptt["tavus"] = {"participant_pause_sensitivity": "high"}
+        return ptt
+
+    async def _stop_current(self, session: Session, reason: str) -> None:
+        """Request a confirmed stop of the current attempt; never blocks on provider outages."""
+        attempt = session.attempts[-1] if session.attempts else None
+        if attempt is not None:
+            await self._stop_attempt(session, attempt, reason)
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+
+    async def _stop_attempt(self, session: Session, attempt: Attempt, reason: str) -> bool:
+        """Stop one provider attempt with bounded retries; True once the stop is confirmed.
+
+        ``ended_at`` is recorded only on confirmation. A failed stop stays ``failed`` and is
+        retried by the sweeper; an Anam attempt whose id is not known yet stays ``pending``
+        until the browser registers it or the provider-side caps make it impossible to exist.
+        """
+        if attempt.stop_state in ("confirmed", "abandoned"):
+            return True
+        attempt.end_reason = attempt.end_reason or reason
+        if attempt.provider_session_id is None:
+            attempt.stop_state = "pending"
+            self._log("provider.stop.awaiting_id", session, provider=attempt.provider)
+            return False
+        attempt.stop_state = "pending"
+        self._log("provider.stop.requested", session, provider=attempt.provider)
+        delays = self._stop_retry_delays or (0.0,)
+        for index, delay in enumerate(delays):
+            try:
+                await self._adapters[attempt.provider].stop(attempt.provider_session_id)
+            except Exception as exc:  # noqa: BLE001 - retried here and later by the sweeper
+                self._log(
+                    "provider.stop.failed",
+                    session,
+                    provider=attempt.provider,
+                    level=logging.ERROR,
+                    error_class=type(exc).__name__,
+                    try_number=index + 1,
+                )
+                if index + 1 < len(delays):
+                    await asyncio.sleep(delay)
+                continue
+            attempt.stop_state = "confirmed"
+            attempt.ended_at = self._clock()
+            self._log("provider.stop.ok", session, provider=attempt.provider)
+            if attempt.provider == "anam":
+                self._schedule_anam_transcript(session.id, attempt.provider_session_id)
+            return True
+        attempt.stop_state = "failed"
+        return False
+
+    async def _mark_ended(self, session: Session, reason: str) -> None:
+        """Persist "ended, still needs cleanup" before any provider call, so an interrupted
+        stop (e.g. a bounded shutdown) leaves the session tracked for the sweeper."""
+        session.status = "ended"
+        if session.attempts:
+            last = session.attempts[-1]
+            last.end_reason = last.end_reason or reason
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+
+    def _refresh_cleanup(self, session: Session) -> None:
+        session.needs_cleanup = any(
+            a.stop_state in ("pending", "failed")
+            or (a.stop_state == "none" and session.status == "ended")
+            for a in session.attempts
+        )
+
+    async def _settle_stops(self, session: Session) -> Literal["confirmed", "pending"]:
+        """Retry unconfirmed stops of every attempt; give up only when one cannot exist."""
+        now = self._clock()
+        for attempt in session.attempts:
+            if attempt.stop_state in ("confirmed", "abandoned"):
+                continue
+            if session.status == "ended" or attempt is not session.attempts[-1]:
+                if attempt.provider_session_id is None and attempt.provider == "anam":
+                    horizon = timedelta(
+                        seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60
+                    )
+                    if now - attempt.started_at > horizon:
+                        attempt.stop_state = "abandoned"
+                        attempt.ended_at = now
+                        self._log("provider.stop.abandoned_unbound", session, provider="anam")
+                        continue
+                await self._stop_attempt(session, attempt, attempt.end_reason or "cleanup")
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+        return "pending" if session.needs_cleanup else "confirmed"
+
+    def _schedule_anam_transcript(self, session_id: str, provider_session_id: str) -> None:
+        task = asyncio.create_task(self._fetch_anam_transcript(session_id, provider_session_id))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    async def _fetch_anam_transcript(self, session_id: str, provider_session_id: str) -> None:
+        try:
+            turns = await self._adapters["anam"].fetch_transcript(provider_session_id)
+            for turn in turns or []:
+                turn.source = "provider"
+                await self.store.append_turn(session_id, turn)
+        except Exception as exc:  # noqa: BLE001 - background provider fetch must not fail the route
+            _log.error(
+                "Anam transcript fetch failed",
+                extra={
+                    "event": "provider.transcript.failed",
+                    "session_id": session_id,
+                    "provider": "anam",
+                    "attempt": None,
+                    "error_class": type(exc).__name__,
+                },
+            )
+
+    def _log(
+        self,
+        event: str,
+        session: Session,
+        *,
+        provider: ProviderName | None = None,
+        level: int = logging.INFO,
+        **details: object,
+    ) -> None:
+        extra = {
+            "event": event,
+            "session_id": session.id,
+            "provider": provider or session.provider,
+            "attempt": len(session.attempts),
+            **details,
+        }
+        _log.log(level, event, extra=extra)
+
+    @staticmethod
+    def _log_failure(event: str, exc: BaseException, **context: object) -> None:
+        _log.error(
+            event,
+            extra={
+                "event": event,
+                "session_id": context.pop("session_id", None),
+                "provider": context.pop("provider", None),
+                "attempt": None,
+                "error_class": type(exc).__name__,
+                **context,
+            },
+        )
+
+    async def sweep(self) -> None:
+        """Run one heartbeat and orphan cost-safety pass."""
+        await self._sweep_heartbeats()
+        await self._sweep_orphans()
+
+    async def _sweep_heartbeats(self) -> None:
+        """End sessions with a lost heartbeat or past their deadline; retry unconfirmed stops.
+
+        Each session is handled in isolation: one failing session never blocks the rest.
+        """
+        for session in await self.store.list_active():
+            try:
+                await self._sweep_session(session.id)
+            except Exception as exc:  # noqa: BLE001 - keep sweeping the other sessions
+                self._log_failure("sweeper.session.failed", exc, session_id=session.id)
+
+    async def _sweep_session(self, sid: str) -> None:
+        async with self._locks.hold(sid):
+            current = await self.store.get(sid)
+            if current is None:
+                return
+            now = self._clock()
+            if current.status == "active":
+                reason = None
+                if current.deadline_at is not None and now >= current.deadline_at:
+                    reason = "deadline"
+                elif (
+                    now - current.last_heartbeat_at
+                ).total_seconds() > self._heartbeat_timeout_seconds:
+                    reason = "heartbeat_lost"
+                if reason is not None:
+                    if reason == "heartbeat_lost":
+                        self._log("watchdog.heartbeat_lost", current, level=logging.WARNING)
+                    await self._runs.cancel_session(sid)
+                    await self._mark_ended(current, reason)
+                    self._log("session.ended", current, reason=reason)
+                    if self._on_event:
+                        await self._on_event(current.id, "ended")
+            if current.status == "ended" or current.needs_cleanup:
+                await self._settle_stops(current)
+
+    async def _sweep_orphans(self) -> None:
+        """End stale provider sessions that this SDK provably created but no longer tracks.
+
+        Adapters return only sessions carrying both SDK ownership marks, so other apps'
+        sessions on a shared account are never touched. An untracked session younger than
+        the longest session cap plus a grace period may belong to another server instance
+        using the same keys, so it is only logged; provider-side caps end it anyway.
+        Providers and sessions are isolated: one failure never stops the other cleanups.
+        """
+        active = await self.store.list_active()
+        known = {
+            attempt.provider_session_id
+            for session in active
+            for attempt in session.attempts
+            if attempt.ended_at is None
+        }
+        # Anam's provider id is learned only once the browser reports it, so also match
+        # on our own session id, which the ownership marker always carries.
+        known_sessions = {session.id for session in active}
+        stale_after = max(p.max_session_seconds for p in self.personas.values()) + 120
+        now = self._clock()
+        for provider, adapter in self._adapters.items():
+            try:
+                listed = await adapter.list_active()
+            except Exception as exc:  # noqa: BLE001 - the other provider is still swept
+                self._log_failure("sweeper.list.failed", exc, provider=provider)
+                continue
+            for item in listed:
+                identifier = item.get("provider_session_id")
+                created = item.get("created_at")
+                if (
+                    not isinstance(identifier, str)
+                    or identifier in known
+                    or item.get("session_id") in known_sessions
+                ):
+                    continue
+                extra = {
+                    "session_id": item.get("session_id"),
+                    "provider": provider,
+                    "attempt": None,
+                }
+                if (
+                    not isinstance(created, datetime)
+                    or (now - created).total_seconds() <= stale_after
+                ):
+                    _log.info(
+                        "sweeper.untracked_session",
+                        extra={"event": "sweeper.untracked_session", **extra},
+                    )
+                    continue
+                try:
+                    await adapter.stop(identifier)
+                except Exception as exc:  # noqa: BLE001 - retried on the next pass
+                    self._log_failure(
+                        "sweeper.orphan_stop_failed",
+                        exc,
+                        session_id=item.get("session_id"),
+                        provider=provider,
+                    )
+                    continue
+                _log.warning(
+                    "sweeper.orphan_ended", extra={"event": "sweeper.orphan_ended", **extra}
+                )
+                if self._on_event:
+                    await self._on_event(None, "orphan_ended")
+
+    async def _run_loop(self, interval: float, work: Callable[[], Awaitable[None]]) -> None:
+        while True:
+            try:
+                await asyncio.sleep(interval)
+                await work()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - watchdogs must survive provider failures
+                self._log_failure("cost_safety.pass.failed", exc)
+
+    async def _end_for_shutdown(self, sid: str) -> None:
+        async with self._locks.hold(sid):
+            current = await self.store.get(sid)
+            if current is None:
+                return
+            if current.status != "ended":
+                await self._mark_ended(current, "shutdown")
+                self._log("session.ended", current, reason="shutdown")
+                if self._on_event:
+                    try:
+                        await self._on_event(sid, "ended")
+                    except Exception as exc:  # noqa: BLE001 - keep draining
+                        self._log_failure("shutdown.hook.failed", exc, session_id=sid)
+            await self._settle_stops(current)
+
+    async def _drain(self) -> None:
+        """End every session this process still tracks and try to confirm their stops."""
+        await self._runs.cancel_all()
+        sessions = await self.store.list_active()
+        results = await asyncio.gather(
+            *(self._end_for_shutdown(s.id) for s in sessions), return_exceptions=True
+        )
+        for session, result in zip(sessions, results, strict=True):
+            if isinstance(result, BaseException):
+                self._log_failure("shutdown.session.failed", result, session_id=session.id)
+
+    async def _shutdown(self) -> None:
+        try:
+            await asyncio.wait_for(self._drain(), self._shutdown_timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - includes the bounded-time TimeoutError
+            self._log_failure("shutdown.drain.failed", exc)
+        try:
+            left = [s.id for s in await self.store.list_active()]
+        except Exception as exc:  # noqa: BLE001 - report and finish shutting down
+            self._log_failure("shutdown.drain.failed", exc)
+            left = []
+        if left:
+            _log.error(
+                "shutdown.drain.incomplete",
+                extra={
+                    "event": "shutdown.drain.incomplete",
+                    "session_id": None,
+                    "provider": None,
+                    "attempt": None,
+                    "session_ids": left,
+                },
+            )
+        for adapter in self._owned_adapters:
+            try:
+                await adapter.aclose()
+            except Exception as exc:  # noqa: BLE001 - closing is best effort
+                self._log_failure("shutdown.client_close.failed", exc, provider=adapter.name)
+
+    @asynccontextmanager
+    async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
+        """Run cost-safety loops; on shutdown end sessions, confirm stops, close clients.
+
+        Shutdown is bounded (10 s total); sessions whose stop is still unconfirmed are
+        logged as ``shutdown.drain.incomplete`` (provider-side caps end them).
+        """
+        try:
+            try:
+                await self._sweep_orphans()
+            except Exception as exc:  # noqa: BLE001 - retain watchdog even if startup sweep fails
+                self._log_failure("sweeper.initial.failed", exc)
+            self._loop_tasks = {
+                asyncio.create_task(self._run_loop(10, self._sweep_heartbeats)),
+                asyncio.create_task(self._run_loop(300, self._sweep_orphans)),
+            }
+            yield
+        finally:
+            for task in self._loop_tasks:
+                task.cancel()
+            if self._loop_tasks:
+                await asyncio.gather(*self._loop_tasks, return_exceptions=True)
+            self._loop_tasks.clear()
+            await self._shutdown()
+            if self._json_handler:
+                logging.getLogger("ixylor_persona").removeHandler(self._json_handler)
+                self._json_handler.close()
