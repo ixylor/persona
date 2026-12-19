@@ -1,0 +1,113 @@
+"""Session and brain data models."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Literal
+
+from .config import Persona, ProviderName
+
+
+def utcnow() -> datetime:
+    """Return a timezone-aware timestamp."""
+    return datetime.now(UTC)
+
+
+@dataclass
+class TranscriptTurn:
+    """A final conversation turn."""
+
+    role: Literal["user", "assistant"]
+    text: str
+    provider: ProviderName
+    source: Literal["brain", "client", "provider"]
+    interrupted: bool = False
+    ts: datetime = field(default_factory=utcnow)
+
+
+@dataclass
+class Attempt:
+    """One provider attempt in a session."""
+
+    provider: ProviderName
+    provider_session_id: str | None = None
+    started_at: datetime = field(default_factory=utcnow)
+    ended_at: datetime | None = None
+    """Set only once the provider confirmed the stop (or the session can no longer exist)."""
+    end_reason: str | None = None
+    stop_state: Literal["none", "pending", "confirmed", "failed", "abandoned"] = "none"
+    """``pending``/``failed`` stops are retried by the sweeper and still count against the budget."""
+
+
+InputMode = Literal["hands_free", "push_to_talk"]
+
+
+@dataclass
+class PendingCommit:
+    """A push-to-talk turn the browser committed: the hash of its text, usable once."""
+
+    turn_id: str
+    text_sha256: str
+    expires_at: datetime
+
+
+@dataclass
+class Session:
+    """SDK-owned conversation state."""
+
+    id: str
+    persona: Persona
+    provider: ProviderName
+    metadata: dict[str, object] = field(default_factory=dict)
+    status: Literal["starting", "active", "ended"] = "active"
+    attempts: list[Attempt] = field(default_factory=list)
+    history: list[TranscriptTurn] = field(default_factory=list)
+    created_at: datetime = field(default_factory=utcnow)
+    last_heartbeat_at: datetime = field(default_factory=utcnow)
+    grants: dict[str, SessionGrant] = field(default_factory=dict)
+    deadline_at: datetime | None = None
+    """Absolute end of the whole session, fixed at create and unchanged across failover."""
+    needs_cleanup: bool = False
+    """True while any provider attempt may still be running (stop not confirmed)."""
+    client_token_hash: str | None = None
+    """SHA-256 hex digest of the per-session browser capability token. The token itself is
+    never stored; a session without a hash accepts no browser calls."""
+    input_mode: InputMode = "hands_free"
+    """Current input mode; starts from persona ``input.mode`` and is changed by ``/turn``."""
+    ptt_commits: list[PendingCommit] = field(default_factory=list)
+    """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
+
+
+@dataclass
+class SessionGrant:
+    """Browser-safe credentials and connection settings."""
+
+    session_id: str
+    persona: str
+    provider: ProviderName
+    attempt: int
+    remaining: list[ProviderName]
+    credentials: dict[str, str]
+    client_config: dict[str, object]
+    max_session_seconds: int = 0
+    """Seconds left before ``deadline_at``; the provider session is capped to this."""
+    deadline_at: str = ""
+    """ISO-8601 UTC absolute session deadline."""
+
+
+@dataclass
+class BrainContext:
+    """Input to the application brain callback."""
+
+    persona: Persona
+    session_id: str
+    messages: list[dict[str, str]]
+    metadata: dict[str, object]
+    provider: ProviderName
+    cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+BrainChunk = str
+SessionEvent = Literal["started", "failover", "ended", "error", "orphan_ended"]

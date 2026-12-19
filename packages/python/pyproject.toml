@@ -1,0 +1,52 @@
+[project]
+name = "ixylor-persona"
+version = "0.1.0"
+description = "Server SDK for real-time avatar personas (Anam, Tavus) with your own LLM and automatic failover"
+readme = "README.md"
+authors = [
+    { name = "Vikas Patel", email = "111357844+web-vikas@users.noreply.github.com" }
+]
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "fastapi>=0.168.3",
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pyyaml>=6.0.5",
+]
+
+[project.scripts]
+ixylor-persona = "ixylor_persona.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.9.6,<0.10.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.177.1",
+    "mypy>=2.5.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-socket>=0.8.1",
+    "python-dotenv>=1.2.4",
+    "respx>=0.23.1",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261217",
+    "uvicorn>=0.58.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+addopts = "-p no:cacheprovider --disable-socket --allow-hosts=127.0.0.1,localhost --basetemp=.pytest-tmp"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+strict = true
+packages = ["ixylor_persona"]

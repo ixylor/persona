@@ -1,0 +1,72 @@
+
+# ixylor-persona
+
+FastAPI server SDK for Anam and Tavus avatar sessions with your own streaming brain.
+
+## Install
+
+From `packages/python`, run `uv sync`. For a published release, use `pip install ixylor-persona`.
+
+## Quickstart
+
+```python
+import os
+from fastapi import FastAPI
+from ixylor_persona import PersonaServer, BrainContext
+
+
+async def brain(ctx: BrainContext):
+    async for token in my_llm.stream(system=ctx.persona.prompt, messages=ctx.messages):
+        yield token
+
+
+server = PersonaServer(
+    personas="./personas",
+    brain=brain,
+    public_base_url="https://my-tunnel.example.com",
+    anam_api_key=os.environ["ANAM_API_KEY"],
+    tavus_api_key=os.environ["TAVUS_API_KEY"],
+    brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
+    tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
+    anam_llm_id=os.environ["ANAM_LLM_ID"],
+)
+# The lifespan runs the heartbeat watchdog and orphan sweeper, and on graceful shutdown
+# ends every active session and confirms provider stops (bounded to 10 s). Without it,
+# nothing stops sessions whose browser disappeared.
+app = FastAPI(lifespan=server.lifespan)
+app.include_router(server.router, prefix="/persona")
+```
+
+### Deployment: one worker per store
+
+The default `InMemoryStore` is single-process and single-worker: each worker would keep its
+own sessions, concurrency budget and watchdog, and a restart forgets active sessions (the
+orphan sweeper then ends them once they are older than the longest session cap + 120 s).
+Run one worker (`uvicorn app:app --workers 1`), or pass a persistent, shared `SessionStore`
+for production with several workers. A store's `update()` must not overwrite `history`
+(only `append_turn()` changes it).
+
+## Setup
+
+Run `ixylor-persona setup --personas ./personas --public-base-url https://example.com --dry-run`
+to inspect masked provider requests. Remove `--dry-run` to register resources, then save the
+printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona YAML.
+
+## Routes
+
+`POST /sessions` returns a `SessionGrant` with a `client_token`. Every later session route
+requires `Authorization: Bearer <client_token>` (401 `{"error":"unauthorized"}` otherwise).
+`/end` also accepts `{"client_token": "..."}` as the body, so `navigator.sendBeacon` can send
+it. The token stays the same across failover. `GET /sessions/{sid}` never returns the
+`authorize` hook's result.
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/sessions` | Create session and provider grant |
+| POST | `/sessions/{sid}/failover` | Switch provider |
+| POST | `/sessions/{sid}/provider-session` | Record Anam session ID |
+| POST | `/sessions/{sid}/transcript` | Store client echo |
+| POST | `/sessions/{sid}/end` | End session |
+| GET | `/sessions/{sid}` | Get state and transcript |
+| POST | `/brain/v1/chat/completions` | Brain SSE (also `/brain/chat/completions`, `/brain/v1/v1/chat/completions`) |
+| POST | `/webhooks/tavus` | Signed Tavus callbacks |
