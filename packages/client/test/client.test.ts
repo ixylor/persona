@@ -1,0 +1,724 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PersonaClient, PersonaSession, DeviceManager, FakeAdapter } from '../src';
+import type { SessionGrant } from '../src';
+import { Api } from '../src/api';
+import { browserClock } from '../src/timers';
+import { TranscriptStore } from '../src/transcript';
+
+const anam: SessionGrant = {
+  session_id: 'ps_1',
+  persona: 'coach',
+  provider: 'anam',
+  attempt: 1,
+  remaining: ['tavus'],
+  credentials: { type: 'anam', session_token: 'short-lived' },
+  client_config: {
+    start_timeout_ms: 1000,
+    media_stall_ms: 1000,
+    input_mode: 'hands_free',
+    camera_to_provider: false,
+  },
+};
+const tavus: SessionGrant = {
+  ...anam,
+  provider: 'tavus',
+  attempt: 2,
+  remaining: [],
+  credentials: {
+    type: 'tavus',
+    conversation_id: 'c1',
+    room_url: 'https://tavus.daily.co/c1',
+    meeting_token: 'short-lived',
+  },
+};
+const response = (value: unknown, status = 200): Response =>
+  ({ ok: status < 400, status, json: () => Promise.resolve(value) }) as Response;
+let fetcher: ReturnType<typeof vi.fn>;
+let stream: MediaStream;
+beforeEach(() => {
+  vi.useFakeTimers();
+  stream = {
+    clone: () =>
+      ({
+        getTracks: () => [],
+        getAudioTracks: () => [],
+        getVideoTracks: () => [],
+      }) as unknown as MediaStream,
+    getTracks: () => [],
+    getAudioTracks: () => [],
+    getVideoTracks: () => [],
+    removeTrack: () => undefined,
+    addTrack: () => undefined,
+  } as unknown as MediaStream;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: vi.fn(() => Promise.resolve(stream)),
+      enumerateDevices: vi.fn(() => Promise.resolve([])),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
+  fetcher = vi.fn((url: string) =>
+    Promise.resolve(
+      response(url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : undefined),
+    ),
+  );
+});
+afterEach(() => {
+  expect(vi.getTimerCount()).toBe(0);
+  vi.useRealTimers();
+});
+function client(a = new FakeAdapter(), t = new FakeAdapter()) {
+  return {
+    client: new PersonaClient({
+      baseUrl: '/persona',
+      fetch: fetcher as unknown as typeof fetch,
+      adapterFactories: { anam: () => a, tavus: () => t },
+    }),
+    a,
+    t,
+  };
+}
+function directSession(a: FakeAdapter, t = new FakeAdapter(), grant = anam): PersonaSession {
+  return new PersonaSession(
+    grant,
+    new Api('/persona', fetcher as unknown as typeof fetch, () => ({})),
+    { anam: () => a, tavus: () => t },
+    new DeviceManager(),
+    browserClock,
+  );
+}
+
+describe('PersonaClient', () => {
+  it('fails over and stops the server session when a provider module fails to load', async () => {
+    const fallback = new FakeAdapter();
+    const instance = new PersonaClient({
+      baseUrl: '/persona',
+      fetch: fetcher as unknown as typeof fetch,
+      adapterFactories: {
+        anam: () => Promise.reject(new Error('chunk load failed')),
+        tavus: () => fallback,
+      },
+    });
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getActiveProvider()).toBe('tavus');
+    expect(session.getState()).toBe('live');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      1,
+    );
+    await session.end();
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+  });
+  it('does not allocate a new stall timeout for each video frame', async () => {
+    const a = new FakeAdapter();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const session = directSession(a);
+    await session.connect();
+    const timersAtLive = setTimeoutSpy.mock.calls.length;
+    for (let frame = 0; frame < 30; frame++) a.emit('videoFrame', undefined);
+    expect(setTimeoutSpy.mock.calls.length).toBe(timersAtLive);
+    await session.end();
+    setTimeoutSpy.mockRestore();
+  });
+  it('requests a grant and connects with a cloned stream', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach', metadata: { source: 'test' } });
+    expect(session.getState()).toBe('live');
+    expect(a.calls).toContain('start');
+    expect(a.contexts[0]?.micStream).not.toBe(stream);
+    expect(fetcher).toHaveBeenCalledWith(
+      '/persona/sessions',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ persona: 'coach', metadata: { source: 'test' } }),
+      }),
+    );
+    await session.end();
+  });
+  it('connects directly to a Tavus grant', async () => {
+    fetcher = vi.fn(() => Promise.resolve(response(tavus)));
+    const { client: instance, t } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getActiveProvider()).toBe('tavus');
+    expect(t.calls).toContain('start');
+    await session.end();
+  });
+  it('emits the connecting state sequence', async () => {
+    const session = directSession(new FakeAdapter());
+    const states: string[] = [];
+    session.on('state', (state) => states.push(state));
+    await session.connect();
+    expect(states).toEqual(['requesting_permissions', 'connecting', 'live']);
+    await session.end();
+  });
+  it('exposes a browser gesture recovery path for blocked autoplay', async () => {
+    const container = document.createElement('div');
+    const { client: instance } = client(new FakeAdapter({ autoplayBlocked: true }));
+    const session = await instance.connect({ persona: 'coach', container });
+    expect(session.getState()).toBe('needs_user_gesture');
+    const video = container.querySelector('video');
+    if (!video) throw new Error('Video element missing');
+    video.play = vi.fn(() => Promise.resolve());
+    await session.resumeAudio();
+    expect(session.getState()).toBe('live');
+    await session.end();
+  });
+  it('stops the old adapter before starting the next provider', async () => {
+    const { client: instance, a, t } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const events: unknown[] = [];
+    session.on('failover', (event) => events.push(event));
+    await session.switchProvider();
+    expect(a.calls).toContain('stop');
+    expect(t.calls).toContain('start');
+    expect(t.contexts[0]?.videoEl).toBe(a.contexts[0]?.videoEl);
+    expect(session.getActiveProvider()).toBe('tavus');
+    expect(events).toEqual([{ from: 'anam', to: 'tavus', reason: 'manual', manual: true }]);
+    await session.end();
+  });
+  it('caps a stalled adapter teardown at three seconds before switching', async () => {
+    const a = new FakeAdapter();
+    a.stop = async () => {
+      await new Promise<void>(() => undefined);
+    };
+    const t = new FakeAdapter();
+    const { client: instance } = client(a, t);
+    const session = await instance.connect({ persona: 'coach' });
+    const switching = session.switchProvider();
+    await vi.advanceTimersByTimeAsync(3000);
+    await switching;
+    expect(t.calls).toContain('start');
+    await session.end();
+  });
+  it('latches duplicate failures', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await vi.waitFor(() => {
+      expect(session.getActiveProvider()).toBe('tavus');
+    });
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      1,
+    );
+    await session.end();
+  });
+  it('waits for failover when a start both emits failure and rejects', async () => {
+    const a = new FakeAdapter();
+    a.start = () => {
+      a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+      return Promise.reject(new Error('start rejected'));
+    };
+    const { client: instance } = client(a);
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getActiveProvider()).toBe('tavus');
+    expect(session.getState()).toBe('live');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      1,
+    );
+    await session.end();
+  });
+  it('stops the provider if microphone denial arrives during start', async () => {
+    const a = new FakeAdapter();
+    a.start = async () => {
+      a.emit('failure', { provider: 'anam', kind: 'mic_permission_denied' });
+      await new Promise<void>(() => undefined);
+    };
+    const { client: instance } = client(a);
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getState()).toBe('error');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      0,
+    );
+    await session.end();
+  });
+  it('mutes, interrupts and ignores repeated push to talk presses', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await session.setInputMode('push_to_talk');
+    a.emit('speaking', { role: 'assistant', speaking: true });
+    session.pushToTalk(true);
+    session.pushToTalk(true);
+    session.pushToTalk(false);
+    expect(a.calls.filter((call) => call === 'interrupt')).toHaveLength(1);
+    expect(a.calls.slice(-4)).toEqual(['mute:true', 'interrupt', 'mute:false', 'mute:true']);
+    await session.setInputMode('push_to_talk');
+    expect(a.calls.filter((call) => call === 'mode:push_to_talk')).toHaveLength(1);
+    await session.end();
+  });
+  it('keeps transcripts through failover', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    a.emit('transcript', {
+      id: '1',
+      role: 'user',
+      text: 'Hi',
+      final: true,
+      interrupted: false,
+      provider: 'anam',
+    });
+    await session.switchProvider();
+    expect(session.getTranscript()).toHaveLength(1);
+    await session.end();
+  });
+  it('sends a beacon on pagehide, becomes terminal and removes the listener', async () => {
+    const beacon = vi.fn(() => true);
+    Object.defineProperty(navigator, 'sendBeacon', { configurable: true, value: beacon });
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    window.dispatchEvent(new Event('pagehide'));
+    expect(beacon).toHaveBeenCalledWith('/persona/sessions/ps_1/end', expect.any(Blob));
+    await session.end();
+    expect(session.getState()).toBe('ended');
+    expect(a.calls).toContain('stop');
+    window.dispatchEvent(new Event('pagehide'));
+    expect(beacon).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(0);
+  });
+  it('ends idempotently', async () => {
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await Promise.all([session.end(), session.end()]);
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+  });
+  it('fails over when the first provider rejects during start', async () => {
+    const { client: instance, a, t } = client(new FakeAdapter({ start: 'failure' }));
+    const session = await instance.connect({ persona: 'coach' });
+    expect(a.calls).toContain('stop');
+    expect(t.calls).toContain('start');
+    expect(session.getActiveProvider()).toBe('tavus');
+    await session.end();
+  });
+  it('fails over after the start watchdog expires', async () => {
+    const { client: instance } = client(new FakeAdapter({ start: 'stall' }));
+    const pending = instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(1000);
+    const session = await pending;
+    expect(session.getActiveProvider()).toBe('tavus');
+    await session.end();
+  });
+  it('fails over when live video stalls', async () => {
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => {
+      expect(session.getActiveProvider()).toBe('tavus');
+    });
+    await session.end();
+  });
+  it('surfaces no_provider_left on server 409', async () => {
+    fetcher = vi.fn((url: string) =>
+      Promise.resolve(
+        response(
+          url.endsWith('/failover') ? { error: 'no_provider_left' } : anam,
+          url.endsWith('/failover') ? 409 : 200,
+        ),
+      ),
+    );
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const errors: string[] = [];
+    session.on('error', (error) => errors.push(error.code));
+    await session.switchProvider();
+    expect(session.getState()).toBe('error');
+    expect(errors).toContain('no_provider_left');
+    await session.end();
+  });
+  it('surfaces a failover server error without retrying', async () => {
+    fetcher = vi.fn((url: string) =>
+      Promise.resolve(
+        response(
+          url.endsWith('/failover') ? { error: 'busy' } : anam,
+          url.endsWith('/failover') ? 503 : 200,
+        ),
+      ),
+    );
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await session.switchProvider();
+    expect(session.getState()).toBe('error');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      1,
+    );
+    await session.end();
+  });
+  it('tries the next server grant when a failover provider also fails to start', async () => {
+    let switches = 0;
+    fetcher = vi.fn((url: string) => {
+      if (url.endsWith('/failover'))
+        return Promise.resolve(
+          ++switches === 1 ? response(tavus) : response({ error: 'no_provider_left' }, 409),
+        );
+      return Promise.resolve(response(anam));
+    });
+    const {
+      client: instance,
+      a,
+      t,
+    } = client(new FakeAdapter({ start: 'failure' }), new FakeAdapter({ start: 'failure' }));
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getState()).toBe('error');
+    expect(switches).toBe(2);
+    expect(a.calls).toContain('stop');
+    expect(t.calls).toContain('stop');
+    await session.end();
+  });
+  it('does not fail over for normal close or microphone denial', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    a.emit('failure', { provider: 'anam', kind: 'CONNECTION_CLOSED_CODE_NORMAL' });
+    expect(session.getState()).toBe('live');
+    a.emit('failure', { provider: 'anam', kind: 'mic_permission_denied' });
+    expect(session.getState()).toBe('error');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      0,
+    );
+    await session.end();
+  });
+  it('creates no server session when the microphone is denied', async () => {
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Permission denied', 'NotAllowedError'),
+    );
+    const { client: instance, a } = client();
+    await expect(instance.connect({ persona: 'coach' })).rejects.toMatchObject({
+      code: 'mic_permission_denied',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(a.calls).toEqual([]);
+  });
+  it('keeps a session-level microphone denial as an error state and stops the server session', async () => {
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Permission denied', 'NotAllowedError'),
+    );
+    const session = directSession(new FakeAdapter());
+    await session.connect();
+    expect(session.getState()).toBe('error');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      0,
+    );
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+    await session.end();
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+  });
+  it.each([
+    'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
+    'CONNECTION_CLOSED_CODE_SIGNALLING_CLIENT_CONNECTION_FAILURE',
+    'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+  ])('fails over for Anam close code %s', async (kind) => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    a.emit('failure', { provider: 'anam', kind });
+    await vi.waitFor(() => {
+      expect(session.getActiveProvider()).toBe('tavus');
+    });
+    await session.end();
+  });
+  it('ends near the configured session limit on an Anam server close', async () => {
+    fetcher = vi.fn(() =>
+      Promise.resolve(
+        response({
+          ...anam,
+          client_config: { ...anam.client_config, max_session_seconds: 10, media_stall_ms: 20000 },
+        }),
+      ),
+    );
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(5000);
+    a.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+    });
+    await vi.waitFor(() => {
+      expect(session.getState()).toBe('ended');
+    });
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      0,
+    );
+  });
+  it('uses the server grant allowance: a provider close at the cap ends, never fails over', async () => {
+    fetcher = vi.fn(() =>
+      Promise.resolve(
+        response({
+          ...anam,
+          max_session_seconds: 10,
+          deadline_at: '2026-12-19T12:00:10+00:00',
+          client_config: { ...anam.client_config, media_stall_ms: 20000 },
+        }),
+      ),
+    );
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(5000);
+    a.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+    });
+    await vi.waitFor(() => {
+      expect(session.getState()).toBe('ended');
+    });
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      0,
+    );
+  });
+  it('ends normally when the server refuses failover because session time is used up', async () => {
+    fetcher = vi.fn((url: string) =>
+      Promise.resolve(
+        url.endsWith('/failover')
+          ? ({
+              ok: false,
+              status: 409,
+              json: () => Promise.resolve({ detail: { error: 'deadline_reached' } }),
+            } as Response)
+          : response(url.endsWith('/sessions') ? anam : undefined),
+      ),
+    );
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const codes: string[] = [];
+    session.on('error', (error) => {
+      codes.push(error.code);
+    });
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await vi.waitFor(() => {
+      expect(session.getState()).toBe('ended');
+    });
+    expect(codes).toEqual([]);
+  });
+  it('ignores old provider failures after switching', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await session.switchProvider();
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    expect(session.getActiveProvider()).toBe('tavus');
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
+      1,
+    );
+    await session.end();
+  });
+  it('reapplies mode and devices to the next provider', async () => {
+    const { client: instance, t } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await session.setInputMode('push_to_talk');
+    await session.setMicEnabled(false);
+    await session.setMicDevice('mic-2');
+    await session.setCameraDevice('cam-2');
+    await session.switchProvider('tavus');
+    const failoverRequest = fetcher.mock.calls.find((call) =>
+      String(call[0]).endsWith('/failover'),
+    )?.[1] as RequestInit | undefined;
+    expect(failoverRequest?.body).toContain('"target":"tavus"');
+    expect(t.calls).toEqual(
+      expect.arrayContaining(['mode:push_to_talk', 'mute:true', 'mic:mic-2', 'cameraDevice:cam-2']),
+    );
+    await session.end();
+  });
+  it('cancels a pending failover when ending', async () => {
+    fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith('/failover')) return await new Promise<Response>(() => undefined);
+      return response(url.endsWith('/sessions') ? anam : undefined);
+    });
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const switching = session.switchProvider();
+    await vi.waitFor(() => {
+      expect(fetcher.mock.calls.some((call) => String(call[0]).endsWith('/failover'))).toBe(true);
+    });
+    const ending = session.end();
+    await switching;
+    await ending;
+    expect(session.getState()).toBe('ended');
+  });
+  it('serializes a switch requested while connecting', async () => {
+    let release: (() => void) | undefined;
+    const a = new FakeAdapter();
+    a.start = async (_credentials, context) => {
+      a.contexts.push(context);
+      a.calls.push('start');
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    const t = new FakeAdapter();
+    const session = directSession(a, t);
+    const connecting = session.connect();
+    await vi.waitFor(() => {
+      expect(a.calls).toContain('start');
+    });
+    const switching = session.switchProvider('tavus');
+    expect(t.calls).not.toContain('start');
+    release?.();
+    await connecting;
+    await switching;
+    expect(a.calls).toContain('stop');
+    expect(t.calls).toContain('start');
+    await session.end();
+  });
+  it('cancels a pending connect when ending', async () => {
+    const a = new FakeAdapter({ start: 'stall' });
+    const session = directSession(a);
+    const connecting = session.connect();
+    await vi.waitFor(() => {
+      expect(a.calls).toContain('start');
+    });
+    const ending = session.end();
+    await connecting;
+    await ending;
+    expect(session.getState()).toBe('ended');
+    expect(a.calls).toContain('stop');
+  });
+  it('requests a local preview camera while Anam reports forwarding unsupported', async () => {
+    const { client: instance, a } = client(new FakeAdapter({ cameraSupported: false }));
+    const session = await instance.connect({ persona: 'coach' });
+    expect(await session.setCameraEnabled(true)).toEqual({ supported: false });
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({ audio: false, video: true });
+    expect(a.calls).toContain('camera:false');
+    await session.end();
+  });
+  it('uses the selected camera for local preview', async () => {
+    const { client: instance } = client(new FakeAdapter({ cameraSupported: false }));
+    const session = await instance.connect({ persona: 'coach' });
+    await session.setCameraDevice('cam-2');
+    await session.setCameraEnabled(true);
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+      audio: false,
+      video: { deviceId: { exact: 'cam-2' } },
+    });
+    await session.end();
+  });
+  it('sets the speaker sink where supported', async () => {
+    const container = document.createElement('div');
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach', container });
+    const video = container.querySelector('video');
+    const audio = container.querySelector('audio');
+    if (!video || !audio) throw new Error('Media elements missing');
+    const sink = vi.fn(() => Promise.resolve());
+    Object.defineProperty(video, 'setSinkId', { configurable: true, value: sink });
+    Object.defineProperty(audio, 'setSinkId', { configurable: true, value: sink });
+    await session.setSpeakerDevice('speaker-1');
+    expect(sink).toHaveBeenCalledTimes(2);
+    expect(sink).toHaveBeenCalledWith('speaker-1');
+    await session.end();
+  });
+  it('reports Anam provider session ids to the server', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    a.emit('providerSessionId', 'anam-sid');
+    await vi.waitFor(() => {
+      expect(fetcher.mock.calls.some((call) => String(call[0]).endsWith('/provider-session'))).toBe(
+        true,
+      );
+    });
+    const report = fetcher.mock.calls.find((call) =>
+      String(call[0]).endsWith('/provider-session'),
+    )?.[1] as RequestInit | undefined;
+    expect(report?.body).toBe(
+      JSON.stringify({ provider: 'anam', provider_session_id: 'anam-sid' }),
+    );
+    await session.end();
+  });
+  it('rejects malformed server grants before starting a provider', async () => {
+    fetcher = vi.fn(() => Promise.resolve(response({ session_id: 'bad', provider: 'anam' })));
+    const { client: instance, a } = client();
+    await expect(instance.connect({ persona: 'coach' })).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+    expect(a.calls).toEqual([]);
+  });
+  it('removes a device change listener when unsubscribed', () => {
+    const { client: instance } = client();
+    const callback = vi.fn();
+    const off = instance.onDeviceChange(callback);
+    expect(navigator.mediaDevices.addEventListener).toHaveBeenCalledWith(
+      'devicechange',
+      expect.any(Function),
+    );
+    off();
+    expect(navigator.mediaDevices.removeEventListener).toHaveBeenCalledWith(
+      'devicechange',
+      expect.any(Function),
+    );
+  });
+  it('sends heartbeats every ten seconds while active and stops after end', async () => {
+    fetcher = vi.fn((url: string) =>
+      Promise.resolve(
+        response(
+          url.endsWith('/sessions')
+            ? { ...anam, client_config: { ...anam.client_config, media_stall_ms: 60000 } }
+            : undefined,
+        ),
+      ),
+    );
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(
+      fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
+    ).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(
+      fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
+    ).toHaveLength(2);
+    await session.end();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(
+      fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
+    ).toHaveLength(2);
+  });
+  it('retries a failed heartbeat on the next tick and logs without credentials', async () => {
+    let beats = 0;
+    fetcher = vi.fn((url: string) =>
+      Promise.resolve(
+        url.endsWith('/heartbeat') && ++beats === 1
+          ? response({ error: 'temporary' }, 503)
+          : response(
+              url.endsWith('/sessions')
+                ? { ...anam, client_config: { ...anam.client_config, media_stall_ms: 60000 } }
+                : undefined,
+            ),
+      ),
+    );
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const instance = new PersonaClient({
+      baseUrl: '/persona',
+      fetch: fetcher as unknown as typeof fetch,
+      adapterFactories: { anam: () => new FakeAdapter() },
+      logger,
+    });
+    const session = await instance.connect({ persona: 'coach' });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'heartbeat.failed',
+      expect.objectContaining({ code: 'server_error' }),
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(beats).toBe(2);
+    await session.end();
+    expect(JSON.stringify([...logger.info.mock.calls, ...logger.warn.mock.calls])).not.toContain(
+      'short-lived',
+    );
+  });
+});
+
+describe('TranscriptStore', () => {
+  it('replaces partials and sorts by sequence', () => {
+    const store = new TranscriptStore();
+    const turn = {
+      id: 'a',
+      role: 'assistant' as const,
+      text: 'Hel',
+      final: false,
+      interrupted: false,
+      provider: 'tavus' as const,
+      seq: 3,
+    };
+    store.upsert(turn);
+    store.upsert({ ...turn, text: 'Hello', seq: 4, final: true });
+    store.upsert({ ...turn, id: 'b', text: 'Hi', seq: 2 });
+    expect(store.all().map((item) => item.text)).toEqual(['Hi', 'Hello']);
+  });
+});

@@ -1,0 +1,333 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeAdapter, PersonaClient } from '../src';
+import type { PersonaSession, SessionGrant, TranscriptEvent, TurnEvent } from '../src';
+
+const anam: SessionGrant = {
+  session_id: 'ps_ptt',
+  persona: 'coach',
+  provider: 'anam',
+  attempt: 1,
+  remaining: ['tavus'],
+  client_token: 'ptt-token-fixture',
+  credentials: { type: 'anam', session_token: 'short-lived' },
+  client_config: {
+    start_timeout_ms: 1000,
+    media_stall_ms: 60000,
+    input_mode: 'push_to_talk',
+    camera_to_provider: false,
+  },
+};
+const tavus: SessionGrant = {
+  ...anam,
+  provider: 'tavus',
+  attempt: 2,
+  remaining: [],
+  credentials: {
+    type: 'tavus',
+    conversation_id: 'c1',
+    room_url: 'https://tavus.daily.co/c1',
+    meeting_token: 'short-lived',
+  },
+};
+/** SHA-256 hex digest of 'hello there how are you', computed independently with node:crypto. */
+const HELLO_HASH = 'c575deb7fce3cefe98151552c37874266003614f4bd8af602a0a7b14af8bdfdb';
+function last<T>(items: T[]): T | undefined {
+  return items[items.length - 1];
+}
+const user = (id: string, text: string, final: boolean, seq?: number): TranscriptEvent => ({
+  id,
+  role: 'user',
+  text,
+  final,
+  interrupted: false,
+  provider: 'anam',
+  seq,
+});
+/** Captured before fake timers are installed: Web Crypto digests settle on the real loop. */
+const realSetTimeout = globalThis.setTimeout;
+/** Wait (real time, fake clock frozen) until `check` holds. */
+async function until(check: () => boolean): Promise<void> {
+  for (let step = 0; step < 200; step++) {
+    if (check()) return;
+    await vi.advanceTimersByTimeAsync(0);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+  }
+  throw new Error('Condition not reached');
+}
+const sent = (adapter: FakeAdapter): string[] =>
+  adapter.calls.filter((call) => call.startsWith('user:'));
+let fetcher: ReturnType<typeof vi.fn>;
+let turnPosts: Array<{ body: unknown; auth: string | undefined }>;
+let session: PersonaSession | undefined;
+let refuseTurn: boolean;
+let firstGrant: SessionGrant;
+beforeEach(() => {
+  vi.useFakeTimers();
+  const stream = {
+    clone: () =>
+      ({
+        getTracks: () => [],
+        getAudioTracks: () => [],
+        getVideoTracks: () => [],
+      }) as unknown as MediaStream,
+    getTracks: () => [],
+    getAudioTracks: () => [],
+    getVideoTracks: () => [],
+    removeTrack: () => undefined,
+    addTrack: () => undefined,
+  } as unknown as MediaStream;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: vi.fn(() => Promise.resolve(stream)),
+      enumerateDevices: vi.fn(() => Promise.resolve([])),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
+  firstGrant = anam;
+  turnPosts = [];
+  refuseTurn = false;
+  fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/turn')) {
+      const headers = init?.headers as Record<string, string> | undefined;
+      turnPosts.push({ body: JSON.parse(init?.body as string), auth: headers?.Authorization });
+      if (refuseTurn)
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          json: () => Promise.resolve({}),
+        } as Response);
+    }
+    const value = url.endsWith('/failover')
+      ? tavus
+      : url.endsWith('/sessions')
+        ? firstGrant
+        : url.endsWith('/turn')
+          ? { ok: true }
+          : undefined;
+    return Promise.resolve({
+      ok: true,
+      status: value === undefined ? 204 : 200,
+      json: () => Promise.resolve(value),
+    } as Response);
+  });
+});
+afterEach(async () => {
+  if (session && session.getState() !== 'ended') await session.end();
+  session = undefined;
+  expect(vi.getTimerCount()).toBe(0);
+  vi.useRealTimers();
+});
+async function connect(a = new FakeAdapter(), t = new FakeAdapter()): Promise<PersonaSession> {
+  const instance = new PersonaClient({
+    baseUrl: '/persona',
+    fetch: fetcher as unknown as typeof fetch,
+    adapterFactories: { anam: () => a, tavus: () => t },
+  });
+  session = await instance.connect({ persona: 'coach' });
+  await flush();
+  return session;
+}
+async function flush(): Promise<void> {
+  for (let step = 0; step < 20; step++) await vi.advanceTimersByTimeAsync(0);
+}
+function turnEvents(current: PersonaSession): TurnEvent[] {
+  const events: TurnEvent[] = [];
+  current.on('turn', (event) => {
+    events.push(event);
+  });
+  return events;
+}
+
+describe('push to talk session', () => {
+  it('tells the server the grant input mode once after connect, with the client token', async () => {
+    const current = await connect();
+    expect(current.getInputMode()).toBe('push_to_talk');
+    expect(turnPosts).toEqual([
+      { body: { action: 'mode', mode: 'push_to_talk' }, auth: 'Bearer ptt-token-fixture' },
+    ]);
+  });
+  it('posts a changed input mode and the mode again after a failover', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    await current.setInputMode('hands_free');
+    expect(current.getInputMode()).toBe('hands_free');
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await flush();
+    expect(current.getActiveProvider()).toBe('tavus');
+    expect(turnPosts.map((post) => post.body)).toEqual([
+      { action: 'mode', mode: 'push_to_talk' },
+      { action: 'mode', mode: 'hands_free' },
+      { action: 'mode', mode: 'hands_free' },
+    ]);
+  });
+  it('commits a hold as one user message, one transcript entry and one reply', async () => {
+    const a = new FakeAdapter({ reply: 'Fine, thanks.' });
+    const current = await connect(a);
+    const events = turnEvents(current);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'hello there', true));
+    await vi.advanceTimersByTimeAsync(1500);
+    a.emit('transcript', user('u2', 'how are', false));
+    a.emit('transcript', user('u2', 'how are you', true));
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual([]);
+    current.pushToTalk(false);
+    await until(() => sent(a).length > 0);
+    await flush();
+    const commit = last(turnPosts)?.body as { turn_id: string; text_sha256: string };
+    expect(commit).toEqual({
+      action: 'commit',
+      turn_id: events[0]?.turn_id,
+      text_sha256: HELLO_HASH,
+    });
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual([
+      'user:hello there how are you',
+    ]);
+    expect(current.getTranscript().map((turn) => [turn.id, turn.role, turn.text])).toEqual([
+      [`ptt:${commit.turn_id}`, 'user', 'hello there how are you'],
+      ['fake:reply:1', 'assistant', 'Fine, thanks.'],
+    ]);
+    expect(last(events)).toEqual({
+      state: 'committed',
+      turn_id: commit.turn_id,
+      text: 'hello there how are you',
+    });
+  });
+  it('interrupts a speaking avatar on press, opens the mic while held and closes it on release', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    a.emit('speaking', { role: 'assistant', speaking: true });
+    a.calls.length = 0;
+    current.pushToTalk(true);
+    current.pushToTalk(false);
+    expect(a.calls).toEqual(['interrupt', 'mute:false', 'mute:true']);
+    await vi.advanceTimersByTimeAsync(800);
+  });
+  it('drops the provider echo of the committed message', async () => {
+    const a = new FakeAdapter({ echoUserMessage: true });
+    const current = await connect(a);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'hello', true));
+    current.pushToTalk(false);
+    await until(() => sent(a).length > 0);
+    expect(current.getTranscript().filter((turn) => turn.role === 'user')).toHaveLength(1);
+  });
+  it('keeps the hold through a failover and commits to the new provider', async () => {
+    const a = new FakeAdapter();
+    const t = new FakeAdapter();
+    const current = await connect(a, t);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'before', true));
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await flush();
+    expect(t.contexts[0]?.micMuted).toBe(false);
+    t.emit('transcript', user('t1', 'after', true));
+    current.pushToTalk(false);
+    await until(() => sent(t).length > 0);
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual([]);
+    expect(t.calls.filter((call) => call.startsWith('user:'))).toEqual(['user:before after']);
+  });
+  it('sends a turn committed while failing over once the next provider is live', async () => {
+    const a = new FakeAdapter();
+    const t = new FakeAdapter();
+    let started: () => void = () => undefined;
+    const original = t.start.bind(t);
+    t.start = async (credentials, context) => {
+      await new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      await original(credentials, context);
+    };
+    const current = await connect(a, t);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'mid switch', true));
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await flush();
+    expect(current.getState()).toBe('connecting');
+    current.pushToTalk(false);
+    await until(() => turnPosts.length === 2);
+    await flush();
+    expect(sent(t)).toEqual([]);
+    started();
+    await until(() => sent(t).length > 0);
+    expect(current.getState()).toBe('live');
+    expect(t.calls.filter((call) => call.startsWith('user:'))).toEqual(['user:mid switch']);
+  });
+  it('reports a deferred turn that the next provider refuses', async () => {
+    const a = new FakeAdapter();
+    const t = new FakeAdapter();
+    let started: () => void = () => undefined;
+    const original = t.start.bind(t);
+    t.start = async (credentials, context) => {
+      await new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      await original(credentials, context);
+    };
+    t.sendUserMessage = () => {
+      throw new Error('data channel closed');
+    };
+    const current = await connect(a, t);
+    const errors: string[] = [];
+    current.on('error', (error) => {
+      errors.push(error.code);
+    });
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'mid switch', true));
+    a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
+    await flush();
+    current.pushToTalk(false);
+    await until(() => turnPosts.length === 2);
+    await flush();
+    started();
+    await until(() => errors.length > 0);
+    expect(errors).toEqual(['turn_send_failed']);
+  });
+  it('orders the committed entry before a reply when the provider numbers its turns', async () => {
+    const a = new FakeAdapter({ reply: 'unused' });
+    const current = await connect(a);
+    a.emit('transcript', { ...user('g', 'Hi, I am the avatar', true, 4), role: 'assistant' });
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'hello', true, 5));
+    current.pushToTalk(false);
+    await until(() => sent(a).length > 0);
+    a.emit('transcript', { ...user('r', 'Hello to you', true, 6), role: 'assistant' });
+    expect(
+      current
+        .getTranscript()
+        .filter((turn) => turn.id !== 'fake:reply:1')
+        .map((turn) => turn.text),
+    ).toEqual(['Hi, I am the avatar', 'hello', 'Hello to you']);
+  });
+  it('cancels a settling turn on end and sends nothing', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'half a sen', false));
+    current.pushToTalk(false);
+    await current.end();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(turnPosts.map((post) => (post.body as { action: string }).action)).toEqual(['mode']);
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual([]);
+  });
+  it('surfaces a refused mode change as a non-fatal error', async () => {
+    const current = await connect();
+    const errors: string[] = [];
+    current.on('error', (error) => {
+      errors.push(error.code);
+    });
+    refuseTurn = true;
+    await current.setInputMode('hands_free');
+    expect(errors).toEqual(['turn_mode_failed']);
+    expect(current.getState()).toBe('live');
+  });
+  it('shows user fragments in hands free mode as before', async () => {
+    firstGrant = { ...anam, client_config: { ...anam.client_config, input_mode: 'hands_free' } };
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    a.emit('transcript', user('u1', 'hello', true));
+    expect(current.getTranscript().map((turn) => turn.text)).toEqual(['hello']);
+  });
+});
