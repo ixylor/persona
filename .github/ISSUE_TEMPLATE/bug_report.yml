@@ -1,0 +1,65 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For security problems, use the private form in SECURITY.md instead.
+        Never paste API keys, secrets or session tokens here.
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      multiple: true
+      options:
+        - ixylor-persona (Python server)
+        - '@ixylor/persona (browser client)'
+        - '@ixylor/persona-react (React UI)'
+        - examples
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: '0.1.0'
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      multiple: true
+      options:
+        - Anam
+        - Tavus
+        - Fake (no provider)
+        - Not provider related
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant server or browser console output (remove secrets).
+      render: text
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: 'Python 3.12, Node 22, Chrome 131, Windows 11'
