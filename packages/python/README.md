@@ -5,7 +5,9 @@ FastAPI server SDK for Anam and Tavus avatar sessions with your own streaming br
 
 ## Install
 
-From `packages/python`, run `uv sync`. For a published release, use `pip install ixylor-persona`.
+```sh
+pip install ixylor-persona
+```
 
 ## Quickstart
 
@@ -65,6 +67,8 @@ it. The token stays the same across failover. `GET /sessions/{sid}` never return
 | POST | `/sessions` | Create session and provider grant |
 | POST | `/sessions/{sid}/failover` | Switch provider |
 | POST | `/sessions/{sid}/provider-session` | Record Anam session ID |
+| POST | `/sessions/{sid}/heartbeat` | Keep the session alive (every 10 s) |
+| POST | `/sessions/{sid}/turn` | Push-to-talk mode switch and commit |
 | POST | `/sessions/{sid}/transcript` | Store client echo |
 | POST | `/sessions/{sid}/end` | End session |
 | GET | `/sessions/{sid}` | Get state and transcript |
