@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "interrupted": {
+      "title": "Interrupted",
+      "type": "boolean"
+    },
+    "provider": {
+      "enum": [
+        "anam",
+        "tavus"
+      ],
+      "title": "Provider",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "source": {
+      "enum": [
+        "brain",
+        "client",
+        "provider"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "text": {
+      "title": "Text",
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "text",
+    "provider",
+    "source",
+    "interrupted",
+    "ts"
+  ],
+  "title": "_TranscriptTurn",
+  "type": "object"
+}

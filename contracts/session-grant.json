@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "_AnamCredentials": {
+      "properties": {
+        "session_token": {
+          "title": "Session Token",
+          "type": "string"
+        },
+        "type": {
+          "const": "anam",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "session_token"
+      ],
+      "title": "_AnamCredentials",
+      "type": "object"
+    },
+    "_ClientConfig": {
+      "properties": {
+        "camera_to_provider": {
+          "title": "Camera To Provider",
+          "type": "boolean"
+        },
+        "input_mode": {
+          "enum": [
+            "hands_free",
+            "push_to_talk"
+          ],
+          "title": "Input Mode",
+          "type": "string"
+        },
+        "media_stall_ms": {
+          "title": "Media Stall Ms",
+          "type": "integer"
+        },
+        "ptt": {
+          "additionalProperties": true,
+          "title": "Ptt",
+          "type": "object"
+        },
+        "start_timeout_ms": {
+          "title": "Start Timeout Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_timeout_ms",
+        "media_stall_ms",
+        "input_mode",
+        "camera_to_provider",
+        "ptt"
+      ],
+      "title": "_ClientConfig",
+      "type": "object"
+    },
+    "_TavusCredentials": {
+      "properties": {
+        "conversation_id": {
+          "title": "Conversation Id",
+          "type": "string"
+        },
+        "meeting_token": {
+          "title": "Meeting Token",
+          "type": "string"
+        },
+        "room_url": {
+          "title": "Room Url",
+          "type": "string"
+        },
+        "type": {
+          "const": "tavus",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "conversation_id",
+        "room_url",
+        "meeting_token"
+      ],
+      "title": "_TavusCredentials",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "attempt": {
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "client_config": {
+      "$ref": "#/$defs/_ClientConfig"
+    },
+    "client_token": {
+      "description": "Per-session capability token. Send as 'Authorization: Bearer <token>' on every later session route; /end also accepts it as {\"client_token\": ...} in the body. Unchanged across failover.",
+      "minLength": 32,
+      "title": "Client Token",
+      "type": "string"
+    },
+    "credentials": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_AnamCredentials"
+        },
+        {
+          "$ref": "#/$defs/_TavusCredentials"
+        }
+      ],
+      "title": "Credentials"
+    },
+    "deadline_at": {
+      "format": "date-time",
+      "title": "Deadline At",
+      "type": "string"
+    },
+    "max_session_seconds": {
+      "minimum": 0,
+      "title": "Max Session Seconds",
+      "type": "integer"
+    },
+    "persona": {
+      "title": "Persona",
+      "type": "string"
+    },
+    "provider": {
+      "enum": [
+        "anam",
+        "tavus"
+      ],
+      "title": "Provider",
+      "type": "string"
+    },
+    "remaining": {
+      "items": {
+        "enum": [
+          "anam",
+          "tavus"
+        ],
+        "type": "string"
+      },
+      "title": "Remaining",
+      "type": "array"
+    },
+    "session_id": {
+      "pattern": "^ps_[a-f0-9]{26}$",
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "persona",
+    "provider",
+    "attempt",
+    "remaining",
+    "credentials",
+    "client_config",
+    "max_session_seconds",
+    "deadline_at",
+    "client_token"
+  ],
+  "title": "_SessionGrant",
+  "type": "object"
+}

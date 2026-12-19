@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "_TurnCommit": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "commit",
+          "title": "Action",
+          "type": "string"
+        },
+        "text_sha256": {
+          "description": "Lowercase hex SHA-256 of the UTF-8 committed text after whitespace normalisation (split on any whitespace, join with one space). Admits one brain call within 30 s.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Text Sha256",
+          "type": "string"
+        },
+        "turn_id": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "turn_id",
+        "text_sha256"
+      ],
+      "title": "_TurnCommit",
+      "type": "object"
+    },
+    "_TurnMode": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "mode",
+          "title": "Action",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "hands_free",
+            "push_to_talk"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "mode"
+      ],
+      "title": "_TurnMode",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "commit": "#/$defs/_TurnCommit",
+      "mode": "#/$defs/_TurnMode"
+    },
+    "propertyName": "action"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/_TurnMode"
+    },
+    {
+      "$ref": "#/$defs/_TurnCommit"
+    }
+  ],
+  "title": "_TurnRequest"
+}

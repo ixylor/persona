@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "_Attempt": {
+      "properties": {
+        "end_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "End Reason"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ended At"
+        },
+        "provider": {
+          "enum": [
+            "anam",
+            "tavus"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "provider_session_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Provider Session Id"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "provider_session_id",
+        "started_at",
+        "ended_at",
+        "end_reason"
+      ],
+      "title": "_Attempt",
+      "type": "object"
+    },
+    "_TranscriptTurn": {
+      "properties": {
+        "interrupted": {
+          "title": "Interrupted",
+          "type": "boolean"
+        },
+        "provider": {
+          "enum": [
+            "anam",
+            "tavus"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "brain",
+            "client",
+            "provider"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "text",
+        "provider",
+        "source",
+        "interrupted",
+        "ts"
+      ],
+      "title": "_TranscriptTurn",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "items": {
+        "$ref": "#/$defs/_Attempt"
+      },
+      "title": "Attempts",
+      "type": "array"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "history": {
+      "items": {
+        "$ref": "#/$defs/_TranscriptTurn"
+      },
+      "title": "History",
+      "type": "array"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "last_heartbeat_at": {
+      "format": "date-time",
+      "title": "Last Heartbeat At",
+      "type": "string"
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "persona": {
+      "title": "Persona",
+      "type": "string"
+    },
+    "provider": {
+      "enum": [
+        "anam",
+        "tavus"
+      ],
+      "title": "Provider",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "ended"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "persona",
+    "status",
+    "provider",
+    "attempts",
+    "history",
+    "metadata",
+    "created_at",
+    "last_heartbeat_at"
+  ],
+  "title": "_SessionGet",
+  "type": "object"
+}
