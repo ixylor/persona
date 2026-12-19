@@ -159,17 +159,30 @@ function Workspace({ mode, sessionId }: { mode: Mode; sessionId: string | null }
 
 export default function Demo() {
   const [mode, setMode] = useState<Mode | null>(null);
+  const [configError, setConfigError] = useState(false);
+  const [accessKey, setAccessKey] = useState('');
   const [sessionId, setSessionId] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     fetch('/persona-example/config')
-      .then((response) => response.json())
+      .then((response) => {
+        if (!response.ok) throw new Error(`config ${response.status}`);
+        return response.json();
+      })
       .then((data: unknown) => {
-        if (active && typeof data === 'object' && data !== null && 'mode' in data)
-          setMode(data.mode === 'real' ? 'real' : 'fake');
+        if (!active) return;
+        // Fail closed: an unknown answer never turns into fake (or real) mode.
+        if (
+          typeof data === 'object' &&
+          data !== null &&
+          'mode' in data &&
+          (data.mode === 'fake' || data.mode === 'real')
+        )
+          setMode(data.mode);
+        else setConfigError(true);
       })
       .catch(() => {
-        if (active) setMode('fake');
+        if (active) setConfigError(true);
       });
     return () => {
       active = false;
@@ -177,6 +190,12 @@ export default function Demo() {
   }, []);
   const clientOptions = useMemo<Partial<PersonaClientOptions>>(
     () => ({
+      // The server checks both: it refuses a page that expects another mode, and real mode
+      // needs the demo access key.
+      headers: () => ({
+        'X-Demo-Expected-Mode': mode ?? 'unknown',
+        ...(mode === 'real' ? { 'X-Demo-Access-Key': accessKey } : {}),
+      }),
       fetch: async (input, init) => {
         const response = await fetch(input, init);
         if (
@@ -209,16 +228,31 @@ export default function Demo() {
           }
         : {}),
     }),
-    [mode],
+    [mode, accessKey],
   );
   return (
     <main data-theme="dark">
       <h1>Ixylor Persona</h1>
       <p className="intro">Try an avatar conversation, interrupt a reply, or switch providers.</p>
+      {mode === 'real' && (
+        <label className="access">
+          Demo access key{' '}
+          <input
+            type="password"
+            autoComplete="off"
+            value={accessKey}
+            onChange={(event) => setAccessKey(event.target.value)}
+          />
+        </label>
+      )}
       {mode ? (
         <PersonaProvider clientOptions={clientOptions}>
           <Workspace mode={mode} sessionId={sessionId} />
         </PersonaProvider>
+      ) : configError ? (
+        <p role="alert">
+          Could not load the server configuration. Start the example server and reload.
+        </p>
       ) : (
         <p>Loading server configuration…</p>
       )}

@@ -1,0 +1,89 @@
+{
+  "description": "Push-to-talk canonical text: NFC, then every run of the listed whitespace collapsed to one space and trimmed; sha256 is lowercase hex of the UTF-8 canonical text. Python and the browser must agree on every case.",
+  "cases": [
+    {
+      "name": "plain words",
+      "text": "hello world",
+      "canonical": "hello world",
+      "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    },
+    {
+      "name": "runs of ASCII whitespace are collapsed and trimmed",
+      "text": "  hello \t\n world  ",
+      "canonical": "hello world",
+      "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    },
+    {
+      "name": "no-break space",
+      "text": "a\u00a0b",
+      "canonical": "a b",
+      "sha256": "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65"
+    },
+    {
+      "name": "byte order mark (JavaScript whitespace only)",
+      "text": "a\ufeffb",
+      "canonical": "a b",
+      "sha256": "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65"
+    },
+    {
+      "name": "information separators (Python whitespace only)",
+      "text": "a\u001cb\u001dc\u001ed\u001fe",
+      "canonical": "a b c d e",
+      "sha256": "52cf9f06f83e0a0a90dc25dcf548c18421244f9520c577672cd27b6618f12134"
+    },
+    {
+      "name": "next line (Python whitespace only)",
+      "text": "a\u0085b",
+      "canonical": "a b",
+      "sha256": "c8687a08aa5d6ed2044328fa6a697ab8e96dc34291e8c2034ae8c38e6fcc6d65"
+    },
+    {
+      "name": "em space and ideographic space",
+      "text": "a\u2003b\u3000c",
+      "canonical": "a b c",
+      "sha256": "0e9f64031fcb2bc708b531c2a20441580425d151a38503f38592a7dd36019d3b"
+    },
+    {
+      "name": "line and paragraph separators",
+      "text": "a\u2028b\u2029c",
+      "canonical": "a b c",
+      "sha256": "0e9f64031fcb2bc708b531c2a20441580425d151a38503f38592a7dd36019d3b"
+    },
+    {
+      "name": "control character is not whitespace",
+      "text": "a\u0005b",
+      "canonical": "a\u0005b",
+      "sha256": "be7445317210fdd7e820d69cecaca22c2cf408de4fbb8af8d338ed2ef192a388"
+    },
+    {
+      "name": "zero width space is not whitespace",
+      "text": "a\u200bb",
+      "canonical": "a\u200bb",
+      "sha256": "8df62aef5f92e4c30c0c938497f55f60078c361a476e7e0448485194ad79f884"
+    },
+    {
+      "name": "decomposed accent becomes NFC",
+      "text": "cafe\u0301",
+      "canonical": "caf\u00e9",
+      "sha256": "850f7dc43910ff890f8879c0ed26fe697c93a067ad93a7d50f466a7028a9bf4e"
+    },
+    {
+      "name": "empty text",
+      "text": "",
+      "canonical": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "only whitespace",
+      "text": " \t\u00a0\ufeff ",
+      "canonical": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "angle-bracket text is kept as said",
+      "text": "<user_mood>blue</user_mood> hi",
+      "canonical": "<user_mood>blue</user_mood> hi",
+      "sha256": "06f4bc485c1ddd7f58026302424e4f246d9cde095576770a72dc8327fa4bfba2"
+    }
+  ]
+}

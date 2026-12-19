@@ -39,20 +39,26 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
-### Deployment: one worker per store
+### Deployment: a single worker
 
-The default `InMemoryStore` is single-process and single-worker: each worker would keep its
-own sessions, concurrency budget and watchdog, and a restart forgets active sessions (the
-orphan sweeper then ends them once they are older than the longest session cap + 120 s).
-Run one worker (`uvicorn app:app --workers 1`), or pass a persistent, shared `SessionStore`
-for production with several workers. A store's `update()` must not overwrite `history`
-(only `append_turn()` changes it).
+Run a single worker process (`uvicorn app:app --workers 1`). The concurrency budget, brain runs,
+push-to-talk commits and the watchdog live in the process, so several workers would each
+admit their own sessions and answers, even with a shared store. The default `InMemoryStore`
+forgets active sessions on restart (the orphan sweeper then ends them once they are older
+than the longest session cap + 120 s); a custom `SessionStore` adds persistence. A store's
+`update()` must not overwrite `history` (only `append_turn()` changes it).
+
+Without an `authorize` hook anyone who can reach `POST /sessions` can start paid provider
+sessions; the server logs `security.authorize_missing` at startup when real keys are set.
 
 ## Setup
 
 Run `ixylor-persona setup --personas ./personas --public-base-url https://example.com --dry-run`
 to inspect masked provider requests. Remove `--dry-run` to register resources, then save the
-printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona YAML.
+printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona YAML. Existing
+resources (`ANAM_LLM_ID` set, a persona with `pal_id`) are kept and reported; they point at
+the URL and secret they were created with, so pass `--replace` after the public URL or the
+brain secret changes.
 
 ## Routes
 

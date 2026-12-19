@@ -13,7 +13,6 @@ providers:
     voice_id: 90a1acd3-4fc0-11f1-84b0-52bacf74fa75
   tavus:
     face_id: rf4e9d9790f0
-    pal_id: p7a0801b8b77
     tts:
       engine: cartesia
       external_voice_id: 10bd4af4-825b-49b8-b8bd-0ca11865536e

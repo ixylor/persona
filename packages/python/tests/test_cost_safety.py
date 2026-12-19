@@ -138,7 +138,7 @@ async def test_watchdog_ends_session_after_lost_heartbeat() -> None:
     # The provider-side effect: the billable session was actually stopped.
     anam = server._adapters["anam"]
     assert isinstance(anam, FakeProviderAdapter)
-    assert anam.stopped == {f"fake-{sid}"}
+    assert anam.stopped == {session.attempts[0].provider_session_id}
     assert session.attempts[0].stop_state == "confirmed" and not session.needs_cleanup
 
 

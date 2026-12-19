@@ -57,6 +57,7 @@ class Provider:
         self.name: ProviderName = name
         self.stopped: list[str] = []
         self.owned: dict[str, str] = {}
+        self.latest_key: dict[str, str | None] = {}
         self.listed: list[dict[str, object]] = []
         self.list_error: Exception | None = None
         self.stop_errors: dict[str, Exception] = {}
@@ -67,6 +68,7 @@ class Provider:
     async def start(self, session: Session, persona: Persona) -> dict[str, str]:
         if self.start_errors:
             raise self.start_errors.pop(0)
+        self.latest_key[session.id] = session.attempt_key()
         self.counter += 1
         if self.name == "anam":
             return {"type": "anam", "session_token": f"tok{self.counter}"}
@@ -88,6 +90,11 @@ class Provider:
 
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         return self.owned.get(provider_session_id) == session_id
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        if self.owned.get(provider_session_id) != session_id:
+            return None
+        return self.latest_key.get(session_id)
 
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         return None
@@ -320,9 +327,17 @@ async def test_ambiguous_create_without_id_finds_owned_conversation_and_stops_it
 
     async def list_with_created() -> list[dict[str, object]]:
         sid = next(iter(server.store._sessions))  # type: ignore[attr-defined]
+        session = await server.store.get(sid)
+        assert session is not None
+        key = session.attempts[0].key
         tavus.listed = [
-            {"provider_session_id": "c-ghost", "session_id": sid, "created_at": None},
-            {"provider_session_id": "c-other", "session_id": "ps_" + "0" * 26},
+            {
+                "provider_session_id": "c-ghost",
+                "session_id": sid,
+                "attempt_key": key,
+                "created_at": None,
+            },
+            {"provider_session_id": "c-other", "session_id": "ps_" + "0" * 26, "attempt_key": key},
         ]
         return await original()
 

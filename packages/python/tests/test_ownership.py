@@ -139,7 +139,12 @@ async def test_anam_list_active_returns_only_owned_open_sessions() -> None:
         )
         result = await AnamAdapter("key", "llm").list_active(now=NOW)
     assert result == [
-        {"provider_session_id": "a1", "session_id": SID, "created_at": NOW - timedelta(minutes=1)}
+        {
+            "provider_session_id": "a1",
+            "session_id": SID,
+            "attempt_key": None,
+            "created_at": NOW - timedelta(minutes=1),
+        }
     ]
 
 
@@ -236,6 +241,7 @@ async def test_tavus_list_active_returns_only_owned_conversations() -> None:
         {
             "provider_session_id": "c1",
             "session_id": SID,
+            "attempt_key": None,
             "created_at": datetime(2026, 12, 19, 11, 59, tzinfo=UTC),
         }
     ]

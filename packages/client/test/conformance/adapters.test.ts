@@ -22,6 +22,7 @@ adapterConformance('anam', () => {
     manualFrame: true,
     expectedProvider: 'anam',
     firstFrame: () => {
+      sdk.emit(AnamEvent.DATA_CHANNEL_OPEN);
       media.fireFrame();
       sdk.emit(AnamEvent.VIDEO_PLAY_STARTED);
     },

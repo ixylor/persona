@@ -6,6 +6,7 @@ import type { SessionGrant } from '../src/api';
 import type { PersonaSession } from '../src/session';
 import type { Logger } from '../src/logger';
 import { ConformanceStream, ConformanceTrack } from './conformance/adapter.conformance';
+import { authOf, turnAnswer } from './turn-answer';
 
 const grant: SessionGrant = {
   session_id: 'ps_paths',
@@ -54,11 +55,11 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     },
   });
-  request = vi.fn((url: string) =>
+  request = vi.fn((url: string, init?: RequestInit) =>
     Promise.resolve({
       ok: true,
-      status: url.endsWith('/sessions') ? 200 : 204,
-      json: () => Promise.resolve(grant),
+      status: url.endsWith('/sessions') || url.endsWith('/turn') ? 200 : 204,
+      json: () => Promise.resolve(url.endsWith('/turn') ? turnAnswer(init) : grant),
     } as Response),
   );
   logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -150,7 +151,7 @@ describe('session recovery and cleanup paths', () => {
     await current.end();
   });
   function respondToProviderSession(status: number): void {
-    request = vi.fn((url: string) =>
+    request = vi.fn((url: string, init?: RequestInit) =>
       Promise.resolve(
         url.endsWith('/provider-session')
           ? ({
@@ -160,8 +161,8 @@ describe('session recovery and cleanup paths', () => {
             } as Response)
           : ({
               ok: true,
-              status: url.endsWith('/sessions') ? 200 : 204,
-              json: () => Promise.resolve(grant),
+              status: url.endsWith('/sessions') || url.endsWith('/turn') ? 200 : 204,
+              json: () => Promise.resolve(url.endsWith('/turn') ? turnAnswer(init) : grant),
             } as Response),
       ),
     );
@@ -200,10 +201,8 @@ describe('session recovery and cleanup paths', () => {
     window.dispatchEvent(new Event('pagehide'));
     expect(track.stopped).toBe(true); // media released synchronously
     const end = request.mock.calls.find((call) => String(call[0]).endsWith('/end'));
-    expect(end?.[1]).toMatchObject({
-      keepalive: true,
-      headers: { Authorization: 'Bearer session-token-fixture' },
-    });
+    expect(end?.[1]).toMatchObject({ keepalive: true });
+    expect(authOf(end?.[1] as RequestInit | undefined)).toBe('Bearer session-token-fixture');
     await vi.advanceTimersByTimeAsync(30000);
     expect(current.getState()).toBe('ended');
     expect(adapter.calls).toContain('stop');
@@ -238,10 +237,7 @@ describe('session recovery and cleanup paths', () => {
     await current.end();
     const routes = request.mock.calls
       .filter((call) => !String(call[0]).endsWith('/sessions'))
-      .map((call) => [
-        String(call[0]).split('/').pop(),
-        (call[1] as { headers: Record<string, string> }).headers.Authorization,
-      ]);
+      .map((call) => [String(call[0]).split('/').pop(), authOf(call[1] as RequestInit)]);
     expect(routes).toEqual([
       ['turn', 'Bearer session-token-fixture'],
       ['provider-session', 'Bearer session-token-fixture'],
@@ -275,9 +271,9 @@ describe('session recovery and cleanup paths', () => {
   });
   it('uses injected global fetch and default headers without leaking credentials to logs', async () => {
     const current = await connect({ defaultFetch: true });
-    expect(request.mock.calls[0]?.[1]).toMatchObject({
-      headers: { 'Content-Type': 'application/json' },
-    });
+    expect(
+      new Headers((request.mock.calls[0]?.[1] as RequestInit).headers).get('content-type'),
+    ).toBe('application/json');
     await current.end();
     expect(JSON.stringify([...logger.info.mock.calls, ...logger.warn.mock.calls])).not.toContain(
       'secret-fixture',

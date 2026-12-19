@@ -22,8 +22,10 @@ class FakeAdapter:
         self.name = name
         self.fail = fail
         self.stopped: list[str] = []
+        self.latest_key: str | None = None
 
     async def start(self, session: Session, persona: object) -> dict[str, str]:
+        self.latest_key = session.attempt_key()
         if self.fail:
             raise RuntimeError("provider failed")
         if self.name == "anam":
@@ -40,6 +42,9 @@ class FakeAdapter:
 
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         return True
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        return self.latest_key
 
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         return None

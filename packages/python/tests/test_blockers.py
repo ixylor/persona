@@ -43,6 +43,8 @@ class Provider:
         self.name: ProviderName = name
         self.stopped: list[str] = []
         self.owned: dict[str, str] = {}  # provider id -> our session id
+        self.attempt_of: dict[str, str] = {}  # provider id -> attempt key (default: latest)
+        self.latest_key: dict[str, str | None] = {}
         self.stop_failures = 0
         self.stop_error: Exception = httpx.ConnectError("down")
         self.verify_error: Exception | None = None
@@ -55,6 +57,7 @@ class Provider:
         if self.start_gate is not None:
             await self.start_gate.wait()
         self.started_personas.append(persona)
+        self.latest_key[session.id] = session.attempt_key()
         self.counter += 1
         if self.name == "anam":
             return {"type": "anam", "session_token": f"tok{self.counter}"}
@@ -78,6 +81,13 @@ class Provider:
         if self.verify_error is not None:
             raise self.verify_error
         return self.owned.get(provider_session_id) == session_id
+
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        if self.verify_error is not None:
+            raise self.verify_error
+        if self.owned.get(provider_session_id) != session_id:
+            return None
+        return self.attempt_of.get(provider_session_id) or self.latest_key.get(session_id)
 
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         return None

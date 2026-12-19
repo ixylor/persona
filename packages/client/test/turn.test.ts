@@ -268,16 +268,21 @@ describe('push to talk turn buffer', () => {
     expect(last(turns)?.state).toBe('failed');
     expect(turns[0]?.turn_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   });
-  it('commits the previous turn before starting a new one when pressed during settling', async () => {
+  it('carries a turn not yet delivered into a new hold, so nothing answers mid-hold (N9)', async () => {
     controller.press();
     controller.handleTranscript(piece('a', 'first', false));
     controller.release();
     controller.press();
     controller.handleTranscript(piece('b', 'second', true));
-    controller.release();
     await settle();
-    expect(delivered).toEqual(['first', 'second']);
-    expect(posts.map((body) => body.action === 'commit' && body.turn_id)).toEqual(['t1', 't2']);
+    expect(delivered).toEqual([]);
+    expect(posts).toEqual([]);
+    controller.release();
+    // 'first' never got a final transcript: the quiet window still applies.
+    await vi.advanceTimersByTimeAsync(300);
+    await settle();
+    expect(delivered).toEqual(['first second']);
+    expect(posts.map((body) => body.action === 'commit' && body.turn_id)).toEqual(['t2']);
   });
   it('ignores a second press while held and a release without a hold', async () => {
     controller.release();
@@ -309,7 +314,8 @@ describe('push to talk turn buffer', () => {
     controller.release();
     await settle();
     await controller.setMode('hands_free');
-    expect(controller.handleTranscript(piece('echo', 'hello  there', false))).toBe(true);
+    // A partial is never taken as an echo: it could be the start of longer, genuine speech.
+    expect(controller.handleTranscript(piece('echo', 'hello  there', false))).toBe(false);
     expect(controller.handleTranscript(piece('echo', 'hello there', true))).toBe(true);
     expect(controller.handleTranscript(piece('again', 'hello there', true))).toBe(false);
   });
@@ -516,17 +522,17 @@ describe('push to talk shutdown races', () => {
       controller.press();
       controller.handleTranscript(piece(word, word, true));
       controller.release();
+      await settle();
     }
-    await settle();
     expect(delivered).toEqual(['second']);
     expect(logger.error).toHaveBeenCalledWith(
-      'turn.commit_crashed',
+      'turn.op_crashed',
       expect.objectContaining({ error_class: 'Error' }),
     );
   });
   it('bounds the remembered echo ids', async () => {
     controller = make('push_to_talk');
-    for (let index = 0; index < 102; index++) {
+    for (let index = 0; index < 202; index++) {
       controller.press();
       controller.handleTranscript(piece(`u${index}`, `words ${index}`, true));
       controller.release();

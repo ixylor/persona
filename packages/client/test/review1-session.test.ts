@@ -12,6 +12,7 @@ import type { SessionGrant } from '../src/api';
 import { DeviceManager } from '../src/media';
 import { TranscriptStore } from '../src/transcript';
 import { ConformanceStream, ConformanceTrack } from './conformance/adapter.conformance';
+import { authOf, turnAnswer } from './turn-answer';
 
 const anam: SessionGrant = {
   session_id: 'ps_r1',
@@ -83,10 +84,18 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     },
   });
-  fetcher = vi.fn((url: string) => {
+  fetcher = vi.fn((url: string, init?: RequestInit) => {
     order.push(url.split('/').pop() ?? url);
     return Promise.resolve(
-      reply(url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : undefined),
+      reply(
+        url.endsWith('/failover')
+          ? tavus
+          : url.endsWith('/sessions')
+            ? anam
+            : url.endsWith('/turn')
+              ? turnAnswer(init)
+              : undefined,
+      ),
     );
   });
 });
@@ -123,10 +132,8 @@ describe('client token (H1)', () => {
     const session = await client().connect({ persona: 'coach' });
     await session.switchProvider();
     await session.end();
-    const headers = (init?: RequestInit): Record<string, string> =>
-      (init?.headers ?? {}) as Record<string, string>;
-    expect(headers(calls('/failover')[0]?.[1]).Authorization).toBe('Bearer tok-r1');
-    expect(headers(calls('/end')[0]?.[1]).Authorization).toBe('Bearer tok-next');
+    expect(authOf(calls('/failover')[0]?.[1])).toBe('Bearer tok-r1');
+    expect(authOf(calls('/end')[0]?.[1])).toBe('Bearer tok-next');
   });
 });
 
@@ -168,6 +175,14 @@ describe('stall watchdog per attempt (H8)', () => {
     const session = await client(new FakeAdapter(), t).connect({ persona: 'coach' });
     await session.switchProvider();
     expect(session.getActiveProvider()).toBe('tavus');
+    // The server decides what is left; here it has nothing after the stall.
+    fetcher.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.endsWith('/failover')
+          ? reply({ detail: { error: 'no_provider_left' } }, 409)
+          : reply(undefined, 204),
+      ),
+    );
     await vi.advanceTimersByTimeAsync(2000); // no frames from the fallback
     const reasons = calls('/failover').map(
       (call) => (JSON.parse(call[1]?.body as string) as { reason: string }).reason,
@@ -224,9 +239,7 @@ describe('permission first, abort and bounded cleanup (H9)', () => {
     creating.resolve(reply(anam));
     await vi.advanceTimersByTimeAsync(0);
     expect(calls('/ps_r1/end')).toHaveLength(1);
-    expect((calls('/end')[0]?.[1]?.headers as Record<string, string>).Authorization).toBe(
-      'Bearer tok-r1',
-    );
+    expect(authOf(calls('/end')[0]?.[1])).toBe('Bearer tok-r1');
   });
 
   it('logs when the post-abort cleanup of a late session fails', async () => {

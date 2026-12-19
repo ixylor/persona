@@ -1,4 +1,5 @@
 import { Api } from './api';
+import type { InputMode } from './turn';
 import type { SessionGrant } from './api';
 import type { AdapterFactory } from './adapters/types';
 import { AnamAdapter } from './adapters/anam';
@@ -74,11 +75,18 @@ export class PersonaClient {
     metadata?: Record<string, unknown>;
     container?: HTMLElement;
     signal?: AbortSignal;
+    /**
+     * Input mode from the first moment: sent with the create request, so a push-to-talk
+     * session never has an open microphone before its first hold.
+     */
+    inputMode?: InputMode;
+    /** Device ids chosen before connecting (mic, camera, speaker). */
+    devices?: { mic?: string; camera?: string; speaker?: string };
   }): Promise<PersonaSession> {
     const { signal } = options;
     if (signal?.aborted) throw aborted();
-    const acquired = await this.acquireMicrophone(signal);
-    const creating = this.api.create(options.persona, options.metadata);
+    const acquired = await this.acquireMicrophone(signal, options.devices?.mic);
+    const creating = this.api.create(options.persona, options.metadata, options.inputMode);
     let grant: SessionGrant;
     try {
       grant = await untilAborted(creating, signal);
@@ -104,6 +112,7 @@ export class PersonaClient {
       this.clock,
       options.container,
       this.logger,
+      options.devices,
     );
     const onAbort = (): void => {
       void session.end().catch((cause: unknown) => {
@@ -118,6 +127,8 @@ export class PersonaClient {
       await session.connect();
       if (signal?.aborted) throw aborted();
     } catch (cause) {
+      // The microphone this call opened must not stay on after a failed connect.
+      if (acquired) this.devices.stop();
       // The connect failure is the error to report; a cleanup failure is logged.
       await session.end().catch((cleanup: unknown) => {
         this.logger.warn('session.connect_cleanup_failed', {
@@ -134,12 +145,15 @@ export class PersonaClient {
     return session;
   }
   /** Request the microphone unless already held; returns whether this call acquired it. */
-  private async acquireMicrophone(signal?: AbortSignal): Promise<boolean> {
+  private async acquireMicrophone(signal?: AbortSignal, micId?: string): Promise<boolean> {
     if (this.devices.getStream()?.getAudioTracks().length) return false;
     let permission: MediaPermissions;
     try {
       permission = await untilAborted(
-        this.devices.requestPermissions({ audio: true, video: false }),
+        this.devices.requestPermissions({
+          audio: micId ? { deviceId: { exact: micId } } : true,
+          video: false,
+        }),
         signal,
       );
     } catch (cause) {

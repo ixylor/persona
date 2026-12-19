@@ -33,6 +33,18 @@ class ProviderAdapter(Protocol):
         """True only if the provider confirms this session carries our marks for ``session_id``."""
         ...
 
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        """Attempt key from the marker of a provider session proven ours for ``session_id``.
+
+        ``None`` when the session is not ours or its marker names no attempt. Raises when the
+        provider cannot answer, so the caller can retry.
+        """
+        ...
+
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None: ...
-    async def list_active(self) -> list[dict[str, object]]: ...
+    async def list_active(self) -> list[dict[str, object]]:
+        """Owned open sessions: ``provider_session_id``, ``session_id``, ``attempt_key``
+        (``None`` if the marker has none) and ``created_at`` (``None`` if unknown)."""
+        ...
+
     def classify_error(self, exc: Exception) -> Literal["failover", "config", "fatal"]: ...

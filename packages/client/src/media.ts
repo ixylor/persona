@@ -19,7 +19,10 @@ export class DeviceManager {
     return navigator.mediaDevices.enumerateDevices();
   }
   /** Request media access and keep the original stream owned by this manager. */
-  async requestPermissions(options: { audio: boolean; video: boolean }): Promise<MediaPermissions> {
+  async requestPermissions(options: {
+    audio: boolean | MediaTrackConstraints;
+    video: boolean | MediaTrackConstraints;
+  }): Promise<MediaPermissions> {
     const epoch = this.epoch;
     try {
       const next = this.current(epoch, await navigator.mediaDevices.getUserMedia(options));

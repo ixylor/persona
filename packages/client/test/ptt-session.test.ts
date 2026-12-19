@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeAdapter, PersonaClient } from '../src';
 import type { PersonaSession, SessionGrant, TranscriptEvent, TurnEvent } from '../src';
+import { authOf, turnAnswer } from './turn-answer';
 
 const anam: SessionGrant = {
   session_id: 'ps_ptt',
@@ -91,8 +92,7 @@ beforeEach(() => {
   refuseTurn = false;
   fetcher = vi.fn((url: string, init?: RequestInit) => {
     if (url.endsWith('/turn')) {
-      const headers = init?.headers as Record<string, string> | undefined;
-      turnPosts.push({ body: JSON.parse(init?.body as string), auth: headers?.Authorization });
+      turnPosts.push({ body: JSON.parse(init?.body as string), auth: authOf(init) });
       if (refuseTurn)
         return Promise.resolve({
           ok: false,
@@ -105,7 +105,7 @@ beforeEach(() => {
       : url.endsWith('/sessions')
         ? firstGrant
         : url.endsWith('/turn')
-          ? { ok: true }
+          ? turnAnswer(init)
           : undefined;
     return Promise.resolve({
       ok: true,
@@ -129,6 +129,11 @@ async function connect(a = new FakeAdapter(), t = new FakeAdapter()): Promise<Pe
   session = await instance.connect({ persona: 'coach' });
   await flush();
   return session;
+}
+function commits(): unknown[] {
+  return turnPosts
+    .map((post) => post.body)
+    .filter((body) => (body as { action?: string }).action === 'commit');
 }
 async function flush(): Promise<void> {
   for (let step = 0; step < 20; step++) await vi.advanceTimersByTimeAsync(0);
@@ -247,12 +252,14 @@ describe('push to talk session', () => {
     await flush();
     expect(current.getState()).toBe('connecting');
     current.pushToTalk(false);
-    await until(() => turnPosts.length === 2);
-    await flush();
+    await vi.advanceTimersByTimeAsync(5000); // longer than any request timeout
+    // N12: nothing is committed while no provider is live, so no commit can expire.
+    expect(commits()).toEqual([]);
     expect(sent(t)).toEqual([]);
     started();
     await until(() => sent(t).length > 0);
     expect(current.getState()).toBe('live');
+    expect(commits()).toHaveLength(1);
     expect(t.calls.filter((call) => call.startsWith('user:'))).toEqual(['user:mid switch']);
   });
   it('reports a deferred turn that the next provider refuses', async () => {
@@ -279,11 +286,17 @@ describe('push to talk session', () => {
     a.emit('failure', { provider: 'anam', kind: 'webrtc_failure' });
     await flush();
     current.pushToTalk(false);
-    await until(() => turnPosts.length === 2);
     await flush();
     started();
     await until(() => errors.length > 0);
     expect(errors).toEqual(['turn_send_failed']);
+    // The undelivered commit is withdrawn so it can admit no later brain call (N13).
+    await flush();
+    const commit = commits()[0] as { turn_id: string };
+    expect(turnPosts.map((post) => post.body)).toContainEqual({
+      action: 'cancel',
+      turn_id: commit.turn_id,
+    });
   });
   it('orders the committed entry before a reply when the provider numbers its turns', async () => {
     const a = new FakeAdapter({ reply: 'unused' });

@@ -52,7 +52,12 @@ test('push to talk holds every word until release, then sends one turn and gets 
   await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
   const log = page.getByRole('log', { name: 'Transcript' });
   await expect(log).toContainText('Hello!');
+  // Holds start only once the server confirmed push to talk (the mic stays muted until then).
+  const confirmed = page.waitForResponse(
+    (response) => response.url().endsWith('/turn') && response.request().method() === 'POST',
+  );
   await page.locator('.psdk-controls').getByRole('button', { name: 'Use push to talk' }).click();
+  await confirmed;
   // Space must reach the page, not activate the focused toggle button.
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
@@ -81,9 +86,10 @@ test('push to talk holds every word until release, then sends one turn and gets 
 
   await page.keyboard.up('Space');
   await expect(log.locator('p', { hasText: 'You:' })).toHaveText(['You: Hello there how are you']);
-  await expect(log).toContainText(
-    'You said: "Hello there how are you". Thanks for holding to talk.',
-  );
+  // The reply comes from the server's brain, admitted only by the push-to-talk commit.
+  await expect(log).toContainText('You said: "Hello there how are you". Thanks for sharing', {
+    timeout: 15000,
+  });
   await page.waitForTimeout(1000);
   await expect(log.locator('p', { hasText: 'You said' })).toHaveCount(1);
   await expect(log.locator('p', { hasText: 'You:' })).toHaveCount(1);

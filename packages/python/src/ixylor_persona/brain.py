@@ -20,15 +20,15 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import ProviderName
-from .marker import find_marker, strip_perception
+from .marker import canonical_turn_text, find_marker, strip_perception
 from .models import BrainContext, SessionEvent, TranscriptTurn, utcnow
 from .store import SessionStore
 
 Brain = Callable[[BrainContext], AsyncIterator[str]]
 TranscriptHook = Callable[[str, TranscriptTurn], Awaitable[None]]
 EventHook = Callable[[str, SessionEvent], Awaitable[None]]
-CommitGate = Callable[[str, str], Awaitable[bool]]
-"""``(session_id, text_sha256) -> consumed``: atomically consume a matching unexpired PTT commit."""
+CommitGate = Callable[[str, str], Awaitable[str | None]]
+"""``(session_id, text_sha256) -> turn_id``: atomically consume a matching unexpired PTT commit."""
 _log = logging.getLogger(__name__)
 
 _RETRY_WINDOW_SECONDS = 2.0
@@ -59,8 +59,8 @@ def _extra(sid: str, provider: ProviderName, attempt: int, **details: object) ->
 
 
 def ptt_text_hash(text: str) -> str:
-    """Return the push-to-talk commit hash: SHA-256 hex of whitespace-normalised UTF-8 text."""
-    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()
+    """Return the push-to-talk commit hash: SHA-256 hex of the canonical UTF-8 text."""
+    return hashlib.sha256(canonical_turn_text(text).encode("utf-8")).hexdigest()
 
 
 class _Generation:
@@ -88,6 +88,8 @@ class _Generation:
         self.chunks: list[str] = []
         self.committed = False
         """True when a PTT commit admitted this turn; only such runs may be joined in PTT."""
+        self.turn_id: str | None = None
+        """Browser turn id of the commit that admitted this run (push to talk only)."""
         self.done = False
         self.failed = False
         self.interrupted = False
@@ -121,7 +123,7 @@ class _Generation:
 
     def ensure_started(self, on_done: Callable[[_Generation], None]) -> None:
         """Start the brain task once; ``on_done`` runs when it has finished and persisted."""
-        if self.task is None:
+        if self.task is None and not self.done:
             self._on_done = on_done
             self.task = asyncio.create_task(self._run())
 
@@ -137,63 +139,77 @@ class _Generation:
             await asyncio.wait({self.task}, timeout=timeout)
 
     async def _run(self) -> None:
-        generator = self._brain(self.context)
+        generator: AsyncIterator[str] | None = None
         try:
-            while True:
-                await self._demand.wait()
-                self._demand.clear()
-                try:
-                    piece = await anext(generator)
-                except StopAsyncIteration:
-                    break
-                if not isinstance(piece, str):
-                    raise TypeError("brain yielded a non-string chunk")
-                if self.first_token_ms is None:
-                    self.first_token_ms = (time.monotonic() - self._started_at) * 1000
-                self.chunks.append(piece)
-                self._notify()
-        except asyncio.CancelledError:
-            self.interrupted = True
-        except Exception as exc:  # noqa: BLE001 - brain failures end the stream cleanly (§5.1.10)
-            # Includes an upstream TimeoutError: it is a brain error, never a keepalive tick.
-            self.failed = True
-            _log.error(
-                "brain.error",
-                extra=_extra(
-                    self.sid,
-                    self.provider,
-                    self.attempt,
-                    event="brain.error",
-                    error_class=type(exc).__name__,
-                ),
-            )
-        try:
-            await asyncio.wait_for(self._finalize(generator), _FINALIZE_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001 - finalization is bounded and must not leak
-            _log.error(
-                "brain.finalize.failed",
-                extra=_extra(
-                    self.sid,
-                    self.provider,
-                    self.attempt,
-                    event="brain.finalize.failed",
-                    error_class=type(exc).__name__,
-                ),
-            )
+            try:
+                # Inside the guard: a brain callable that raises before returning its
+                # iterator is a brain error like any other, never an escaped task failure.
+                generator = self._brain(self.context)
+                while True:
+                    await self._demand.wait()
+                    self._demand.clear()
+                    try:
+                        piece = await anext(generator)
+                    except StopAsyncIteration:
+                        break
+                    if not isinstance(piece, str):
+                        raise TypeError("brain yielded a non-string chunk")
+                    if self.first_token_ms is None:
+                        self.first_token_ms = (time.monotonic() - self._started_at) * 1000
+                    self.chunks.append(piece)
+                    self._notify()
+            except asyncio.CancelledError:
+                self.interrupted = True
+            except Exception as exc:  # noqa: BLE001 - brain failures end the stream cleanly (§5.1.10)
+                # Includes an upstream TimeoutError: it is a brain error, never a keepalive tick.
+                self.failed = True
+                _log.error(
+                    "brain.error",
+                    extra=_extra(
+                        self.sid,
+                        self.provider,
+                        self.attempt,
+                        event="brain.error",
+                        error_class=type(exc).__name__,
+                    ),
+                )
+            try:
+                await asyncio.wait_for(self._finalize(generator), _FINALIZE_TIMEOUT_SECONDS)
+            except Exception as exc:  # noqa: BLE001 - finalization is bounded and must not leak
+                _log.error(
+                    "brain.finalize.failed",
+                    extra=_extra(
+                        self.sid,
+                        self.provider,
+                        self.attempt,
+                        event="brain.finalize.failed",
+                        error_class=type(exc).__name__,
+                    ),
+                )
         finally:
+            # Every exit, including a cancellation during finalization, tells subscribers.
             self.done = True
             if self._on_done is not None:
                 self._on_done(self)
             self._notify()
 
-    async def _finalize(self, generator: AsyncIterator[str]) -> None:
+    def supersede(self) -> None:
+        """Retire a generation replaced by a newer committed turn (cancel, or never start)."""
+        if self.task is None:
+            self.interrupted = True
+            self.done = True
+            self._notify()
+        else:
+            self.cancel()
+
+    async def _finalize(self, generator: AsyncIterator[str] | None) -> None:
         if self.interrupted:
             self.context.cancelled.set()
             _log.info(
                 "brain.turn.cancelled",
                 extra=_extra(self.sid, self.provider, self.attempt, event="brain.turn.cancelled"),
             )
-        close = getattr(generator, "aclose", None)
+        close = getattr(generator, "aclose", None) if generator is not None else None
         if callable(close):
             try:
                 await close()
@@ -345,6 +361,19 @@ class BrainRuns:
         if tasks:
             await asyncio.wait(tasks, timeout=timeout)
 
+    async def supersede(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
+        """Retire every generation of a session that a newer committed turn replaces.
+
+        Started ones are cancelled (their partial answers are persisted as interrupted) and
+        awaited, bounded, so they are stored before the newer user turn.
+        """
+        generations = list(self._active.pop(sid, []))
+        for generation in generations:
+            generation.supersede()
+        tasks = {g.task for g in generations if g.task is not None and not g.task.done()}
+        if tasks:
+            await asyncio.wait(tasks, timeout=timeout)
+
     async def cancel_all(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of every session (shutdown)."""
         for sid in list(self._active):
@@ -433,9 +462,12 @@ async def handle_brain(
             return _error_response(model, "session_not_found", body.get("stream") is True)
         if session.status == "ended":
             return JSONResponse({"error": "session_ended"}, status_code=410)
+        # Only Tavus adds perception blocks; other providers' text is taken as is, so the
+        # server hashes exactly what the browser committed.
+        clean = strip_perception if session.provider == "tavus" else str.strip
         user_text = next(
             (
-                strip_perception(message["content"])
+                clean(message["content"])
                 for message in reversed(messages)
                 if isinstance(message, dict)
                 and message.get("role") == "user"
@@ -450,21 +482,24 @@ async def handle_brain(
 
     runs = runs if runs is not None else BrainRuns()
     committed = False
+    turn_id: str | None = None
     generation = runs.in_flight(sid, user_text)
     if session.input_mode == "push_to_talk":
-        # Commit-only gate: a provider retry may join a running committed turn; anything
-        # else needs a fresh commit. Nothing is replayed, so a commit answers exactly once.
-        if generation is None or not generation.committed:
-            generation = None
-            if consume_commit is None or not await consume_commit(sid, ptt_text_hash(user_text)):
-                _log.info(
-                    "ptt.suppressed",
-                    extra=_extra(
-                        sid, session.provider, len(session.attempts), event="ptt.suppressed"
-                    ),
-                )
-                return _empty_completion(model, body.get("stream") is True)
+        # Commit-only gate. A fresh commit always wins: it is a new hold even when the same
+        # words are still being answered, and it retires older answers of this session.
+        # Without one, a provider retry may join a running committed turn; anything else is
+        # suppressed. Nothing is replayed, so each commit answers exactly once.
+        turn_id = await consume_commit(sid, ptt_text_hash(user_text)) if consume_commit else None
+        if turn_id is not None:
             committed = True
+            generation = None
+            await runs.supersede(sid)
+        elif generation is None or not generation.committed:
+            _log.info(
+                "ptt.suppressed",
+                extra=_extra(sid, session.provider, len(session.attempts), event="ptt.suppressed"),
+            )
+            return _empty_completion(model, body.get("stream") is True)
     elif generation is None:
         generation = runs.replay(sid, user_text)
     if generation is None:
@@ -509,10 +544,17 @@ async def handle_brain(
             created=time.monotonic(),
         )
         generation.committed = committed
+        generation.turn_id = turn_id
         runs.register(generation)
         _log.debug(
             "brain.turn.started",
-            extra=_extra(sid, generation.provider, generation.attempt, event="brain.turn.started"),
+            extra=_extra(
+                sid,
+                generation.provider,
+                generation.attempt,
+                event="brain.turn.started",
+                turn_id=turn_id,
+            ),
         )
     else:
         _log.info(

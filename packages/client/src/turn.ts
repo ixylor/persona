@@ -17,19 +17,29 @@ export interface TurnEvent {
 }
 /** Body of `POST /sessions/{sid}/turn`. */
 export type TurnRequest =
-  { action: 'mode'; mode: InputMode } | { action: 'commit'; turn_id: string; text_sha256: string };
+  | { action: 'mode'; mode: InputMode }
+  | { action: 'commit'; turn_id: string; text_sha256: string }
+  | { action: 'cancel'; turn_id: string };
 /** Collaborators of the turn controller; injected so tests need no network or real timers. */
 export interface TurnDeps {
   clock: Clock;
   logger: Logger;
-  /** Send a turn request to the SDK server; resolves on a 2xx answer. */
-  post(body: TurnRequest, signal: AbortSignal): Promise<void>;
+  /** Send a turn request to the SDK server; resolves with the input mode the server applied. */
+  post(body: TurnRequest, signal: AbortSignal): Promise<unknown>;
   /** Hand the committed text to the active provider as one user message. */
   deliver(text: string): Promise<void> | void;
   /** Record the committed text as the single user transcript entry of this turn. */
   record(text: string, turnId: string): void;
   emitTurn(event: TurnEvent): void;
   emitError(error: PersonaError): void;
+  /** True while a provider is live and can take a user message now. */
+  isReady?: () => boolean;
+  /** True when the active provider echoes delivered text back as a user transcript. */
+  echoes?: () => boolean;
+  /** The confirmed mode or the transition state changed: re-apply the mic mute state. */
+  modeChanged?: () => void;
+  /** A turn reached the provider (its reply may follow). */
+  delivered?: (turnId: string) => void;
   hash?: (text: string) => Promise<string>;
   newId?: () => string;
 }
@@ -38,18 +48,31 @@ export interface TurnDeps {
 const QUIET_MS = 300;
 /** Longest wait after release for trailing transcript pieces. */
 const SETTLE_CAP_MS = 800;
+/** Longest wait after release while the provider still hears speech it has not transcribed. */
+const SPEECH_CAP_MS = 2000;
 /** Upper bound for each `/turn` request. */
 const REQUEST_TIMEOUT_MS = 2000;
-/** How long a provider echo of a committed message is recognised. */
+/** How long a provider echo of a delivered message is recognised. */
 const ECHO_WINDOW_MS = 8000;
 /** Backoff for transient mode failures (network, 5xx, 429). */
 const MODE_RETRY_MS = [500, 1000, 2000];
-/** Remembered echo transcript ids (bounded). */
-const ECHO_ID_LIMIT = 100;
+/** Remembered transcript ids (echoes, pieces of finished turns); bounded. */
+const ID_LIMIT = 200;
 
-/** Collapse whitespace the same way the server does before hashing. */
+/**
+ * Characters treated as whitespace by the canonical form: the union of what JavaScript and
+ * Python call whitespace, listed explicitly so browser and server split on the same set.
+ */
+// Control characters U+001C-U+001F are whitespace to Python's str.split: listed on purpose.
+const TURN_SPACE =
+  // eslint-disable-next-line no-control-regex
+  /[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+/;
+/**
+ * Canonical turn text, as the server hashes it: NFC, whitespace runs collapsed to one space,
+ * trimmed (`contracts/ptt-canonical.json` holds the shared fixtures).
+ */
 export function normalizeTurnText(text: string): string {
-  return text.split(/\s+/).filter(Boolean).join(' ');
+  return text.normalize('NFC').split(TURN_SPACE).filter(Boolean).join(' ');
 }
 /** Lowercase hex SHA-256 of the UTF-8 text (Web Crypto; needs a secure context). */
 export async function sha256Hex(text: string): Promise<string> {
@@ -64,6 +87,10 @@ function isTransient(cause: unknown): boolean {
   const status = cause instanceof PersonaError ? cause.status : undefined;
   return status === undefined || status >= 500 || status === 429;
 }
+function remember(set: Set<string>, id: string): void {
+  set.add(id);
+  if (set.size > ID_LIMIT) set.delete(set.values().next().value ?? '');
+}
 
 interface Piece {
   text: string;
@@ -73,23 +100,43 @@ interface Turn {
   id: string;
   pieces: Map<string, Piece>;
   phase: 'holding' | 'settling';
+  /** The provider heard speech that has no final transcript yet. */
+  speechOpen: boolean;
   quiet?: ReturnType<typeof setTimeout>;
   cap?: ReturnType<typeof setTimeout>;
+}
+/** A finished turn waiting for delivery (kept while no provider is live or a hold is on). */
+interface Pending {
+  id: string;
+  text: string;
+  pieces: Map<string, Piece>;
 }
 
 /**
  * Push-to-talk turn buffer. Collects the provider's user transcript while the talk key is
- * held, commits it on release (server hash first, then the provider user message) and keeps
- * hold fragments and provider echoes out of the session transcript.
+ * held and, once released, commits it (server hash first, then the provider user message)
+ * and keeps hold fragments and provider echoes out of the session transcript.
+ *
+ * Ordering: mode changes, commits and deliveries run one at a time in one chain, so the
+ * server never sees a mode change overtake a commit. A finished turn is committed only right
+ * before it is delivered to a live provider, and never while a newer hold is on: a turn not
+ * yet delivered when the user presses again is carried into the new hold instead.
  */
 export class TurnController {
   private mode: InputMode;
+  /** The mode the server last acknowledged. */
+  private serverMode: InputMode;
+  private transitioning = false;
   private turn?: Turn;
   private disposed = false;
-  private commits: Promise<void> = Promise.resolve();
+  private ops: Promise<void> = Promise.resolve();
+  private pumping = false;
+  private readonly queue: Pending[] = [];
   private readonly inFlight = new Set<AbortController>();
   private readonly recent: Array<{ text: string; at: number }> = [];
   private readonly echoIds = new Set<string>();
+  /** Transcript ids of pieces that belong to turns already finished. */
+  private readonly retired = new Set<string>();
   private modeVersion = 0;
   private modeRetry?: ReturnType<typeof setTimeout>;
   private readonly hash: (text: string) => Promise<string>;
@@ -99,13 +146,33 @@ export class TurnController {
     mode: InputMode,
   ) {
     this.mode = mode;
+    // The session was created with this mode, so the server already applies it.
+    this.serverMode = mode;
     this.hash = deps.hash ?? sha256Hex;
     this.newId = deps.newId ?? randomId;
   }
-  /** Change the input mode: an active hold is committed first, then the server is told. */
+  /** True while a mode change is not yet confirmed by the server (the mic stays muted). */
+  isTransitioning(): boolean {
+    return this.transitioning;
+  }
+  /** True when a hold may start: push to talk is selected and confirmed by the server. */
+  canHold(): boolean {
+    return (
+      !this.disposed &&
+      this.mode === 'push_to_talk' &&
+      this.serverMode === 'push_to_talk' &&
+      !this.transitioning
+    );
+  }
+  /**
+   * Change the input mode. An active hold is finished first; the change is sent after any
+   * commit already queued, and the mic stays muted until the server confirms it.
+   */
   setMode(mode: InputMode): Promise<void> {
     if (this.disposed || mode === this.mode) return Promise.resolve();
     this.mode = mode;
+    this.transitioning = true;
+    this.deps.modeChanged?.();
     if (this.turn) this.finish(this.turn);
     return this.syncMode();
   }
@@ -115,13 +182,17 @@ export class TurnController {
     const version = ++this.modeVersion;
     if (this.modeRetry) this.deps.clock.clearTimeout(this.modeRetry);
     this.modeRetry = undefined;
-    return this.sendMode(this.mode, version, 0);
+    const mode = this.mode;
+    return this.chain(() => this.sendMode(mode, version, 0));
   }
   private async sendMode(mode: InputMode, version: number, attempt: number): Promise<void> {
+    if (this.disposed || version !== this.modeVersion) return;
     try {
-      await this.request({ action: 'mode', mode });
+      const applied = await this.request({ action: 'mode', mode });
+      if (applied !== undefined && applied !== mode)
+        throw new PersonaError('turn_mode_mismatch', `Server applied ${applied}`);
     } catch (cause) {
-      if (this.disposed || version !== this.modeVersion) return;
+      if (this.isDisposed() || version !== this.modeVersion) return;
       this.deps.logger.warn('turn.mode_failed', {
         mode,
         attempt,
@@ -136,17 +207,32 @@ export class TurnController {
         // syncMode() and dispose() clear this timer, so it only fires for the current mode.
         this.modeRetry = this.deps.clock.setTimeout(() => {
           this.modeRetry = undefined;
-          void this.sendMode(mode, version, attempt + 1);
+          void this.chain(() => this.sendMode(mode, version, attempt + 1));
         }, delay);
+      return;
     }
+    if (this.isDisposed() || version !== this.modeVersion) return;
+    this.serverMode = mode;
+    if (this.transitioning) {
+      this.transitioning = false;
+      this.deps.modeChanged?.();
+    }
+    this.resume();
   }
-  /** Start a hold. A turn still settling is committed first, so nothing said is lost. */
-  press(): void {
-    if (this.disposed || this.mode !== 'push_to_talk' || this.turn?.phase === 'holding') return;
+  /**
+   * Start a hold; returns false when holds are not possible yet (mode not confirmed).
+   * A turn still settling is finished first, and a finished turn not yet delivered is
+   * carried into this hold, so nothing said is lost and nothing answers mid-hold.
+   */
+  press(): boolean {
+    if (!this.canHold()) return false;
+    if (this.turn?.phase === 'holding') return true;
     if (this.turn) this.finish(this.turn);
-    const turn: Turn = { id: this.newId(), pieces: new Map(), phase: 'holding' };
+    const turn: Turn = { id: this.newId(), pieces: new Map(), phase: 'holding', speechOpen: false };
+    for (const pending of this.queue.splice(0)) this.carry(turn, pending);
     this.turn = turn;
-    this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text: '' });
+    this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text: this.text(turn) });
+    return true;
   }
   /** End a hold and wait briefly for the provider's trailing transcript. */
   release(): void {
@@ -158,10 +244,31 @@ export class TurnController {
       this.finish(turn);
       return;
     }
-    turn.cap = this.deps.clock.setTimeout(() => {
-      this.finish(turn);
-    }, SETTLE_CAP_MS);
+    turn.cap = this.deps.clock.setTimeout(
+      () => {
+        this.finish(turn);
+      },
+      turn.speechOpen ? SPEECH_CAP_MS : SETTLE_CAP_MS,
+    );
     this.restartQuiet(turn);
+  }
+  /** The provider detected the user starting or stopping speech. */
+  handleSpeech(speaking: boolean): void {
+    if (this.disposed || !speaking || this.turn?.phase !== 'holding') return;
+    // Newer speech has begun: earlier finals no longer mean the hold is complete.
+    this.turn.speechOpen = true;
+  }
+  /** A provider became live (or the hold ended): deliver turns that were waiting. */
+  resume(): void {
+    if (this.disposed || this.pumping || !this.queue.length) return;
+    this.pumping = true;
+    void this.chain(async () => {
+      try {
+        await this.deliverQueued();
+      } finally {
+        this.pumping = false;
+      }
+    });
   }
   /**
    * Route one provider transcript event. Returns true when the event is consumed here and
@@ -170,13 +277,19 @@ export class TurnController {
    */
   handleTranscript(event: TranscriptEvent): boolean {
     if (this.disposed || event.role !== 'user') return false;
-    if (this.isEcho(event)) return true;
-    if (this.mode !== 'push_to_talk') return false;
+    if (this.echoIds.has(event.id)) return true;
     const turn = this.turn;
-    if (!turn) return true;
+    if (!turn || turn.phase === 'settling' || this.mode !== 'push_to_talk') {
+      // Outside a hold only: during a hold the same words are a new turn, never an echo.
+      if (this.isEcho(event)) return true;
+    }
+    if (this.mode !== 'push_to_talk') return false;
+    // Late pieces of a finished turn never join a newer one.
+    if (!turn || this.retired.has(event.id)) return true;
     const previous = turn.pieces.get(event.id);
     if (previous?.final && !event.final) return true;
     turn.pieces.set(event.id, { text: event.text, final: event.final });
+    if (event.final) turn.speechOpen = false;
     const text = this.text(turn);
     if (turn.phase === 'holding') {
       this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text });
@@ -192,35 +305,40 @@ export class TurnController {
     this.disposed = true;
     if (this.turn) this.clearTimers(this.turn);
     this.turn = undefined;
+    this.queue.length = 0;
     if (this.modeRetry) this.deps.clock.clearTimeout(this.modeRetry);
     this.modeRetry = undefined;
     for (const controller of this.inFlight) controller.abort();
     this.inFlight.clear();
   }
+  /** Echo of a text this session delivered (only providers that echo; final events only). */
   private isEcho(event: TranscriptEvent): boolean {
-    if (this.echoIds.has(event.id)) return true;
+    if (!event.final) return false;
     const now = this.deps.clock.now();
     while (this.recent[0] && now - this.recent[0].at > ECHO_WINDOW_MS) this.recent.shift();
     const text = normalizeTurnText(event.text);
     const index = this.recent.findIndex((item) => item.text === text);
     if (index < 0) return false;
-    // Single use: the same words in a later hold are a new turn, not an echo.
+    // Single use: the same words later are a new turn, not an echo.
     this.recent.splice(index, 1);
-    this.echoIds.add(event.id);
-    if (this.echoIds.size > ECHO_ID_LIMIT)
-      this.echoIds.delete(this.echoIds.values().next().value ?? '');
+    remember(this.echoIds, event.id);
     return true;
   }
   private text(turn: Turn): string {
     return normalizeTurnText([...turn.pieces.values()].map((piece) => piece.text).join(' '));
   }
   private complete(turn: Turn): boolean {
-    return turn.pieces.size > 0 && [...turn.pieces.values()].every((piece) => piece.final);
+    return (
+      !turn.speechOpen &&
+      turn.pieces.size > 0 &&
+      [...turn.pieces.values()].every((piece) => piece.final)
+    );
   }
   private restartQuiet(turn: Turn): void {
     if (turn.quiet) this.deps.clock.clearTimeout(turn.quiet);
     turn.quiet = this.deps.clock.setTimeout(() => {
-      this.finish(turn);
+      // Speech the provider has not transcribed yet: wait for it (the cap still bounds it).
+      if (!turn.speechOpen) this.finish(turn);
     }, QUIET_MS);
   }
   private clearTimers(turn: Turn): void {
@@ -229,60 +347,116 @@ export class TurnController {
     turn.quiet = undefined;
     turn.cap = undefined;
   }
-  /** Close the turn with what was heard; commits run one after another, in press order. */
+  /** Put an undelivered turn's pieces in front of a newer hold. */
+  private carry(turn: Turn, pending: Pending): void {
+    const merged = new Map(pending.pieces);
+    for (const [id, piece] of turn.pieces) merged.set(id, piece);
+    turn.pieces = merged;
+    for (const id of pending.pieces.keys()) this.retired.delete(id);
+  }
+  /** Close the turn with what was heard and queue it for delivery. */
   private finish(turn: Turn): void {
     this.clearTimers(turn);
-    this.turn = undefined;
+    if (this.turn === turn) this.turn = undefined;
+    for (const id of turn.pieces.keys()) remember(this.retired, id);
     const text = this.text(turn);
     if (!text) {
       this.deps.emitTurn({ state: 'empty', turn_id: turn.id });
       return;
     }
-    // Known before the provider can echo it back, even while the commit is in flight.
-    this.recent.push({ text, at: this.deps.clock.now() });
-    this.commits = this.commits
-      .then(() => this.commit(turn.id, text))
-      .catch((cause: unknown) => {
-        // A throwing collaborator must not stall later commits.
-        this.deps.logger.error('turn.commit_crashed', {
-          turn_id: turn.id,
-          error_class: cause instanceof Error ? cause.name : 'unknown',
-        });
-      });
+    this.queue.push({ id: turn.id, text, pieces: turn.pieces });
+    this.resume();
   }
-  private async commit(turnId: string, text: string): Promise<void> {
-    if (this.disposed) return;
+  /** Run work after everything queued before it; a crash never stalls later work. */
+  private chain(work: () => Promise<void>): Promise<void> {
+    const next = this.ops.then(work).catch((cause: unknown) => {
+      this.deps.logger.error('turn.op_crashed', {
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+    });
+    this.ops = next;
+    return next;
+  }
+  private ready(): boolean {
+    return (
+      !this.disposed &&
+      !this.transitioning &&
+      this.turn?.phase !== 'holding' &&
+      (this.deps.isReady?.() ?? true)
+    );
+  }
+  /** Deliver queued turns in order while a provider is live and no hold is on. */
+  private async deliverQueued(): Promise<void> {
+    while (this.queue.length && this.ready()) {
+      const item = this.queue.shift();
+      if (item) await this.deliverOne(item);
+    }
+  }
+  private async deliverOne(item: Pending): Promise<void> {
+    // In push to talk the server admits the provider's brain call only for a commit. It is
+    // made right before delivery, so it never waits behind a failover and never expires.
+    const commit = this.serverMode === 'push_to_talk';
+    if (commit) {
+      try {
+        const applied = await this.request({
+          action: 'commit',
+          turn_id: item.id,
+          text_sha256: await this.hash(item.text),
+        });
+        if (applied !== undefined && applied !== 'push_to_talk')
+          throw new PersonaError('turn_mode_mismatch', `Server applied ${applied}`);
+      } catch (cause) {
+        this.fail(item, 'turn_commit_failed', 'Could not commit the turn', cause);
+        return;
+      }
+    }
+    if (this.isDisposed()) return;
+    const hold = this.turn;
+    if (hold || !(this.deps.isReady?.() ?? true)) {
+      // A new hold began, or the provider went away, while committing: do not send now.
+      if (commit) this.withdraw(item.id);
+      if (hold) this.carry(hold, item);
+      else this.queue.unshift(item);
+      return;
+    }
+    this.deps.record(item.text, item.id);
     try {
-      await this.request({ action: 'commit', turn_id: turnId, text_sha256: await this.hash(text) });
+      await this.deps.deliver(item.text);
     } catch (cause) {
-      this.fail(turnId, text, 'turn_commit_failed', 'Could not commit the turn', cause);
+      if (commit) this.withdraw(item.id);
+      this.fail(item, 'turn_send_failed', 'Could not send the turn to the avatar', cause);
       return;
     }
     if (this.isDisposed()) return;
-    this.deps.record(text, turnId);
-    try {
-      await this.deps.deliver(text);
-    } catch (cause) {
-      this.fail(turnId, text, 'turn_send_failed', 'Could not send the turn to the avatar', cause);
-      return;
-    }
-    if (!this.isDisposed()) this.deps.emitTurn({ state: 'committed', turn_id: turnId, text });
+    if (this.deps.echoes?.() ?? true)
+      this.recent.push({ text: item.text, at: this.deps.clock.now() });
+    this.deps.delivered?.(item.id);
+    this.deps.emitTurn({ state: 'committed', turn_id: item.id, text: item.text });
+  }
+  /** Withdraw a commit that was not delivered, so it can admit no brain call (best effort). */
+  private withdraw(turnId: string): void {
+    this.request({ action: 'cancel', turn_id: turnId }).catch((cause: unknown) => {
+      this.deps.logger.warn('turn.cancel_failed', {
+        turn_id: turnId,
+        status: cause instanceof PersonaError ? (cause.status ?? null) : null,
+      });
+    });
   }
   /** Re-read the flag after an await; `dispose()` may have run meanwhile. */
   private isDisposed(): boolean {
     return this.disposed;
   }
-  private fail(turnId: string, text: string, code: string, message: string, cause: unknown): void {
+  private fail(item: Pending, code: string, message: string, cause: unknown): void {
     if (this.disposed) return;
     this.deps.logger.warn(`turn.${code.slice(5)}`, {
-      turn_id: turnId,
+      turn_id: item.id,
       status: cause instanceof PersonaError ? (cause.status ?? null) : null,
     });
     this.deps.emitError(new PersonaError(code, message, undefined, cause));
-    this.deps.emitTurn({ state: 'failed', turn_id: turnId, text });
+    this.deps.emitTurn({ state: 'failed', turn_id: item.id, text: item.text });
   }
   /** One bounded `/turn` request; aborted by the timeout or by dispose(). */
-  private async request(body: TurnRequest): Promise<void> {
+  private async request(body: TurnRequest): Promise<InputMode | undefined> {
     const controller = new AbortController();
     this.inFlight.add(controller);
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -294,7 +468,8 @@ export class TurnController {
       controller.abort();
     }, REQUEST_TIMEOUT_MS);
     try {
-      await Promise.race([this.deps.post(body, controller.signal), deadline]);
+      const applied = await Promise.race([this.deps.post(body, controller.signal), deadline]);
+      return applied === 'hands_free' || applied === 'push_to_talk' ? applied : undefined;
     } finally {
       this.deps.clock.clearTimeout(timer);
       this.inFlight.delete(controller);

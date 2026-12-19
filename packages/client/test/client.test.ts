@@ -5,6 +5,7 @@ import type { SessionGrant } from '../src';
 import { Api } from '../src/api';
 import { browserClock } from '../src/timers';
 import { TranscriptStore } from '../src/transcript';
+import { turnAnswer } from './turn-answer';
 
 const anam: SessionGrant = {
   session_id: 'ps_1',
@@ -60,9 +61,17 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     },
   });
-  fetcher = vi.fn((url: string) =>
+  fetcher = vi.fn((url: string, init?: RequestInit) =>
     Promise.resolve(
-      response(url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : undefined),
+      response(
+        url.endsWith('/failover')
+          ? tavus
+          : url.endsWith('/sessions')
+            ? anam
+            : url.endsWith('/turn')
+              ? turnAnswer(init)
+              : undefined,
+      ),
     ),
   );
 });
@@ -465,7 +474,7 @@ describe('PersonaClient', () => {
     );
   });
   it('ends normally when the server refuses failover because session time is used up', async () => {
-    fetcher = vi.fn((url: string) =>
+    fetcher = vi.fn((url: string, init?: RequestInit) =>
       Promise.resolve(
         url.endsWith('/failover')
           ? ({
@@ -473,7 +482,13 @@ describe('PersonaClient', () => {
               status: 409,
               json: () => Promise.resolve({ detail: { error: 'deadline_reached' } }),
             } as Response)
-          : response(url.endsWith('/sessions') ? anam : undefined),
+          : response(
+              url.endsWith('/sessions')
+                ? anam
+                : url.endsWith('/turn')
+                  ? turnAnswer(init)
+                  : undefined,
+            ),
       ),
     );
     const { client: instance, a } = client();

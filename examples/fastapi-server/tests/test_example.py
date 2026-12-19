@@ -11,16 +11,18 @@ from fastapi.testclient import TestClient
 from ixylor_persona.models import BrainContext
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import create_app
+from app import REQUIRED_REAL, _RateLimit, create_app
 from brains import demo_brain
 
 from ixylor_persona.config import load_personas
+
+FAKE = {"X-Demo-Expected-Mode": "fake"}
 
 
 def test_fake_mode_creates_and_ends_session(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PERSONA_MODE", "fake")
     with TestClient(create_app()) as client:
-        created = client.post("/persona/sessions", json={"persona": "demo"})
+        created = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE)
         assert created.status_code == 200
         sid = created.json()["session_id"]
         client.headers["Authorization"] = f"Bearer {created.json()['client_token']}"
@@ -31,7 +33,7 @@ def test_fake_mode_creates_and_ends_session(monkeypatch: pytest.MonkeyPatch) -> 
 def test_manual_switch_can_return_after_automatic_failover(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PERSONA_MODE", "fake")
     with TestClient(create_app()) as client:
-        grant = client.post("/persona/sessions", json={"persona": "demo"}).json()
+        grant = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE).json()
         sid = grant["session_id"]
         client.headers["Authorization"] = f"Bearer {grant['client_token']}"
         automatic = client.post(
@@ -50,16 +52,11 @@ def test_manual_switch_can_return_after_automatic_failover(monkeypatch: pytest.M
 
 def test_real_mode_lists_missing_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PERSONA_MODE", "real")
-    for key in (
-        "ANAM_API_KEY",
-        "TAVUS_API_KEY",
-        "PERSONA_BRAIN_SECRET",
-        "PERSONA_TAVUS_CALLBACK_SECRET",
-        "PERSONA_PUBLIC_BASE_URL",
-        "ANAM_LLM_ID",
-    ):
+    for key in REQUIRED_REAL:
         monkeypatch.delenv(key, raising=False)
-    with pytest.raises(ValueError, match="ANAM_API_KEY.*TAVUS_API_KEY.*ANAM_LLM_ID"):
+    with pytest.raises(
+        ValueError, match="ANAM_API_KEY.*TAVUS_API_KEY.*TAVUS_PAL_ID.*PERSONA_DEMO_ACCESS_KEY"
+    ):
         create_app()
 
 
@@ -74,3 +71,93 @@ async def test_demo_brain_streams_and_stops_on_cancellation() -> None:
             context.cancelled.set()
     assert "banana" in "".join(chunks)
     assert len(chunks) == 4
+
+
+def _real_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERSONA_MODE", "real")
+    for key in REQUIRED_REAL:
+        monkeypatch.setenv(key, "test-value")
+    monkeypatch.setenv("PERSONA_PUBLIC_BASE_URL", "https://example.invalid")
+    monkeypatch.setenv("PERSONA_DEMO_ACCESS_KEY", "open-sesame")
+    monkeypatch.setenv("TAVUS_PAL_ID", "pal_from_env")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"X-Demo-Expected-Mode": "real"},
+        {"X-Demo-Expected-Mode": "real", "X-Demo-Access-Key": "wrong"},
+        {"X-Demo-Expected-Mode": "fake", "X-Demo-Access-Key": "open-sesame"},
+    ],
+)
+def test_real_mode_refuses_sessions_without_the_access_key_and_mode(
+    monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
+    _real_env(monkeypatch)
+    app = create_app()
+    # No lifespan (no sweeper); any provider call would fail loudly on the invalid host.
+    client = TestClient(app)
+    response = client.post("/persona/sessions", json={"persona": "demo"}, headers=headers)
+    assert response.status_code == 401
+
+
+def test_real_mode_takes_the_tavus_pal_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app import _personas
+
+    _real_env(monkeypatch)
+    (persona,) = _personas("real")
+    assert persona.providers.tavus is not None
+    assert persona.providers.tavus.pal_id == "pal_from_env"
+
+
+def test_example_persona_ships_no_account_specific_pal() -> None:
+    persona = load_personas(Path(__file__).resolve().parents[1] / "personas")[0]
+    assert persona.providers.tavus is not None and persona.providers.tavus.pal_id is None
+
+
+def test_session_creation_is_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PERSONA_MODE", "fake")
+    with TestClient(create_app()) as client:
+        for _ in range(5):
+            grant = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE)
+            assert grant.status_code == 200
+            token = {"Authorization": f"Bearer {grant.json()['client_token']}"}
+            client.post(f"/persona/sessions/{grant.json()['session_id']}/end", headers=token)
+        refused = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE)
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == {"error": "rate_limited"}
+
+
+def test_rate_limit_window_slides() -> None:
+    limit = _RateLimit(2, 10.0)
+    assert limit.allow("a", 0.0) and limit.allow("a", 1.0)
+    assert not limit.allow("a", 2.0)
+    assert limit.allow("b", 2.0)
+    assert limit.allow("a", 11.5)
+
+
+def test_fake_provider_reply_passes_the_push_to_talk_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ixylor_persona.brain import ptt_text_hash
+
+    monkeypatch.setenv("PERSONA_MODE", "fake")
+    with TestClient(create_app()) as client:
+        grant = client.post(
+            "/persona/sessions",
+            json={"persona": "demo", "input_mode": "push_to_talk"},
+            headers=FAKE,
+        ).json()
+        sid = grant["session_id"]
+        client.headers["Authorization"] = f"Bearer {grant['client_token']}"
+        respond = f"/persona-example/fake-provider/{sid}/respond"
+        # The provider heard words during a hold: no commit, so no answer.
+        assert client.post(respond, json={"text": "hello"}).json() == {"text": ""}
+        client.post(
+            f"/persona/sessions/{sid}/turn",
+            json={"action": "commit", "turn_id": "t1", "text_sha256": ptt_text_hash("hello")},
+        )
+        answer = client.post(respond, json={"text": "hello"}).json()["text"]
+        assert answer.startswith('You said: "hello".')
+        client.post(f"/persona/sessions/{sid}/end")

@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { answer } from './turn-answer';
 import {
   FakeAdapter,
   PersonaClient,
@@ -67,11 +68,11 @@ beforeEach(() => {
       removeEventListener: vi.fn(),
     },
   });
-  fetcher = vi.fn(async (url: string) => ({
+  fetcher = vi.fn(async (url: string, init?: RequestInit) => ({
     ok: true,
     status: 200,
     json: async () =>
-      url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : { ok: true },
+      url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : answer(url, init),
   }));
   client = new PersonaClient({
     baseUrl: '/persona',
@@ -224,10 +225,10 @@ it('shows an error and Retry when the server rejects startup', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible());
   expect(screen.getByText(/Could not connect/)).toBeVisible();
-  fetcher.mockImplementation(async (url: string) => ({
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => ({
     ok: true,
     status: 200,
-    json: async () => (url.endsWith('/sessions') ? anam : { ok: true }),
+    json: async () => (url.endsWith('/sessions') ? anam : answer(url, init)),
   }));
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   await waitFor(() => expect(screen.getByRole('button', { name: 'End' })).toBeVisible());
@@ -497,12 +498,12 @@ it('shows a failover overlay until the next provider is live and tracks a manual
     status: number;
     json: () => Promise<SessionGrant>;
   }) => void = () => undefined;
-  fetcher.mockImplementation((url: string) =>
+  fetcher.mockImplementation((url: string, init?: RequestInit) =>
     url.endsWith('/failover')
       ? new Promise((resolve) => {
           release = resolve;
         })
-      : Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+      : Promise.resolve({ ok: true, status: 200, json: async () => answer(url, init) }),
   );
   first.emit('failure', { provider: 'anam', kind: 'provider_crash' });
   await waitFor(() => expect(screen.getByText('Switching to Tavus…')).toBeVisible());
@@ -510,10 +511,10 @@ it('shows a failover overlay until the next provider is live and tracks a manual
   release({ ok: true, status: 200, json: async () => tavus });
   await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
   first = new FakeAdapter();
-  fetcher.mockImplementation(async (url: string) => ({
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => ({
     ok: true,
     status: 200,
-    json: async () => (url.endsWith('/failover') ? { ...anam, attempt: 3 } : { ok: true }),
+    json: async () => (url.endsWith('/failover') ? { ...anam, attempt: 3 } : answer(url, init)),
   }));
   await userEvent.click(screen.getByRole('button', { name: 'Switch provider' }));
   await waitFor(() => expect(screen.getByText('Anam')).toBeVisible());

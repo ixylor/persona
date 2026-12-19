@@ -32,6 +32,11 @@ export interface AdapterContext {
 /** Provider adapter contract, including explicit cleanup. */
 export interface ClientAdapter {
   readonly events: Emitter<AdapterEvents>;
+  /**
+   * True when the provider reports a sent user message back as a user transcript (Tavus);
+   * only then is a matching transcript dropped as an echo. Default false.
+   */
+  readonly echoesUserMessages?: boolean;
   start(credentials: SessionGrant['credentials'], context: AdapterContext): Promise<void>;
   stop(): Promise<void>;
   setMicMuted(muted: boolean): Promise<void> | void;

@@ -6,7 +6,7 @@ from typing import Literal
 
 import httpx
 
-from .._ownership import owned_tavus, parse_time
+from .._ownership import owned_tavus, owned_tavus_mark, parse_time
 from ..config import Persona
 from ..marker import placeholder
 from ..models import Session, TranscriptTurn
@@ -93,7 +93,7 @@ class TavusAdapter:
             "pal_id": pal_id,
             "face_id": cfg.face_id,
             "conversation_name": session.id,
-            "conversational_context": placeholder(session.id),
+            "conversational_context": placeholder(session.id, session.attempt_key()),
             "callback_url": self._base + "/webhooks/tavus",
             "callback_secret": self._callback_secret,
             "require_auth": True,
@@ -170,6 +170,19 @@ class TavusAdapter:
         data = response.json()
         return isinstance(data, dict) and owned_tavus(data) == session_id
 
+    async def owned_attempt(self, provider_session_id: str, session_id: str) -> str | None:
+        """Return the attempt key of a conversation proven ours for ``session_id``, else None."""
+        response = await self._client.get(
+            f"https://tavusapi.com/v2/conversations/{provider_session_id}",
+            headers=self._headers,
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        data = response.json()
+        mark = owned_tavus_mark(data) if isinstance(data, dict) else None
+        return mark[1] if mark is not None and mark[0] == session_id else None
+
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         """Fetch a completed conversation transcript, if available."""
         response = await self._client.get(
@@ -231,13 +244,14 @@ class TavusAdapter:
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
-                session_id = owned_tavus(entry)
+                mark = owned_tavus_mark(entry)
                 identifier = entry.get("conversation_id")
-                if session_id and isinstance(identifier, str) and entry.get("status") != "ended":
+                if mark and isinstance(identifier, str) and entry.get("status") != "ended":
                     owned.append(
                         {
                             "provider_session_id": identifier,
-                            "session_id": session_id,
+                            "session_id": mark[0],
+                            "attempt_key": mark[1],
                             "created_at": parse_time(entry.get("created_at")),
                         }
                     )

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { FakeAdapter, PersonaClient, type SessionGrant } from '@ixylor/persona';
 import { PersonaProvider, PersonaRoom, usePersonaSession, usePushToTalk } from '../src';
+import { answer } from './turn-answer';
 
 const grant: SessionGrant = {
   session_id: 'ps_ptt_react',
@@ -43,7 +44,11 @@ beforeEach(() => {
   });
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/turn')) turnBodies.push(JSON.parse(init?.body as string));
-    return { ok: true, status: 200, json: async () => (url.endsWith('/sessions') ? grant : {}) };
+    return {
+      ok: true,
+      status: 200,
+      json: async () => (url.endsWith('/sessions') ? grant : answer(url, init)),
+    };
   });
   client = new PersonaClient({
     baseUrl: '/persona',

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -13,6 +14,11 @@ from .config import Persona, ProviderName
 def utcnow() -> datetime:
     """Return a timezone-aware timestamp."""
     return datetime.now(UTC)
+
+
+def new_attempt_key() -> str:
+    """Return a random 12-hex attempt key; it marks one provider attempt (SPEC §5.3)."""
+    return secrets.token_hex(6)
 
 
 @dataclass
@@ -39,6 +45,9 @@ class Attempt:
     end_reason: str | None = None
     stop_state: Literal["none", "pending", "confirmed", "failed", "abandoned"] = "none"
     """``pending``/``failed`` stops are retried by the sweeper and still count against the budget."""
+    key: str = field(default_factory=new_attempt_key)
+    """Random id in this attempt's provider marker: a provider session proven to carry it belongs
+    to exactly this attempt, never to a sibling attempt of the same session."""
 
 
 InputMode = Literal["hands_free", "push_to_talk"]
@@ -78,6 +87,10 @@ class Session:
     """Current input mode; starts from persona ``input.mode`` and is changed by ``/turn``."""
     ptt_commits: list[PendingCommit] = field(default_factory=list)
     """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
+
+    def attempt_key(self) -> str | None:
+        """Key of the newest attempt (the one being started), for its provider marker."""
+        return self.attempts[-1].key if self.attempts else None
 
 
 @dataclass

@@ -22,10 +22,18 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
     secret = os.environ.get("PERSONA_BRAIN_SECRET", "")
     anam_key = os.environ.get("ANAM_API_KEY", "")
     tavus_key = os.environ.get("TAVUS_API_KEY", "")
+    replace = bool(getattr(args, "replace", False))
+    if not args.dry_run and not secret.strip():
+        # A resource registered without the secret could never call the brain.
+        raise SystemExit("PERSONA_BRAIN_SECRET must be set before registering provider resources")
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
-        if any("anam" in p.failover.order for p in personas) and not os.environ.get("ANAM_LLM_ID"):
+        existing_llm = os.environ.get("ANAM_LLM_ID")
+        if any("anam" in p.failover.order for p in personas) and existing_llm and not replace:
+            # Reused as-is: it still calls the URL and secret it was registered with.
+            print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to register a new one)")
+        elif any("anam" in p.failover.order for p in personas):
             llm_body = {
                 "displayName": "Ixylor Persona Brain",
                 "llmFormat": "openai",
@@ -55,7 +63,13 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
         )
         for persona in personas:
             cfg = persona.providers.tavus
-            if cfg is None or "tavus" not in persona.failover.order or cfg.pal_id:
+            if cfg is None or "tavus" not in persona.failover.order:
+                continue
+            if cfg.pal_id and not replace:
+                print(
+                    f"{persona.name} PAL_ID={cfg.pal_id} kept "
+                    "(in the persona file; pass --replace to register a new one)"
+                )
                 continue
             body = tavus.pal_body(persona)
             if args.dry_run:
@@ -172,6 +186,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     command.add_argument("--public-base-url", required=True)
     command.add_argument("--prefix", default="/persona")
     command.add_argument("--dry-run", action="store_true")
+    command.add_argument(
+        "--replace",
+        action="store_true",
+        help="Register new resources even when ANAM_LLM_ID or a pal_id is already set",
+    )
     kill = commands.add_parser("kill-all", help="End this SDK's open sessions only")
     kill.add_argument("--yes", action="store_true")
     commands.add_parser("status", help="Show this SDK's open sessions")

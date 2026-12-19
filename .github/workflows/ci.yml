@@ -25,6 +25,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest -q --cov=ixylor_persona --cov-branch --cov-fail-under=95
+      - run: uv run pytest -q ../../examples/fastapi-server/tests
   js:
     runs-on: ubuntu-latest
     steps:
@@ -44,6 +45,13 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:coverage
+      # The published tarballs must carry the built code and types.
+      - name: Pack check
+        run: |
+          for pkg in @ixylor/persona @ixylor/persona-react; do
+            npm pack --dry-run --json --ignore-scripts -w "$pkg" > pack.json
+            node -e "const [p]=require('./pack.json');const f=p.files.map(x=>x.path);for(const need of ['dist/index.js','dist/index.cjs','dist/index.d.ts']){if(!f.includes(need)){console.error(p.name+' tarball lacks '+need);process.exit(1)}}"
+          done
       - run: npx playwright install --with-deps chromium
       # e2e starts the FastAPI example with `uv run --offline` against this cache.
       - uses: astral-sh/setup-uv@v6
