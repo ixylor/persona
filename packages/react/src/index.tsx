@@ -1,0 +1,843 @@
+'use client';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  PersonaClient,
+  PersonaError,
+  type PersonaClientOptions,
+  type PersonaSession,
+  type SessionState,
+  type TranscriptEvent,
+  type SessionEvents,
+  type MediaPermissions,
+  type InputMode,
+  type TurnEvent,
+} from '@ixylor/persona';
+
+type Provider = 'anam' | 'tavus';
+type Failover = SessionEvents['failover'];
+type Speaking = SessionEvents['speaking'];
+type Listener<T> = (value: T) => void;
+interface ContextValue {
+  client: PersonaClient;
+  session: PersonaSession | null;
+  state: SessionState;
+  provider: Provider | null;
+  error: PersonaError | null;
+  transcript: TranscriptEvent[];
+  speaking: boolean;
+  failover: Failover | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  usedProviders: Provider[];
+  connect: (
+    persona: string,
+    metadata?: Record<string, unknown>,
+    container?: HTMLElement,
+  ) => Promise<void>;
+  end: () => Promise<void>;
+  switchProvider: (target?: Provider) => Promise<void>;
+  onStateChange: (listener: Listener<SessionState>) => () => void;
+  onTranscript: (listener: Listener<TranscriptEvent>) => () => void;
+  onFailover: (listener: Listener<Failover>) => () => void;
+  onSpeaking: (listener: Listener<Speaking>) => () => void;
+  onError: (listener: Listener<PersonaError>) => () => void;
+}
+const Context = createContext<ContextValue | null>(null);
+function useValue(): ContextValue {
+  const value = useContext(Context);
+  if (!value) throw new Error('PersonaProvider is required');
+  return value;
+}
+
+/** Owns the PersonaClient and publishes its active session to child hooks. */
+export function PersonaProvider({
+  children,
+  baseUrl = '/persona',
+  clientOptions,
+  client,
+  debug,
+}: {
+  children: ReactNode;
+  baseUrl?: string;
+  clientOptions?: Partial<PersonaClientOptions>;
+  client?: PersonaClient;
+  debug?: boolean;
+}): ReactNode {
+  const owned = useMemo(
+    () => client ?? new PersonaClient({ baseUrl, debug, ...clientOptions }),
+    [client, baseUrl, debug, clientOptions],
+  );
+  const [session, setSession] = useState<PersonaSession | null>(null);
+  const current = useRef<PersonaSession | null>(null);
+  /** Cancels the connect in progress (unmount or end before the session is returned). */
+  const connecting = useRef<AbortController | null>(null);
+  const [state, setState] = useState<SessionState>('idle');
+  const [provider, setProvider] = useState<Provider | null>(null);
+  const [error, setError] = useState<PersonaError | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptEvent[]>([]);
+  const [speaking, setSpeaking] = useState(false);
+  const [failover, setFailover] = useState<Failover | null>(null);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [endedAt, setEndedAt] = useState<number | null>(null);
+  const [usedProviders, setUsedProviders] = useState<Provider[]>([]);
+  const listeners = useRef({
+    state: new Set<Listener<SessionState>>(),
+    transcript: new Set<Listener<TranscriptEvent>>(),
+    failover: new Set<Listener<Failover>>(),
+    speaking: new Set<Listener<Speaking>>(),
+    error: new Set<Listener<PersonaError>>(),
+  });
+  const emitState = useCallback((next: SessionState) => {
+    setState(next);
+    listeners.current.state.forEach((fn) => fn(next));
+  }, []);
+  const connect = useCallback(
+    async (persona: string, metadata?: Record<string, unknown>, container?: HTMLElement) => {
+      setError(null);
+      setTranscript([]);
+      setSpeaking(false);
+      setFailover(null);
+      setUsedProviders([]);
+      setEndedAt(null);
+      setProvider(null);
+      setStartedAt(Date.now());
+      emitState('requesting_permissions');
+      connecting.current?.abort();
+      const controller = new AbortController();
+      connecting.current = controller;
+      try {
+        const permissions = await owned.requestPermissions({ audio: true, video: false });
+        if (permissions.audio === 'denied')
+          throw new PersonaError('mic_permission_denied', 'Microphone permission denied');
+        // The core returns after startup; the connection stage is represented locally.
+        emitState('connecting');
+        const next = await owned.connect({
+          persona,
+          metadata,
+          container,
+          signal: controller.signal,
+        });
+        current.current = next;
+        setSession(next);
+        const initial = next.getActiveProvider();
+        setProvider(initial);
+        setUsedProviders([initial]);
+        setTranscript(next.getTranscript());
+        next.on('state', (value) => {
+          emitState(value);
+          if (value === 'failing_over')
+            setFailover({
+              from: next.getActiveProvider(),
+              to: next.getActiveProvider() === 'anam' ? 'tavus' : 'anam',
+              reason: 'provider failure',
+              manual: false,
+            });
+          if (value === 'live') setFailover(null);
+          if (value === 'ended') setEndedAt(Date.now());
+        });
+        next.on('provider', (value) => {
+          setProvider(value);
+          setUsedProviders((old) => (old.includes(value) ? old : [...old, value]));
+        });
+        next.on('transcript', (value) => {
+          setTranscript(next.getTranscript());
+          listeners.current.transcript.forEach((fn) => fn(value));
+        });
+        next.on('speaking', (value) => {
+          if (value.role === 'assistant') setSpeaking(value.speaking);
+          listeners.current.speaking.forEach((fn) => fn(value));
+        });
+        next.on('failover', (value) => {
+          setFailover(value);
+          listeners.current.failover.forEach((fn) => fn(value));
+        });
+        next.on('error', (value) => {
+          setError(value);
+          listeners.current.error.forEach((fn) => fn(value));
+        });
+        // The session failed during startup, before these listeners existed.
+        if (next.getState() === 'error')
+          setError(
+            new PersonaError('connect_error', 'Could not connect', next.getActiveProvider()),
+          );
+        emitState(next.getState());
+      } catch (cause) {
+        if (controller.signal.aborted) {
+          // Cancelled by end() or unmount (not an error); a newer connect owns the state.
+          if (connecting.current === controller) emitState('ended');
+          return;
+        }
+        const failure =
+          cause instanceof PersonaError
+            ? cause
+            : new PersonaError('connect_error', 'Could not connect', undefined, cause);
+        setError(failure);
+        listeners.current.error.forEach((fn) => fn(failure));
+        emitState('error');
+      } finally {
+        if (connecting.current === controller) connecting.current = null;
+      }
+    },
+    [owned, emitState],
+  );
+  const end = useCallback(async () => {
+    connecting.current?.abort();
+    await current.current?.end();
+  }, []);
+  const switchProvider = useCallback(async (target?: Provider) => {
+    await current.current?.switchProvider(target);
+  }, []);
+  useEffect(
+    () => () => {
+      connecting.current?.abort();
+      void current.current?.end();
+    },
+    [],
+  );
+  const subscribe = useCallback(<T,>(set: Set<Listener<T>>, fn: Listener<T>) => {
+    set.add(fn);
+    return () => {
+      set.delete(fn);
+    };
+  }, []);
+  const value: ContextValue = {
+    client: owned,
+    session,
+    state,
+    provider,
+    error,
+    transcript,
+    speaking,
+    failover,
+    startedAt,
+    endedAt,
+    usedProviders,
+    connect,
+    end,
+    switchProvider,
+    onStateChange: (fn) => subscribe(listeners.current.state, fn),
+    onTranscript: (fn) => subscribe(listeners.current.transcript, fn),
+    onFailover: (fn) => subscribe(listeners.current.failover, fn),
+    onSpeaking: (fn) => subscribe(listeners.current.speaking, fn),
+    onError: (fn) => subscribe(listeners.current.error, fn),
+  };
+  return <Context.Provider value={value}>{children}</Context.Provider>;
+}
+
+/** Returns session state and controls, plus event subscriptions. */
+export function usePersonaSession() {
+  const {
+    session,
+    state,
+    provider,
+    error,
+    speaking,
+    failover,
+    startedAt,
+    endedAt,
+    usedProviders,
+    connect,
+    end,
+    switchProvider,
+    onStateChange,
+    onTranscript,
+    onFailover,
+    onSpeaking,
+    onError,
+  } = useValue();
+  return {
+    session,
+    state,
+    provider,
+    error,
+    speaking,
+    failover,
+    startedAt,
+    endedAt,
+    usedProviders,
+    connect,
+    end,
+    switchProvider,
+    onStateChange,
+    onTranscript,
+    onFailover,
+    onSpeaking,
+    onError,
+  };
+}
+/** Returns the ordered transcript, including live partials. */
+export function useTranscript(): TranscriptEvent[] {
+  return useValue().transcript;
+}
+/** Requests and reports microphone and camera permissions. */
+export function useMediaPermissions() {
+  const { client } = useValue();
+  const [permissions, setPermissions] = useState<MediaPermissions>({
+    audio: 'prompt',
+    video: 'prompt',
+  });
+  const request = useCallback(
+    async (options: { audio: boolean; video: boolean }) => {
+      const result = await client.requestPermissions(options);
+      setPermissions((old) => ({
+        audio: options.audio ? result.audio : old.audio,
+        video: options.video ? result.video : old.video,
+      }));
+      return result;
+    },
+    [client],
+  );
+  return { permissions, request };
+}
+/** Lists local devices and applies selections to the active session. */
+export function useDevices() {
+  const { client, session } = useValue();
+  const [all, setAll] = useState<MediaDeviceInfo[]>([]);
+  const [mic, setMic] = useState('');
+  const [camera, setCamera] = useState('');
+  const [speaker, setSpeaker] = useState('');
+  const [permission, setPermission] = useState<MediaPermissions>({
+    audio: 'prompt',
+    video: 'prompt',
+  });
+  const refresh = useCallback(() => {
+    void client
+      .listDevices()
+      .then(setAll)
+      .catch(() => setAll([]));
+  }, [client]);
+  useEffect(() => {
+    refresh();
+    return client.onDeviceChange(refresh);
+  }, [client, refresh]);
+  return {
+    microphones: all.filter((item) => item.kind === 'audioinput'),
+    cameras: all.filter((item) => item.kind === 'videoinput'),
+    speakers: all.filter((item) => item.kind === 'audiooutput'),
+    selected: { mic, camera, speaker },
+    permission,
+    requestPermissions: async (options: { audio: boolean; video: boolean }) => {
+      const result = await client.requestPermissions(options);
+      setPermission(result);
+      refresh();
+      return result;
+    },
+    setMic: async (id: string) => {
+      setMic(id);
+      await session?.setMicDevice(id);
+    },
+    setCamera: async (id: string) => {
+      setCamera(id);
+      await session?.setCameraDevice(id);
+    },
+    setSpeaker: async (id: string) => {
+      setSpeaker(id);
+      await session?.setSpeakerDevice(id);
+    },
+  };
+}
+/** What started the current hold; each trigger releases only its own hold. */
+type HoldTrigger = 'key' | 'pointer' | 'touch' | 'button-key' | 'manual';
+/** How long the "nothing heard" notice stays up after an empty hold. */
+const MISSED_NOTICE_MS = 1500;
+function isTypingTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+      target.getAttribute('role') === 'textbox')
+  );
+}
+/**
+ * Push to talk by Space (key down/up), press-and-hold on the talk button, or tap-to-toggle on
+ * touch. Each trigger releases only its own hold, a second trigger during a hold is ignored,
+ * key repeat and typing targets are ignored, and leaving the window or tab releases the hold.
+ * `turn` is the session's latest push-to-talk turn event; `missed` is true briefly after a
+ * hold in which nothing was heard.
+ */
+export function usePushToTalk({
+  key = 'Space',
+  enabled = true,
+}: { key?: string; enabled?: boolean } = {}) {
+  const { session } = useValue();
+  const [pressed, setPressed] = useState(false);
+  /** Latest turn event, tagged with its session so a new session starts with none. */
+  const [latest, setLatest] = useState<{ from: PersonaSession; event: TurnEvent } | null>(null);
+  const turn = latest && latest.from === session ? latest.event : null;
+  const [missed, setMissed] = useState(false);
+  const owner = useRef<HoldTrigger | null>(null);
+  const start = useCallback(
+    (trigger: HoldTrigger) => {
+      if (owner.current) return;
+      owner.current = trigger;
+      setPressed(true);
+      session?.pushToTalk(true);
+    },
+    [session],
+  );
+  /** Release the hold if `trigger` owns it; without a trigger, release any hold. */
+  const stop = useCallback(
+    (trigger?: HoldTrigger) => {
+      if (!owner.current || (trigger && owner.current !== trigger)) return;
+      owner.current = null;
+      setPressed(false);
+      session?.pushToTalk(false);
+    },
+    [session],
+  );
+  useEffect(() => {
+    if (!session) return;
+    let timer: number | undefined;
+    const off = session.on('turn', (event) => {
+      setLatest({ from: session, event });
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      setMissed(event.state === 'empty');
+      if (event.state === 'empty')
+        timer = window.setTimeout(() => {
+          setMissed(false);
+        }, MISSED_NOTICE_MS);
+    });
+    return () => {
+      off();
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [session]);
+  useEffect(() => {
+    if (!enabled) return;
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== key || event.repeat || isTypingTarget(event.target)) return;
+      event.preventDefault();
+      start('key');
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code !== key || owner.current !== 'key') return;
+      event.preventDefault();
+      stop('key');
+    };
+    const pointerUp = () => stop('pointer');
+    const leave = () => stop();
+    const visibility = () => {
+      if (document.visibilityState === 'hidden') stop();
+    };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('pointerup', pointerUp);
+    window.addEventListener('pointercancel', pointerUp);
+    window.addEventListener('blur', leave);
+    document.addEventListener('visibilitychange', visibility);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('pointerup', pointerUp);
+      window.removeEventListener('pointercancel', pointerUp);
+      window.removeEventListener('blur', leave);
+      document.removeEventListener('visibilitychange', visibility);
+      stop();
+    };
+  }, [key, enabled, start, stop]);
+  return {
+    pressed,
+    turn,
+    missed,
+    press: () => start('manual'),
+    release: () => stop('manual'),
+    buttonProps: {
+      'aria-pressed': pressed,
+      onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+        if (event.pointerType !== 'touch') start('pointer');
+        else if (owner.current === 'touch') stop('touch');
+        else start('touch');
+      },
+      onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => {
+        event.preventDefault();
+      },
+      onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        if (event.code === 'Enter' && !event.repeat) start('button-key');
+      },
+      onKeyUp: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        if (event.code === 'Enter') stop('button-key');
+      },
+    },
+  };
+}
+
+/** Accessible default room with startup, live, failover, and ended views. */
+export function PersonaRoom({
+  persona,
+  metadata,
+  onEnd,
+  onError,
+  onTranscript,
+  onFailover,
+  onStateChange,
+  onSpeaking,
+  onInterrupt,
+  className = '',
+  labels = {},
+  showTranscript = true,
+  showProviderSwitch = true,
+  showInterrupt = true,
+  initialInputMode,
+}: {
+  persona: string;
+  metadata?: Record<string, unknown>;
+  onEnd?: () => void;
+  onError?: (error: PersonaError) => void;
+  onTranscript?: (event: TranscriptEvent) => void;
+  onFailover?: (event: Failover) => void;
+  onStateChange?: (state: SessionState) => void;
+  onSpeaking?: (event: Speaking) => void;
+  onInterrupt?: () => void;
+  className?: string;
+  labels?: Record<string, string>;
+  showTranscript?: boolean;
+  showProviderSwitch?: boolean;
+  showInterrupt?: boolean;
+  /** Input mode to apply when live; omitted, the room follows the session (persona config). */
+  initialInputMode?: InputMode;
+}) {
+  const room = useValue();
+  const { session, state, provider, error, speaking, failover, startedAt, endedAt, usedProviders } =
+    room;
+  const turns = useTranscript();
+  const devices = useDevices();
+  const [mode, setMode] = useState<InputMode>(initialInputMode ?? 'hands_free');
+  /** The mode the user (or `initialInputMode`) asked for; unset, the session's own mode wins. */
+  const chosenMode = useRef<InputMode | undefined>(initialInputMode);
+  const ptt = usePushToTalk({ enabled: mode === 'push_to_talk' });
+  const [mic, setMic] = useState(true);
+  const [camera, setCamera] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [localError, setLocalError] = useState('');
+  const [meterOn, setMeterOn] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
+  const video = useRef<HTMLDivElement>(null);
+  const preview = useRef<HTMLVideoElement>(null);
+  const endOfTranscript = useRef<HTMLDivElement>(null);
+  useEffect(() => room.onTranscript((value) => onTranscript?.(value)), [room, onTranscript]);
+  useEffect(() => room.onFailover((value) => onFailover?.(value)), [room, onFailover]);
+  useEffect(() => room.onStateChange((value) => onStateChange?.(value)), [room, onStateChange]);
+  useEffect(() => room.onSpeaking((value) => onSpeaking?.(value)), [room, onSpeaking]);
+  useEffect(() => room.onError((value) => onError?.(value)), [room, onError]);
+  useEffect(() => {
+    if (!startedAt || state === 'ended' || state === 'idle') return;
+    const id = window.setInterval(
+      () => setElapsed(Math.floor((Date.now() - startedAt) / 1000)),
+      250,
+    );
+    return () => window.clearInterval(id);
+  }, [startedAt, state]);
+  useEffect(() => {
+    if (!collapsed && typeof endOfTranscript.current?.scrollIntoView === 'function')
+      endOfTranscript.current.scrollIntoView({ block: 'nearest' });
+  }, [turns, collapsed]);
+  useEffect(() => {
+    if (preview.current)
+      preview.current.srcObject = camera ? (room.client.getPreviewStream() ?? null) : null;
+  }, [camera, room.client]);
+  useEffect(() => {
+    if (!meterOn || state !== 'idle' || typeof AudioContext === 'undefined') return;
+    const stream = room.client.devices.getStream();
+    if (!stream) return;
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    const source = context.createMediaStreamSource(stream);
+    source.connect(analyser);
+    const samples = new Uint8Array(analyser.fftSize);
+    const measure = () => {
+      analyser.getByteTimeDomainData(samples);
+      const sum = samples.reduce((total, sample) => total + ((sample - 128) / 128) ** 2, 0);
+      setMicLevel(Math.min(100, Math.round(Math.sqrt(sum / samples.length) * 100)));
+    };
+    measure();
+    const timer = window.setInterval(measure, 100);
+    return () => {
+      window.clearInterval(timer);
+      source.disconnect();
+      void context.close();
+    };
+  }, [meterOn, state, room.client]);
+  useEffect(() => {
+    if (!session || state !== 'live') return;
+    const chosen = chosenMode.current;
+    if (chosen) void session.setInputMode(chosen);
+    else setMode(session.getInputMode());
+  }, [session, state]);
+  const act = (task: Promise<unknown>) => {
+    void task.catch((cause: unknown) =>
+      setLocalError(cause instanceof Error ? cause.message : 'Action failed'),
+    );
+  };
+  const start = () => {
+    setLocalError('');
+    act(room.connect(persona, metadata, video.current ?? undefined));
+  };
+  const finish = () => {
+    act(room.end().then(() => onEnd?.()));
+  };
+  const cameraToggle = () => {
+    const next = !camera;
+    const task = session
+      ? session.setCameraEnabled(next)
+      : next
+        ? room.client.devices.requestCamera().then(() => ({ supported: false }))
+        : Promise.resolve({ supported: false });
+    act(task.then(() => setCamera(next)));
+  };
+  const choose = (
+    label: string,
+    list: MediaDeviceInfo[],
+    selected: string,
+    change: (id: string) => Promise<void>,
+  ) => (
+    <label className="psdk-device">
+      {label}
+      <select
+        aria-label={label}
+        value={selected}
+        onChange={(event) => act(change(event.target.value))}
+      >
+        <option value="">Default</option>
+        {list.map((item) => (
+          <option key={item.deviceId} value={item.deviceId}>
+            {item.label || item.deviceId}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const name = (value: string | null) =>
+    value ? value.charAt(0).toUpperCase() + value.slice(1) : 'provider';
+  const to = failover?.to ?? (provider === 'anam' ? 'tavus' : 'anam');
+  return (
+    <section className={`psdk-room ${className}`} data-state={state}>
+      <div className="psdk-stage">
+        <div className="psdk-video" ref={video} aria-label="Avatar video">
+          {['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
+            <span className="psdk-badge">{name(provider)}</span>
+          )}
+          {(state === 'failing_over' || (state === 'connecting' && failover)) && (
+            <div className="psdk-overlay" role="status">
+              <span className="psdk-spinner" />
+              Switching to {name(to)}…
+              <small>
+                {name(failover?.from ?? provider)} → {name(to)} ·{' '}
+                {failover?.reason ?? 'provider failure'}
+              </small>
+            </div>
+          )}
+        </div>
+        {camera && (
+          <video
+            className="psdk-preview"
+            ref={preview}
+            autoPlay
+            muted
+            playsInline
+            aria-label="Camera preview"
+          />
+        )}
+        {['idle', 'ended', 'error'].includes(state) && (
+          <div className="psdk-prejoin">
+            {state === 'idle' && (
+              <>
+                <h2>{labels.title ?? 'Ready to talk?'}</h2>
+                <p>Choose your devices, then allow microphone access to begin.</p>
+              </>
+            )}
+            {state === 'ended' && (
+              <>
+                <h2>Session ended</h2>
+                <p>
+                  Duration: {Math.floor(((endedAt ?? startedAt ?? 0) - (startedAt ?? 0)) / 1000)}s ·
+                  Providers: {usedProviders.map(name).join(', ')}
+                </p>
+              </>
+            )}
+            {state === 'error' && (
+              <>
+                <h2>Could not connect</h2>
+                <p role="alert">
+                  {error?.code}: {error?.message}
+                </p>
+                {error?.code === 'mic_permission_denied' && (
+                  <p>Allow microphone access in your browser settings, then retry.</p>
+                )}
+              </>
+            )}
+            {state === 'idle' && (
+              <div className="psdk-devices">
+                {choose('Microphone', devices.microphones, devices.selected.mic, devices.setMic)}
+                {choose('Camera', devices.cameras, devices.selected.camera, devices.setCamera)}
+                {choose('Speaker', devices.speakers, devices.selected.speaker, devices.setSpeaker)}
+                <div
+                  className="psdk-meter"
+                  role="meter"
+                  aria-label="Microphone level"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={micLevel}
+                >
+                  <span style={{ width: `${micLevel}%` }} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    act(
+                      devices.requestPermissions({ audio: true, video: false }).then((value) => {
+                        if (value.audio === 'denied')
+                          setLocalError('Allow microphone access to test the level');
+                        else setMeterOn(true);
+                      }),
+                    )
+                  }
+                >
+                  Test microphone
+                </button>
+                <button type="button" onClick={cameraToggle}>
+                  {camera ? 'Turn camera off' : 'Preview camera'}
+                </button>
+              </div>
+            )}
+            <button type="button" className="psdk-primary" onClick={start}>
+              {state === 'ended' ? 'Start again' : state === 'error' ? 'Retry' : 'Start'}
+            </button>
+          </div>
+        )}
+        {state === 'requesting_permissions' && (
+          <div className="psdk-status" role="status">
+            <span className="psdk-spinner" />
+            Allow microphone access…
+            <small>If denied, allow access in your browser settings and retry.</small>
+          </div>
+        )}
+        {state === 'connecting' && (
+          <div className="psdk-status" role="status">
+            <span className="psdk-spinner" />
+            Connecting to {name(provider ?? 'anam')}…<small>{elapsed}s elapsed</small>
+          </div>
+        )}
+        {state === 'needs_user_gesture' && (
+          <div className="psdk-status">
+            <button
+              type="button"
+              className="psdk-primary"
+              onClick={() => session && act(session.resumeAudio())}
+            >
+              Tap to enable audio
+            </button>
+          </div>
+        )}
+        {localError && <p role="alert">{localError}</p>}
+        {['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
+          <div className="psdk-controls">
+            <button
+              type="button"
+              disabled={state === 'failing_over'}
+              onClick={() => {
+                setMic(!mic);
+                if (session) act(session.setMicEnabled(!mic));
+              }}
+            >
+              {mic ? 'Mute microphone' : 'Unmute microphone'}
+            </button>
+            <button type="button" disabled={state === 'failing_over'} onClick={cameraToggle}>
+              {camera ? 'Turn camera off' : 'Turn camera on'}
+            </button>
+            <button
+              type="button"
+              disabled={state === 'failing_over'}
+              onClick={() => {
+                const next = mode === 'hands_free' ? 'push_to_talk' : 'hands_free';
+                chosenMode.current = next;
+                setMode(next);
+                if (session) act(session.setInputMode(next));
+              }}
+            >
+              {mode === 'hands_free' ? 'Use push to talk' : 'Use hands free'}
+            </button>
+            {mode === 'push_to_talk' && (
+              <button
+                type="button"
+                disabled={state === 'failing_over'}
+                aria-label="Hold to talk"
+                className={ptt.pressed ? 'psdk-talk psdk-talking' : 'psdk-talk'}
+                {...ptt.buttonProps}
+              >
+                {ptt.pressed ? 'Listening…' : 'Hold to talk'}
+              </button>
+            )}
+            {showInterrupt && (
+              <button
+                type="button"
+                disabled={!speaking || state !== 'live'}
+                onClick={() => {
+                  session?.interrupt();
+                  onInterrupt?.();
+                }}
+              >
+                Interrupt
+              </button>
+            )}
+            {showProviderSwitch && (
+              <button
+                type="button"
+                disabled={state === 'failing_over'}
+                onClick={() => act(room.switchProvider())}
+              >
+                Switch provider
+              </button>
+            )}
+            <button type="button" onClick={finish}>
+              End
+            </button>
+          </div>
+        )}
+        {mode === 'push_to_talk' &&
+          ['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
+            <p className="psdk-caption" role="status" aria-label="Push to talk" aria-live="polite">
+              {ptt.missed
+                ? (labels.missed ?? "Didn't catch that")
+                : ptt.turn?.state === 'listening'
+                  ? ptt.turn.text || (labels.listening ?? 'Listening…')
+                  : ptt.turn?.state === 'settling'
+                    ? (labels.sending ?? 'Sending…')
+                    : ''}
+            </p>
+          )}
+      </div>
+      {showTranscript && (
+        <aside className="psdk-transcript">
+          <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            Transcript {collapsed ? 'Show' : 'Hide'}
+          </button>
+          {!collapsed && (
+            <div className="psdk-turns" role="log" aria-label="Transcript" aria-live="polite">
+              {turns.map((turn) => (
+                <p className={turn.final ? 'psdk-turn' : 'psdk-turn psdk-partial'} key={turn.id}>
+                  <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
+                  {turn.interrupted && ' (interrupted)'}
+                </p>
+              ))}
+              <div ref={endOfTranscript} />
+            </div>
+          )}
+        </aside>
+      )}
+    </section>
+  );
+}

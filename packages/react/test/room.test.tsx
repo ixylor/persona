@@ -1,0 +1,603 @@
+import { useEffect } from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {
+  FakeAdapter,
+  PersonaClient,
+  type SessionGrant,
+  type TranscriptEvent,
+} from '@ixylor/persona';
+import {
+  PersonaProvider,
+  PersonaRoom,
+  useDevices,
+  useMediaPermissions,
+  usePersonaSession,
+  useTranscript,
+} from '../src';
+
+const anam: SessionGrant = {
+  session_id: 'ps_react',
+  persona: 'demo',
+  provider: 'anam',
+  attempt: 1,
+  remaining: ['tavus'],
+  credentials: { type: 'anam', session_token: 'fake' },
+  client_config: {
+    start_timeout_ms: 5000,
+    media_stall_ms: 10000,
+    input_mode: 'hands_free',
+    camera_to_provider: false,
+  },
+};
+const tavus: SessionGrant = {
+  ...anam,
+  provider: 'tavus',
+  attempt: 2,
+  remaining: [],
+  credentials: {
+    type: 'tavus',
+    conversation_id: 'fake',
+    room_url: 'https://daily.invalid',
+    meeting_token: 'fake',
+  },
+};
+let first: FakeAdapter;
+let second: FakeAdapter;
+let fetcher: ReturnType<typeof vi.fn>;
+let client: PersonaClient;
+beforeEach(() => {
+  first = new FakeAdapter();
+  second = new FakeAdapter();
+  const stream = {
+    clone: () => ({ getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] }),
+    getTracks: () => [],
+    getAudioTracks: () => [],
+    getVideoTracks: () => [],
+    addTrack: vi.fn(),
+    removeTrack: vi.fn(),
+  } as unknown as MediaStream;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: vi.fn(async () => stream),
+      enumerateDevices: vi.fn(async () => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
+  fetcher = vi.fn(async (url: string) => ({
+    ok: true,
+    status: 200,
+    json: async () =>
+      url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? anam : { ok: true },
+  }));
+  client = new PersonaClient({
+    baseUrl: '/persona',
+    fetch: fetcher as unknown as typeof fetch,
+    adapterFactories: { anam: () => first, tavus: () => second },
+  });
+});
+afterEach(() => cleanup());
+function mount(props: Partial<React.ComponentProps<typeof PersonaRoom>> = {}) {
+  return render(
+    <PersonaProvider client={client}>
+      <PersonaRoom persona="demo" {...props} />
+    </PersonaProvider>,
+  );
+}
+
+it('renders idle device controls and moves from Start to live', async () => {
+  mount();
+  expect(screen.getByRole('button', { name: 'Start' })).toBeVisible();
+  expect(screen.getByRole('combobox', { name: 'Microphone' })).toBeVisible();
+  expect(screen.getByRole('meter', { name: 'Microphone level' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'End' })).toBeVisible());
+  expect(screen.getByText('Anam')).toBeVisible();
+  expect(screen.getByRole('log', { name: 'Transcript' })).toHaveAttribute('aria-live', 'polite');
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+  expect(screen.getByText('Session ended')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Start again' })).toBeVisible();
+});
+
+it('enables Interrupt only while assistant speaks and retains captions through failover', async () => {
+  const onInterrupt = vi.fn();
+  mount({ onInterrupt });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const button = await screen.findByRole('button', { name: 'Interrupt' });
+  expect(button).toBeDisabled();
+  const turn: TranscriptEvent = {
+    id: 'turn1',
+    role: 'assistant',
+    text: 'Hello',
+    final: false,
+    interrupted: false,
+    provider: 'anam',
+  };
+  first.emit('transcript', turn);
+  first.emit('speaking', { role: 'assistant', speaking: true });
+  await waitFor(() => expect(button).toBeEnabled());
+  await userEvent.click(button);
+  expect(first.calls).toContain('interrupt');
+  expect(onInterrupt).toHaveBeenCalledOnce();
+  first.emit('transcript', { ...turn, final: true, interrupted: true });
+  first.emit('speaking', { role: 'assistant', speaking: false });
+  await waitFor(() =>
+    expect(screen.getByRole('log', { name: 'Transcript' })).toHaveTextContent('(interrupted)'),
+  );
+  first.emit('failure', { provider: 'anam', kind: 'simulated_failure' });
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+  expect(screen.getByRole('log', { name: 'Transcript' })).toHaveTextContent('Hello');
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('supports manual switch and push to talk by button and Space without typing or repeats', async () => {
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Use push to talk' });
+  await userEvent.click(screen.getByRole('button', { name: 'Use push to talk' }));
+  const hold = screen.getByRole('button', { name: 'Hold to talk' });
+  fireEvent.pointerDown(hold);
+  fireEvent.pointerDown(hold);
+  fireEvent.pointerUp(hold);
+  fireEvent.keyDown(hold, { code: 'Enter', repeat: false });
+  fireEvent.keyDown(hold, { code: 'Enter', repeat: true });
+  fireEvent.keyUp(hold, { code: 'Enter' });
+  expect(first.calls.filter((call) => call === 'mute:false')).toHaveLength(3);
+  fireEvent.keyDown(window, { code: 'Space', repeat: false });
+  fireEvent.keyDown(window, { code: 'Space', repeat: true });
+  fireEvent.keyUp(window, { code: 'Space' });
+  const input = document.createElement('input');
+  document.body.append(input);
+  fireEvent.keyDown(input, { code: 'Space' });
+  fireEvent.keyUp(input, { code: 'Space' });
+  await userEvent.click(screen.getByRole('button', { name: 'Switch provider' }));
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('shows retry guidance when microphone access is denied', async () => {
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: vi.fn(async () => {
+        throw new DOMException('Denied', 'NotAllowedError');
+      }),
+      enumerateDevices: vi.fn(async () => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
+  });
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() =>
+    expect(screen.getByText(/Allow microphone access in your browser settings/)).toBeVisible(),
+  );
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible();
+});
+
+it('shows an audio gesture recovery button', async () => {
+  first = new FakeAdapter({ autoplayBlocked: true });
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const button = await screen.findByRole('button', { name: 'Tap to enable audio' });
+  HTMLMediaElement.prototype.play = vi.fn(async () => undefined);
+  await userEvent.click(button);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'End' })).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('exposes session, transcript, devices, and permissions through hooks', async () => {
+  function Probe() {
+    const room = usePersonaSession();
+    const turns = useTranscript();
+    const devices = useDevices();
+    const permissions = useMediaPermissions();
+    return (
+      <div>
+        {room.state} {turns.length} {devices.microphones.length} {permissions.permissions.audio}
+        <button onClick={() => void permissions.request({ audio: true, video: false })}>
+          Permit
+        </button>
+      </div>
+    );
+  }
+  render(
+    <PersonaProvider client={client}>
+      <Probe />
+    </PersonaProvider>,
+  );
+  expect(screen.getByText(/idle 0 0 prompt/)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Permit' }));
+  await waitFor(() => expect(screen.getByText(/granted/)).toBeVisible());
+});
+
+it('shows an error and Retry when the server rejects startup', async () => {
+  fetcher.mockImplementation(async () => ({
+    ok: false,
+    status: 503,
+    json: async () => ({ error: 'unavailable' }),
+  }));
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible());
+  expect(screen.getByText(/Could not connect/)).toBeVisible();
+  fetcher.mockImplementation(async (url: string) => ({
+    ok: true,
+    status: 200,
+    json: async () => (url.endsWith('/sessions') ? anam : { ok: true }),
+  }));
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'End' })).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('toggles camera preview, microphone, transcript and optional controls', async () => {
+  const onStateChange = vi.fn();
+  const onEnd = vi.fn();
+  mount({ showProviderSwitch: false, showInterrupt: false, onStateChange, onEnd });
+  await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
+  expect(screen.getByLabelText('Camera preview')).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Turn camera off' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Mute microphone' });
+  expect(screen.queryByRole('button', { name: 'Switch provider' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Interrupt' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Mute microphone' }));
+  expect(first.calls).toContain('mute:true');
+  await userEvent.click(screen.getByRole('button', { name: 'Unmute microphone' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Turn camera on' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Transcript Hide' }));
+  expect(screen.queryByRole('log')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Transcript Show' }));
+  expect(screen.getByRole('log')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+  expect(onEnd).toHaveBeenCalledOnce();
+  expect(onStateChange).toHaveBeenCalledWith('ended');
+});
+
+it('provides device selection and permission requests to a custom room', async () => {
+  const device = (kind: MediaDeviceKind, id: string) =>
+    ({ kind, deviceId: id, label: id, groupId: 'group', toJSON: () => ({}) }) as MediaDeviceInfo;
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([
+    device('audioinput', 'mic1'),
+    device('videoinput', 'camera1'),
+    device('audiooutput', 'speaker1'),
+  ]);
+  function Probe() {
+    const devices = useDevices();
+    return (
+      <div>
+        <button onClick={() => void devices.requestPermissions({ audio: true, video: false })}>
+          Request
+        </button>
+        <span>{devices.permission.audio}</span>
+        <button onClick={() => void devices.setMic('mic1')}>Mic</button>
+        <button onClick={() => void devices.setCamera('camera1')}>Camera</button>
+        <button onClick={() => void devices.setSpeaker('speaker1')}>Speaker</button>
+        <span>
+          {devices.selected.mic} {devices.selected.camera} {devices.selected.speaker}
+        </span>
+      </div>
+    );
+  }
+  render(
+    <PersonaProvider client={client}>
+      <Probe />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Request' }));
+  await waitFor(() => expect(screen.getByText('granted')).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'Mic' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Camera' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Speaker' }));
+  expect(screen.getByText('mic1 camera1 speaker1')).toBeVisible();
+});
+
+it('reports failover details and lets Start again connect a new room', async () => {
+  const onFailover = vi.fn();
+  const onTranscript = vi.fn();
+  const onSpeaking = vi.fn();
+  mount({ onFailover, onTranscript, onSpeaking });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Switch provider' });
+  first.emit('speaking', { role: 'assistant', speaking: true });
+  first.emit('transcript', {
+    id: 'a',
+    role: 'assistant',
+    text: 'Partial',
+    final: false,
+    interrupted: false,
+    provider: 'anam',
+  });
+  await waitFor(() => expect(onTranscript).toHaveBeenCalled());
+  expect(onSpeaking).toHaveBeenCalled();
+  first.emit('failure', { provider: 'anam', kind: 'simulated_failure' });
+  await waitFor(() =>
+    expect(onFailover).toHaveBeenCalledWith(expect.objectContaining({ from: 'anam', to: 'tavus' })),
+  );
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+  first = new FakeAdapter();
+  second = new FakeAdapter();
+  await userEvent.click(screen.getByRole('button', { name: 'Start again' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'End' })).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('renders named devices and records selection changes', async () => {
+  const device = (kind: MediaDeviceKind, id: string, label: string) =>
+    ({ kind, deviceId: id, label, groupId: 'g', toJSON: () => ({}) }) as MediaDeviceInfo;
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([
+    device('audioinput', 'mic1', 'Desk mic'),
+    device('videoinput', 'cam1', ''),
+    device('audiooutput', 'speaker1', 'Desk speaker'),
+  ]);
+  mount();
+  await waitFor(() => expect(screen.getByRole('option', { name: 'Desk mic' })).toBeInTheDocument());
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Microphone' }), 'mic1');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Camera' }), 'cam1');
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Speaker' }), 'speaker1');
+  expect(screen.getByRole('option', { name: 'cam1' })).toBeInTheDocument();
+});
+
+it('shows action errors and propagates session errors', async () => {
+  const onError = vi.fn();
+  mount({ onError });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Turn camera on' });
+  vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+    new Error('camera unavailable'),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Turn camera on' }));
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not access camera'),
+  );
+  first.emit('failure', { provider: 'anam', kind: 'mic_permission_denied' });
+  await waitFor(() => expect(onError).toHaveBeenCalled());
+});
+
+it('shows user turns, supports permissions for video only, and rejects hooks outside provider', async () => {
+  expect(() => render(<ProbeOutside />)).toThrow('PersonaProvider is required');
+  function Probe() {
+    const media = useMediaPermissions();
+    return (
+      <button onClick={() => void media.request({ audio: false, video: true })}>
+        {media.permissions.video}
+      </button>
+    );
+  }
+  render(
+    <PersonaProvider client={client}>
+      <Probe />
+      <PersonaRoom persona="demo" />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'prompt' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'granted' })).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  first.emit('speaking', { role: 'user', speaking: true });
+  first.emit('transcript', {
+    id: 'user1',
+    role: 'user',
+    text: 'A user turn',
+    final: true,
+    interrupted: false,
+    provider: 'anam',
+  });
+  await waitFor(() => expect(screen.getByRole('log')).toHaveTextContent('You: A user turn'));
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+function ProbeOutside() {
+  usePersonaSession();
+  return null;
+}
+
+it('constructs a client from clientOptions when none is supplied', () => {
+  render(
+    <PersonaProvider
+      clientOptions={{
+        fetch: fetcher as unknown as typeof fetch,
+        adapterFactories: { anam: () => first, tavus: () => second },
+      }}
+    >
+      <PersonaRoom persona="demo" />
+    </PersonaProvider>,
+  );
+  expect(screen.getByRole('button', { name: 'Start' })).toBeVisible();
+});
+
+it('converts an unexpected client failure into a visible connect error', async () => {
+  const broken = {
+    ...client,
+    connect: async () => {
+      throw new Error('unexpected');
+    },
+    listDevices: async () => [],
+    onDeviceChange: () => () => undefined,
+  } as unknown as PersonaClient;
+  render(
+    <PersonaProvider client={broken}>
+      <PersonaRoom persona="demo" />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('connect_error'));
+});
+
+it('keeps the permission prompt visible while the browser is deciding', async () => {
+  let rejectPermission: (reason: unknown) => void = () => undefined;
+  vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementationOnce(
+    () =>
+      new Promise<MediaStream>((_resolve, reject) => {
+        rejectPermission = reject;
+      }),
+  );
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  expect(screen.getByText(/Allow microphone access/)).toBeVisible();
+  rejectPermission(new DOMException('Denied', 'NotAllowedError'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible());
+});
+
+it('measures microphone level before joining and releases its audio analyser', async () => {
+  const disconnect = vi.fn();
+  const close = vi.fn(async () => undefined);
+  const original = globalThis.AudioContext;
+  const AudioContextFake = class {
+    createAnalyser() {
+      return { fftSize: 128, getByteTimeDomainData: (samples: Uint8Array) => samples.fill(192) };
+    }
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect };
+    }
+    close = close;
+  };
+  Object.defineProperty(globalThis, 'AudioContext', {
+    configurable: true,
+    value: AudioContextFake,
+  });
+  const view = mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+  await waitFor(() =>
+    expect(screen.getByRole('meter', { name: 'Microphone level' })).toHaveAttribute(
+      'aria-valuenow',
+      '50',
+    ),
+  );
+  view.unmount();
+  expect(disconnect).toHaveBeenCalled();
+  expect(close).toHaveBeenCalled();
+  Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: original });
+});
+
+it('explains denied microphone access during the prejoin level test', async () => {
+  vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+    new DOMException('Denied', 'NotAllowedError'),
+  );
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+  await waitFor(() =>
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Allow microphone access to test the level',
+    ),
+  );
+});
+
+it('shows a failover overlay until the next provider is live and tracks a manual return', async () => {
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Switch provider' });
+  let release: (value: {
+    ok: boolean;
+    status: number;
+    json: () => Promise<SessionGrant>;
+  }) => void = () => undefined;
+  fetcher.mockImplementation((url: string) =>
+    url.endsWith('/failover')
+      ? new Promise((resolve) => {
+          release = resolve;
+        })
+      : Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+  );
+  first.emit('failure', { provider: 'anam', kind: 'provider_crash' });
+  await waitFor(() => expect(screen.getByText('Switching to Tavus…')).toBeVisible());
+  expect(screen.getByText(/Anam → Tavus/)).toBeVisible();
+  release({ ok: true, status: 200, json: async () => tavus });
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+  first = new FakeAdapter();
+  fetcher.mockImplementation(async (url: string) => ({
+    ok: true,
+    status: 200,
+    json: async () => (url.endsWith('/failover') ? { ...anam, attempt: 3 } : { ok: true }),
+  }));
+  await userEvent.click(screen.getByRole('button', { name: 'Switch provider' }));
+  await waitFor(() => expect(screen.getByText('Anam')).toBeVisible());
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('supports initial push to talk mode, audio scroll, and control failures', async () => {
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  mount({ initialInputMode: 'push_to_talk' });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Hold to talk' });
+  first.emit('transcript', {
+    id: 'a',
+    role: 'assistant',
+    text: 'Hello',
+    final: true,
+    interrupted: false,
+    provider: 'anam',
+  });
+  await waitFor(() => expect(scroll).toHaveBeenCalled());
+  vi.spyOn(first, 'setMicMuted').mockImplementation(() => {
+    throw new Error('mute failed');
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Mute microphone' }));
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('mute failed'));
+  await userEvent.click(screen.getByRole('button', { name: 'Use hands free' }));
+  expect(screen.getByRole('button', { name: 'Use push to talk' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+  delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+});
+
+it('cancels a connect in progress on end and on unmount, ending the server session', async () => {
+  first = new FakeAdapter({ start: 'stall' });
+  const errors: string[] = [];
+  function Probe() {
+    const room = usePersonaSession();
+    const { onError } = room;
+    useEffect(() => onError((value) => errors.push(value.code)), [onError]);
+    return (
+      <div>
+        <span data-testid="state">{room.state}</span>
+        <button onClick={() => void room.connect('demo')}>Connect</button>
+        <button onClick={() => void room.end()}>Cancel</button>
+      </div>
+    );
+  }
+  const view = render(
+    <PersonaProvider client={client}>
+      <Probe />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  await waitFor(() => expect(first.calls).toContain('start'));
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.getByTestId('state')).toHaveTextContent('ended'));
+  expect(errors).toEqual([]);
+  expect(first.calls).toContain('stop');
+  await waitFor(() =>
+    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1),
+  );
+  first = new FakeAdapter({ start: 'stall' });
+  await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  await waitFor(() => expect(first.calls).toContain('start'));
+  view.unmount();
+  await waitFor(() => expect(first.calls).toContain('stop'));
+  expect(errors).toEqual([]);
+});
+
+it('shows Could not connect when every provider fails during startup', async () => {
+  first = new FakeAdapter({ start: 'failure' });
+  fetcher.mockImplementation(async (url: string) => ({
+    ok: !url.endsWith('/failover'),
+    status: url.endsWith('/failover') ? 409 : 200,
+    json: async () =>
+      url.endsWith('/failover')
+        ? { detail: { error: 'no_provider_left' } }
+        : url.endsWith('/sessions')
+          ? anam
+          : { ok: true },
+  }));
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible());
+  expect(screen.getAllByText(/Could not connect/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/Allow microphone access/)).toBeNull();
+});

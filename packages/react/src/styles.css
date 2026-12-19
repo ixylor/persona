@@ -1,0 +1,233 @@
+.psdk-room {
+  --psdk-accent: #7457ed;
+  --psdk-bg: #f7f8fc;
+  --psdk-fg: #18213a;
+  --psdk-surface: #fff;
+  --psdk-radius: 16px;
+  --psdk-font: system-ui, sans-serif;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr);
+  gap: 16px;
+  color: var(--psdk-fg);
+  background: var(--psdk-bg);
+  font-family: var(--psdk-font);
+  padding: 16px;
+  border-radius: var(--psdk-radius);
+}
+.psdk-room[data-theme='dark'],
+[data-theme='dark'] .psdk-room {
+  --psdk-bg: #101525;
+  --psdk-fg: #f4f5fb;
+  --psdk-surface: #1b2337;
+  --psdk-accent: #a18cff;
+}
+.psdk-stage,
+.psdk-transcript {
+  background: var(--psdk-surface);
+  border-radius: var(--psdk-radius);
+  overflow: hidden;
+}
+.psdk-stage {
+  position: relative;
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+}
+.psdk-video {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  background: radial-gradient(circle at 50% 30%, #424d82, #101525 68%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.psdk-video video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  position: absolute;
+  inset: 0;
+}
+.psdk-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+  background: #161d30d9;
+  color: white;
+  padding: 6px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+}
+.psdk-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #101525bb;
+  color: white;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  text-align: center;
+}
+.psdk-overlay small,
+.psdk-status small {
+  font-size: 13px;
+  opacity: 0.8;
+}
+.psdk-spinner {
+  display: block;
+  width: 24px;
+  height: 24px;
+  border: 3px solid #ffffff66;
+  border-top-color: var(--psdk-accent);
+  border-radius: 50%;
+  animation: psdk-spin 0.8s linear infinite;
+}
+@keyframes psdk-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.psdk-prejoin,
+.psdk-status {
+  padding: 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.psdk-prejoin h2 {
+  margin: 0;
+}
+.psdk-prejoin p {
+  margin: 0;
+}
+.psdk-devices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+.psdk-device {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  text-align: left;
+}
+.psdk-device select {
+  max-width: 160px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--psdk-surface);
+  color: var(--psdk-fg);
+}
+.psdk-meter {
+  width: 64px;
+  height: 8px;
+  border-radius: 8px;
+  background: #818ca333;
+  overflow: hidden;
+  align-self: center;
+}
+.psdk-meter span {
+  display: block;
+  width: 5%;
+  height: 100%;
+  background: var(--psdk-accent);
+}
+.psdk-preview {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 2;
+  width: 120px;
+  height: 90px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #20283c;
+}
+.psdk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  padding: 14px;
+}
+.psdk-room button {
+  border: 1px solid #858da555;
+  border-radius: 9px;
+  background: var(--psdk-surface);
+  color: var(--psdk-fg);
+  padding: 9px 13px;
+  cursor: pointer;
+  font: inherit;
+}
+.psdk-room button:hover:not(:disabled) {
+  border-color: var(--psdk-accent);
+}
+.psdk-room button:focus-visible,
+.psdk-room select:focus-visible {
+  outline: 3px solid var(--psdk-accent);
+  outline-offset: 2px;
+}
+.psdk-room button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.psdk-room .psdk-primary {
+  background: var(--psdk-accent);
+  color: white;
+  border-color: var(--psdk-accent);
+}
+.psdk-transcript {
+  display: flex;
+  flex-direction: column;
+  min-height: 300px;
+}
+.psdk-transcript > button {
+  margin: 12px;
+  align-self: flex-start;
+}
+.psdk-turns {
+  overflow: auto;
+  max-height: 460px;
+  padding: 4px 16px 16px;
+}
+.psdk-turn {
+  margin: 10px 0;
+  line-height: 1.45;
+}
+.psdk-partial {
+  opacity: 0.55;
+}
+@media (max-width: 750px) {
+  .psdk-room {
+    grid-template-columns: 1fr;
+  }
+  .psdk-stage {
+    min-height: 400px;
+  }
+  .psdk-transcript {
+    min-height: 150px;
+  }
+}
+
+.psdk-talking {
+  background: var(--psdk-accent);
+  color: #fff;
+}
+.psdk-caption {
+  min-height: 1.5em;
+  margin: 0.5rem 0 0;
+  font-style: italic;
+  opacity: 0.85;
+}
