@@ -209,8 +209,8 @@ describe('N9: a new hold invalidates an earlier answer', () => {
     session.pushToTalk(true);
     adapter.emit('transcript', user('u1', 'first', true));
     session.pushToTalk(false);
-    await vi.advanceTimersByTimeAsync(10);
-    await flush();
+    // The commit hash settles on the real event loop: wait for the delivery itself.
+    await until(() => adapter.calls.includes('user:first'));
     adapter.calls.length = 0;
     session.pushToTalk(true);
     expect(adapter.calls[0]).toBe('interrupt');

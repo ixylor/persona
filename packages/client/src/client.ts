@@ -12,6 +12,7 @@ import type { Clock } from './timers';
 import { PersonaError } from './errors';
 import { createLogger } from './logger';
 import type { Logger } from './logger';
+import type { ProviderName } from './providers';
 
 function aborted(): PersonaError {
   return new PersonaError('aborted', 'Connection was aborted');
@@ -38,7 +39,8 @@ export interface PersonaClientOptions {
   baseUrl: string;
   fetch?: typeof fetch;
   headers?: () => Record<string, string>;
-  adapterFactories?: Partial<Record<'anam' | 'tavus', AdapterFactory>>;
+  /** Replace the adapter of a provider (tests, custom transports). */
+  adapterFactories?: Partial<Record<ProviderName, AdapterFactory>>;
   clock?: Clock;
   logger?: Logger;
   debug?: boolean;
@@ -48,7 +50,7 @@ export class PersonaClient {
   /** Local media device manager, usable before connecting. */
   readonly devices = new DeviceManager();
   private readonly api: Api;
-  private readonly factories: Record<'anam' | 'tavus', AdapterFactory>;
+  private readonly factories: Partial<Record<ProviderName, AdapterFactory>>;
   private readonly clock: Clock;
   private readonly logger: Logger;
   constructor(options: PersonaClientOptions) {
@@ -57,13 +59,14 @@ export class PersonaClient {
       options.fetch ?? fetch,
       options.headers ?? (() => ({})),
     );
-    this.factories = {
-      anam: () => new AnamAdapter(),
-      tavus: () => new TavusAdapter(),
-      ...options.adapterFactories,
-    };
     this.clock = options.clock ?? browserClock;
     this.logger = options.logger ?? createLogger(options.debug);
+    // The adapter registry: one entry per provider, looked up by the grant's provider name.
+    this.factories = {
+      anam: () => new AnamAdapter(undefined, this.logger),
+      tavus: () => new TavusAdapter(undefined, this.logger),
+      ...options.adapterFactories,
+    };
   }
   /**
    * Create and connect a new persona session. The microphone is acquired before the server
@@ -82,6 +85,12 @@ export class PersonaClient {
     inputMode?: InputMode;
     /** Device ids chosen before connecting (mic, camera, speaker). */
     devices?: { mic?: string; camera?: string; speaker?: string };
+    /**
+     * Called with the session as soon as it exists, before its provider starts, so
+     * observers subscribe in time for the initial failover, early captions and provider
+     * events. A throwing callback is logged and does not stop the connect.
+     */
+    onSession?: (session: PersonaSession) => void;
   }): Promise<PersonaSession> {
     const { signal } = options;
     if (signal?.aborted) throw aborted();
@@ -114,6 +123,14 @@ export class PersonaClient {
       this.logger,
       options.devices,
     );
+    try {
+      options.onSession?.(session);
+    } catch (cause) {
+      this.logger.error('session.observer_failed', {
+        session_id: grant.session_id,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+    }
     const onAbort = (): void => {
       void session.end().catch((cause: unknown) => {
         this.logger.warn('session.abort_cleanup_failed', {

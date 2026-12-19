@@ -2,16 +2,46 @@ import { Emitter } from '../events';
 import { PersonaError } from '../errors';
 import type { SessionGrant } from '../api';
 import type { AdapterContext, AdapterEvents, ClientAdapter } from './types';
+import { createLogger } from '../logger';
+import type { Logger } from '../logger';
 import type Daily from '@daily-co/daily-js';
 
 type DailyModule = typeof import('@daily-co/daily-js');
 type Call = ReturnType<typeof Daily.createCallObject>;
+/**
+ * Tavus `conversation.sensitivity` values. Sensitivity only tunes how eagerly Tavus ends a
+ * user turn on a pause; it is NOT a manual commit mode. Push to talk relies on the SDK
+ * server's commit gate (docs/design/push-to-talk.md §0), never on this setting.
+ */
 const PTT_PAUSE_SENSITIVITY = 'high';
 const HANDS_FREE_PAUSE_SENSITIVITY = 'auto';
 /**
+ * Daily's documented app-message limit (4 KB). Daily measures `JSON.stringify(data).length`;
+ * UTF-8 bytes are never fewer, so checking bytes is safe. Messages are not replayed to late
+ * joiners, so a refused message is lost: oversize turns are rejected before commit.
+ */
+export const DAILY_APP_MESSAGE_MAX_BYTES = 4096;
+/** Headroom kept below the Daily limit for Daily's own framing. */
+const APP_MESSAGE_MARGIN_BYTES = 64;
+/** The `conversation.respond` interaction that submits one finished user turn. */
+function respondEnvelope(conversationId: string | undefined, text: string): object {
+  return {
+    message_type: 'conversation',
+    event_type: 'conversation.respond',
+    conversation_id: conversationId,
+    properties: { text },
+  };
+}
+/** UTF-8 size of the serialized app message. */
+function messageBytes(message: object): number {
+  return new TextEncoder().encode(JSON.stringify(message)).length;
+}
+/**
  * Daily call objects created by this SDK, with the adapter using each. Module-level singleton
- * on purpose: Daily allows one call object per page, so ownership must be known across
- * adapter instances. Weak, so a destroyed call is never retained.
+ * on purpose: Daily supports one call instance per page by default (several only with
+ * `allowMultipleCallInstances`, which this SDK does not set), and `getCallInstance()` returns
+ * that one, so ownership must be known across adapter instances. Weak, so a destroyed call
+ * is never retained.
  */
 const ownedCalls = new WeakMap<Call, TavusAdapter>();
 /** Daily based Tavus adapter. */
@@ -19,6 +49,8 @@ export class TavusAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
   /** Tavus echoes `conversation.respond` text back as a user utterance. */
   readonly echoesUserMessages = true;
+  /** Tavus finishes its greeting before it listens to the user. */
+  readonly greetsBeforeListening = true;
   private call?: Call;
   private context?: AdapterContext;
   private stopping = false;
@@ -28,12 +60,15 @@ export class TavusAdapter implements ClientAdapter {
   private streamed = new Map<string, string>();
   private inputMode: AdapterContext['inputMode'] = 'hands_free';
   private conversationId?: string;
+  /** Last speaking state and sequence per role: aliases and duplicates emit once. */
+  private speakingState = new Map<'user' | 'assistant', { speaking: boolean; seq?: number }>();
   /** Re-read the flag after an await; `stop()` may have set it meanwhile. */
   private isStopping(): boolean {
     return this.stopping;
   }
   constructor(
     private readonly load: () => Promise<DailyModule> = () => import('@daily-co/daily-js'),
+    private readonly logger: Logger = createLogger(),
   ) {}
   async start(credentials: SessionGrant['credentials'], context: AdapterContext): Promise<void> {
     if (credentials.type !== 'tavus') throw new Error('Wrong credentials');
@@ -112,7 +147,7 @@ export class TavusAdapter implements ClientAdapter {
       }
     });
     call.on('app-message', (event) => {
-      this.message(event.data);
+      this.inbound(call, event.data, event.fromId);
     });
     await call.join({ url: credentials.room_url, token: credentials.meeting_token });
     // stop() during join already left and destroyed this call; do not report success.
@@ -138,10 +173,25 @@ export class TavusAdapter implements ClientAdapter {
       video.addEventListener('timeupdate', beat);
     }
   }
-  private message(data: unknown): void {
+  /**
+   * Accept an app message only from another participant of this conversation: a message
+   * for another conversation, or one this browser sent itself, is dropped.
+   */
+  private inbound(call: Call, data: unknown, fromId: string | undefined): void {
     if (typeof data !== 'object' || data === null) return;
     const obj = data as Record<string, unknown>;
-    if (obj.message_type !== 'conversation' || typeof obj.event_type !== 'string') return;
+    if (obj.message_type !== 'conversation') return;
+    const local = call.participants().local as { session_id?: string } | undefined;
+    if (obj.conversation_id !== this.conversationId || (fromId && fromId === local?.session_id)) {
+      this.logger.debug('tavus.app_message_dropped', {
+        reason: obj.conversation_id !== this.conversationId ? 'conversation' : 'sender',
+      });
+      return;
+    }
+    this.message(obj);
+  }
+  private message(obj: Record<string, unknown>): void {
+    if (typeof obj.event_type !== 'string') return;
     const properties =
       typeof obj.properties === 'object' && obj.properties !== null
         ? (obj.properties as Record<string, unknown>)
@@ -163,7 +213,7 @@ export class TavusAdapter implements ClientAdapter {
         : obj.event_type.includes('user.')
           ? 'user'
           : role;
-      if (inferred) this.events.emit('speaking', { role: inferred, speaking });
+      if (inferred) this.speakingChanged(inferred, speaking, obj.seq);
     }
     if (
       (obj.event_type === 'conversation.utterance' ||
@@ -198,6 +248,21 @@ export class TavusAdapter implements ClientAdapter {
       });
     }
   }
+  /**
+   * Emit a speaking change once: pal/replica aliases and repeated started/stopped events
+   * collapse, and an event older (by `seq`) than the last one applied is ignored.
+   */
+  private speakingChanged(role: 'user' | 'assistant', speaking: boolean, seq: unknown): void {
+    const previous = this.speakingState.get(role);
+    const order = typeof seq === 'number' ? seq : undefined;
+    if (previous?.seq !== undefined && order !== undefined && order < previous.seq) return;
+    if (previous?.speaking === speaking) {
+      if (order !== undefined) previous.seq = order;
+      return;
+    }
+    this.speakingState.set(role, { speaking, seq: order ?? previous?.seq });
+    this.events.emit('speaking', { role, speaking });
+  }
   async stop(): Promise<void> {
     this.stopping = true;
     if (this.context) {
@@ -221,6 +286,7 @@ export class TavusAdapter implements ClientAdapter {
       this.context = undefined;
       this.seen.clear();
       this.streamed.clear();
+      this.speakingState.clear();
       this.events.clear();
     }
   }
@@ -234,6 +300,7 @@ export class TavusAdapter implements ClientAdapter {
       {
         message_type: 'conversation',
         event_type: 'conversation.sensitivity',
+        conversation_id: this.conversationId,
         properties: {
           participant_pause_sensitivity:
             mode === 'push_to_talk' ? PTT_PAUSE_SENSITIVITY : HANDS_FREE_PAUSE_SENSITIVITY,
@@ -256,21 +323,31 @@ export class TavusAdapter implements ClientAdapter {
   }
   interrupt(): void {
     this.call?.sendAppMessage(
-      { message_type: 'conversation', event_type: 'conversation.interrupt' },
+      {
+        message_type: 'conversation',
+        event_type: 'conversation.interrupt',
+        conversation_id: this.conversationId,
+      },
       '*',
     );
+  }
+  /**
+   * Refuse a turn whose complete `conversation.respond` envelope would exceed Daily's
+   * app-message limit (minus a margin). Called before the turn is committed.
+   */
+  validateUserMessage(text: string): void {
+    const bytes = messageBytes(respondEnvelope(this.conversationId, text));
+    if (bytes > DAILY_APP_MESSAGE_MAX_BYTES - APP_MESSAGE_MARGIN_BYTES)
+      throw new PersonaError(
+        'turn_too_long',
+        `The turn is too long to send to the avatar (${bytes} bytes)`,
+        'tavus',
+      );
   }
   /** Send `conversation.respond`: Tavus treats the text as a finished user turn. */
   sendUserMessage(text: string): void {
     if (!this.call) throw new Error('Tavus call is not started');
-    this.call.sendAppMessage(
-      {
-        message_type: 'conversation',
-        event_type: 'conversation.respond',
-        conversation_id: this.conversationId,
-        properties: { text },
-      },
-      '*',
-    );
+    this.validateUserMessage(text);
+    this.call.sendAppMessage(respondEnvelope(this.conversationId, text), '*');
   }
 }

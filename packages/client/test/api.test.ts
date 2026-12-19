@@ -72,11 +72,11 @@ describe('typed session API', () => {
       status: 200,
       json: () => Promise.reject(new SyntaxError('empty')),
     });
-    await expect(api.end('ps_1')).resolves.toBeUndefined();
+    await expect(api.end('ps_1')).resolves.toEqual({ stop: 'unknown' });
     await expect(api.heartbeat('ps_1')).resolves.toBeUndefined();
     await expect(api.providerSession('ps_1', 'anam', 'a1')).resolves.toBeUndefined();
     request.mockResolvedValue({ ok: true, status: 204 });
-    await expect(api.end('ps_1')).resolves.toBeUndefined();
+    await expect(api.end('ps_1')).resolves.toEqual({ stop: 'unknown' });
   });
   it('maps a network failure to a stable code', async () => {
     request.mockRejectedValue(new TypeError('offline'));
@@ -87,7 +87,7 @@ describe('typed session API', () => {
     [500, 'server_error'],
     [503, 'server_error'],
   ])('maps HTTP %i to %s', async (status, code) => {
-    request.mockResolvedValue(reply({ error: 'unavailable' }, status));
+    request.mockResolvedValue(reply({ detail: 'unavailable' }, status));
     await expect(api.failover('ps_1', 'anam', 'stall')).rejects.toMatchObject({ code });
   });
   it('surfaces HTTP errors even when the error body is invalid JSON', async () => {

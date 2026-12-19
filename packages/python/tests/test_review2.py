@@ -17,6 +17,7 @@ from typing import Literal, cast
 
 import httpx
 import pytest
+from _live_keys import live_marker
 from fastapi import FastAPI
 
 from ixylor_persona import BrainContext, PersonaServer
@@ -178,7 +179,7 @@ def brain_body(sid: str, user: str) -> dict[str, object]:
         "model": "m",
         "stream": True,
         "messages": [
-            {"role": "system", "content": placeholder(sid)},
+            {"role": "system", "content": "placeholder " + live_marker(sid)},
             {"role": "user", "content": user},
         ],
     }

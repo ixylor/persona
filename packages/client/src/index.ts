@@ -6,7 +6,7 @@ export { PersonaError } from './errors';
 export { DeviceManager } from './media';
 export type { MediaPermissions } from './media';
 export type { TranscriptEvent } from './transcript';
-export type { InputMode, TurnEvent, TurnState } from './turn';
+export type { InputMode, TurnEvent, TurnState, TurnTiming } from './turn';
 export { FakeAdapter } from './adapters/fake';
 export type {
   AdapterContext,
@@ -14,7 +14,9 @@ export type {
   AdapterFactory,
   ClientAdapter,
   FailureSignal,
+  ProviderWarning,
 } from './adapters/types';
-export type { SessionGrant } from './api';
+export type { EndResult, SessionGrant, StopState } from './api';
+export type { ProviderName } from './providers';
 export type { Clock } from './timers';
 export type { Logger } from './logger';

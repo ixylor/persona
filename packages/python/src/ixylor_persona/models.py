@@ -31,6 +31,11 @@ class TranscriptTurn:
     source: Literal["brain", "client", "provider"]
     interrupted: bool = False
     ts: datetime = field(default_factory=utcnow)
+    provider_meta: dict[str, object] | None = None
+    """Provider reconciliation data (``source == "provider"`` only), as the provider reported
+    it: Anam ``timestamp``, ``speaking_duration_seconds``, ``was_interrupted``; Tavus
+    ``timestamp``, ``seconds_from_start``, ``duration``, ``inference_id``. Never part of
+    the brain history."""
 
 
 @dataclass
@@ -48,6 +53,8 @@ class Attempt:
     key: str = field(default_factory=new_attempt_key)
     """Random id in this attempt's provider marker: a provider session proven to carry it belongs
     to exactly this attempt, never to a sibling attempt of the same session."""
+    created: bool = False
+    """True once the provider answered the start successfully (credentials returned)."""
 
 
 InputMode = Literal["hands_free", "push_to_talk"]
@@ -60,6 +67,8 @@ class PendingCommit:
     turn_id: str
     text_sha256: str
     expires_at: datetime
+    received_at: datetime | None = None
+    """When the server recorded the commit (for ``commit_to_brain_ms``)."""
 
 
 @dataclass

@@ -149,6 +149,10 @@ def create_app() -> FastAPI:
             The reply passes the same gate as real provider calls (push-to-talk commits,
             session status), so the browser demo exercises it end to end.
             """
+            # A real provider's marker names the attempt it was created for; the fake
+            # provider speaks for the session's newest attempt (SPEC §5.1 item 3a).
+            session = await server.store.get(session_id)
+            key = session.attempts[-1].key if session and session.attempts else None
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://internal") as c:
                 response = await c.post(
@@ -158,7 +162,7 @@ def create_app() -> FastAPI:
                         "model": "fake",
                         "stream": True,
                         "messages": [
-                            {"role": "system", "content": placeholder(session_id)},
+                            {"role": "system", "content": placeholder(session_id, key)},
                             {"role": "user", "content": body.text},
                         ],
                     },

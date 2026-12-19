@@ -2,8 +2,25 @@ import { Emitter } from '../events';
 import { PersonaError } from '../errors';
 import type { AdapterContext, AdapterEvents, ClientAdapter } from './types';
 import type { SessionGrant } from '../api';
+import { createLogger } from '../logger';
+import type { Logger } from '../logger';
 
 type AnamModule = typeof import('@anam-ai/js-sdk');
+type InputMode = AdapterContext['inputMode'];
+/** Anam `voiceDetectionOptions` per input mode, from the grant's `client_config.ptt.anam`. */
+type VoiceDetection = Partial<Record<InputMode, Record<string, unknown>>>;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+/** Read `ptt.anam = {push_to_talk: {...}, hands_free: {...}}`; anything else is ignored. */
+function voiceDetection(ptt: AdapterContext['ptt']): VoiceDetection {
+  const anam = ptt?.anam;
+  if (!isRecord(anam)) return {};
+  const sets: VoiceDetection = {};
+  if (isRecord(anam.push_to_talk)) sets.push_to_talk = anam.push_to_talk;
+  if (isRecord(anam.hands_free)) sets.hands_free = anam.hands_free;
+  return sets;
+}
 /** Browser Anam adapter. The SDK module is loaded only when selected. */
 export class AnamAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
@@ -22,11 +39,19 @@ export class AnamAdapter implements ClientAdapter {
   private channelOpen = false;
   private idPoll?: ReturnType<typeof setInterval>;
   private startInFlight?: Promise<void>;
+  /** Turn-detection settings per input mode (empty when the server sent none). */
+  private voiceSets: VoiceDetection = {};
+  /** The input mode the session wants, and the one whose settings Anam last received. */
+  private desiredMode?: InputMode;
+  private appliedMode?: InputMode;
   /** Re-read the flag after an await; `stop()` may have set it meanwhile. */
   private isStopping(): boolean {
     return this.stopping;
   }
-  constructor(private readonly load: () => Promise<AnamModule> = () => import('@anam-ai/js-sdk')) {}
+  constructor(
+    private readonly load: () => Promise<AnamModule> = () => import('@anam-ai/js-sdk'),
+    private readonly logger: Logger = createLogger(),
+  ) {}
   private listen(
     client: ReturnType<AnamModule['createClient']>,
     event: string,
@@ -63,6 +88,8 @@ export class AnamAdapter implements ClientAdapter {
   ): Promise<void> {
     if (credentials.type !== 'anam') throw new Error('Wrong credentials');
     this.context = context;
+    this.voiceSets = voiceDetection(context.ptt);
+    this.desiredMode = context.inputMode;
     const { createClient } = await this.load();
     // stop() may have run while the SDK module was loading: start nothing.
     if (this.isStopping()) throw new Error('Adapter stopped before start');
@@ -74,6 +101,11 @@ export class AnamAdapter implements ClientAdapter {
     this.client = client;
     this.listen(client, 'DATA_CHANNEL_OPEN', () => {
       this.channelOpen = true;
+      this.applyVoiceDetection();
+    });
+    this.listen(client, 'SERVER_WARNING', (message: string) => {
+      // Non-fatal (e.g. a rejected persona_config update): the session continues.
+      this.events.emit('warning', { provider: 'anam', detail: message });
     });
     this.listen(client, 'CONNECTION_CLOSED', (reason: string, detail?: string) => {
       this.channelOpen = false;
@@ -254,8 +286,37 @@ export class AnamAdapter implements ClientAdapter {
     if (muted) this.client?.muteInputAudio();
     else this.client?.unmuteInputAudio();
   }
-  setInputMode(): void {
-    /* Session manages mute state. */
+  /**
+   * Mute state is managed by the session; here Anam's turn detection follows the mode:
+   * entering push to talk sends the grant's push-to-talk `voiceDetectionOptions` (turn skip
+   * off), leaving it restores the hands-free set. Sent once the data channel is open;
+   * repeated modes are not resent; without settings in the grant this does nothing.
+   */
+  setInputMode(mode: InputMode): void {
+    this.desiredMode = mode;
+    this.applyVoiceDetection();
+  }
+  private applyVoiceDetection(): void {
+    const mode = this.desiredMode;
+    const client = this.client;
+    if (!mode || mode === this.appliedMode || !client || !this.channelOpen || this.stopping) return;
+    const options = this.voiceSets[mode];
+    if (!options) return;
+    try {
+      client.sendDataMessage(
+        JSON.stringify({
+          message_type: 'persona_config',
+          data: { voiceDetectionOptions: options },
+        }),
+      );
+      this.appliedMode = mode;
+    } catch (cause) {
+      // Best effort: the session goes on with the previous turn detection.
+      this.logger.warn('anam.persona_config_failed', {
+        mode,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+    }
   }
   async setMicDevice(id: string): Promise<void> {
     await this.client?.changeAudioInputDevice(id);

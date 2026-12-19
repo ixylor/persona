@@ -20,6 +20,7 @@ import httpx
 import pytest
 import respx
 import yaml
+from _live_keys import live_marker
 from fastapi import FastAPI, Request
 from pydantic import ValidationError
 from starlette.responses import StreamingResponse
@@ -159,7 +160,7 @@ def brain_body(sid: str, user: str = "Hi") -> dict[str, object]:
         "model": "m",
         "stream": True,
         "messages": [
-            {"role": "system", "content": f"placeholder [[psdk:{sid}]]"},
+            {"role": "system", "content": f"placeholder {live_marker(sid)}"},
             {"role": "user", "content": user},
         ],
     }
@@ -462,18 +463,19 @@ async def test_anam_listing_reads_start_time_then_created_at() -> None:
                     _anam_entry("a3", "ps_" + "3" * 26),
                     _anam_entry("a4", "ps_" + "4" * 26, startTime="2026-12-19T08:00:00Z"),
                 ],
-                "meta": {"next": 2},
+                "meta": {"next": None},
             },
         )
     )
-    listed = await AnamAdapter("key", "llm").list_active(now=now)
+    listed = await AnamAdapter("key", "llm").list_active()
     ages = {item["provider_session_id"]: item["created_at"] for item in listed}
     assert ages == {
         "a1": datetime(2026, 12, 19, 11, 0, tzinfo=UTC),
         "a2": datetime(2026, 12, 19, 11, 30, tzinfo=UTC),
         "a3": None,  # unknown age: listed, but never auto-stopped by the sweeper
+        "a4": now - timedelta(hours=4),  # active-only listing: no age cutoff
     }
-    assert route.call_count == 1  # the old startTime ends paging
+    assert route.call_count == 1
 
 
 @pytest.mark.asyncio

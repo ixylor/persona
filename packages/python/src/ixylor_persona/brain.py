@@ -19,9 +19,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ._hooks import _HookDispatcher
 from .config import ProviderName
-from .marker import canonical_turn_text, find_marker, strip_perception
-from .models import BrainContext, SessionEvent, TranscriptTurn, utcnow
+from .marker import canonical_turn_text, find_all_markers, strip_perception
+from .models import BrainContext, Session, SessionEvent, TranscriptTurn, utcnow
 from .store import SessionStore
 
 Brain = Callable[[BrainContext], AsyncIterator[str]]
@@ -78,6 +79,7 @@ class _Generation:
         on_transcript: TranscriptHook | None,
         on_event: EventHook | None,
         created: float,
+        hooks: _HookDispatcher,
     ) -> None:
         self.context = context
         self.sid = context.session_id
@@ -102,6 +104,7 @@ class _Generation:
         self._store = store
         self._on_transcript = on_transcript
         self._on_event = on_event
+        self._hooks = hooks
         self._changed = asyncio.Event()
         self._demand = asyncio.Event()
         self._cancel_requested = False
@@ -154,7 +157,7 @@ class _Generation:
                         break
                     if not isinstance(piece, str):
                         raise TypeError("brain yielded a non-string chunk")
-                    if self.first_token_ms is None:
+                    if self.first_token_ms is None and piece:
                         self.first_token_ms = (time.monotonic() - self._started_at) * 1000
                     self.chunks.append(piece)
                     self._notify()
@@ -238,41 +241,50 @@ class _Generation:
                 self.interrupted or self.failed or stale,
             )
             await self._store.append_turn(self.sid, turn)
-        # Persist first, then hooks: a failing hook never prevents persistence.
+        # Persist first, then hooks, in the background: a failing or hanging hook never
+        # prevents persistence nor delays the stream's end.
         if not self.interrupted:
-            if self.user_turn is not None:
-                await self._hook(self.user_turn)
-            if turn is not None and not turn.interrupted:
-                await self._hook(turn)
-        if self.failed and self._on_event:
-            try:
-                await self._on_event(self.sid, "error")
-            except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
-                self._log_hook_failure("on_session_event", exc)
-        if not self.interrupted and not self.failed:
-            _log.debug(
-                "brain.turn.completed",
-                extra=_extra(
-                    self.sid,
-                    self.provider,
-                    self.attempt,
-                    event="brain.turn.completed",
-                    first_token_ms=self.first_token_ms,
-                    total_ms=(time.monotonic() - self._started_at) * 1000,
-                ),
+            final = [t for t in (self.user_turn, turn) if t is not None and not t.interrupted]
+            if final and self._on_transcript is not None:
+                self._hooks.dispatch(
+                    "on_transcript",
+                    lambda: self._transcript_hooks(final),
+                    session_id=self.sid,
+                    failure_event="brain.hook.failed",
+                )
+        on_event = self._on_event
+        if self.failed and on_event is not None:
+            self._hooks.dispatch(
+                "on_session_event",
+                lambda: on_event(self.sid, "error"),
+                session_id=self.sid,
+                failure_event="brain.hook.failed",
             )
+        if not self.interrupted and not self.failed:
+            timing = _extra(
+                self.sid,
+                self.provider,
+                self.attempt,
+                first_token_ms=self.first_token_ms,
+                total_ms=(time.monotonic() - self._started_at) * 1000,
+            )
+            _log.debug("brain.turn.completed", extra={"event": "brain.turn.completed", **timing})
+            _log.info("brain.completed", extra={"event": "brain.completed", **timing})
 
     async def _is_stale(self) -> bool:
         current = await self._store.get(self.sid)
         return current is None or current.status == "ended" or len(current.attempts) != self.attempt
 
-    async def _hook(self, turn: TranscriptTurn) -> None:
-        if self._on_transcript is None:
+    async def _transcript_hooks(self, turns: list[TranscriptTurn]) -> None:
+        """Call ``on_transcript`` for each turn in order; one failure never skips the next."""
+        hook = self._on_transcript
+        if hook is None:  # only dispatched with a hook; kept for type narrowing
             return
-        try:
-            await self._on_transcript(self.sid, turn)
-        except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
-            self._log_hook_failure("on_transcript", exc)
+        for turn in turns:
+            try:
+                await hook(self.sid, turn)
+            except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
+                self._log_hook_failure("on_transcript", exc)
 
     def _log_hook_failure(self, hook: str, exc: Exception) -> None:
         _log.error(
@@ -429,42 +441,68 @@ async def handle_brain(
     keepalive_seconds: float = 10,
     runs: BrainRuns | None = None,
     consume_commit: CommitGate | None = None,
+    hooks: _HookDispatcher | None = None,
 ) -> StreamingResponse | JSONResponse:
     """Resolve provider input to SDK history and stream the application brain.
 
-    In ``push_to_talk`` mode only a call whose user text matches a commit consumed through
-    ``consume_commit`` (or that joins a running committed turn) reaches the brain; every other
-    call gets an empty completion and is neither stored nor hooked (SPEC §5.1 item 12).
+    The request must carry exactly one marker naming the session's live attempt; a stale,
+    unknown, unkeyed or conflicting marker gets an empty completion before anything is read
+    or stored (SPEC §5.1 item 3a). In ``push_to_talk`` mode only a call whose user text matches
+    a commit consumed through ``consume_commit`` (or that joins a running committed turn)
+    reaches the brain; every other call gets an empty completion and is neither stored nor
+    hooked (SPEC §5.1 item 12). Application hooks run through ``hooks`` (bounded, isolated).
     """
     try:
         body = await request.json()
         if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
             return JSONResponse({"error": "invalid_request"}, status_code=400)
         model = str(body.get("model", "ixylor-persona-brain"))
+        streaming = body.get("stream") is True
         messages = body["messages"]
-        sid = next(
-            (
-                sid
-                for message in messages
-                if isinstance(message, dict)
-                and message.get("role") == "system"
-                and isinstance(message.get("content"), str)
-                if (sid := find_marker(message["content"]))
-            ),
-            None,
-        )
-        if sid is None:
+        markers = {
+            marker
+            for message in messages
+            if isinstance(message, dict)
+            and message.get("role") == "system"
+            and isinstance(message.get("content"), str)
+            for marker in find_all_markers(message["content"])
+        }
+        if not markers:
             _log.warning("Brain request missing session marker")
-            return _error_response(model, "session_not_found", body.get("stream") is True)
+            return _error_response(model, "session_not_found", streaming)
+        if len(markers) > 1:
+            sids = {marker_sid for marker_sid, _ in markers}
+            _log.warning(
+                "brain.rejected_ambiguous",
+                extra={
+                    "event": "brain.rejected_ambiguous",
+                    "session_id": next(iter(sids)) if len(sids) == 1 else None,
+                    "provider": None,
+                    "attempt": None,
+                },
+            )
+            return _empty_completion(model, streaming)
+        ((sid, key),) = markers
         session = await store.get(sid)
         if session is None:
             _log.warning("Brain request for unknown session")
-            return _error_response(model, "session_not_found", body.get("stream") is True)
+            return _error_response(model, "session_not_found", streaming)
         if session.status == "ended":
             return JSONResponse({"error": "session_ended"}, status_code=410)
+        provider = _admitted_provider(session, key)
+        if provider is None:
+            # Never "whichever provider is active now": a delayed request of an old attempt
+            # must not reach the brain or the history of the live one.
+            _log.info(
+                "brain.rejected_stale",
+                extra=_extra(
+                    sid, session.provider, len(session.attempts), event="brain.rejected_stale"
+                ),
+            )
+            return _empty_completion(model, streaming)
         # Only Tavus adds perception blocks; other providers' text is taken as is, so the
         # server hashes exactly what the browser committed.
-        clean = strip_perception if session.provider == "tavus" else str.strip
+        clean = strip_perception if provider == "tavus" else str.strip
         user_text = next(
             (
                 clean(message["content"])
@@ -481,6 +519,7 @@ async def handle_brain(
         return JSONResponse({"error": "invalid_request"}, status_code=400)
 
     runs = runs if runs is not None else BrainRuns()
+    hooks = hooks if hooks is not None else _HookDispatcher()
     committed = False
     turn_id: str | None = None
     generation = runs.in_flight(sid, user_text)
@@ -497,9 +536,9 @@ async def handle_brain(
         elif generation is None or not generation.committed:
             _log.info(
                 "ptt.suppressed",
-                extra=_extra(sid, session.provider, len(session.attempts), event="ptt.suppressed"),
+                extra=_extra(sid, provider, len(session.attempts), event="ptt.suppressed"),
             )
-            return _empty_completion(model, body.get("stream") is True)
+            return _empty_completion(model, streaming)
     elif generation is None:
         generation = runs.replay(sid, user_text)
     if generation is None:
@@ -519,7 +558,7 @@ async def handle_brain(
         )
         user_turn: TranscriptTurn | None = None
         if not duplicate:
-            user_turn = TranscriptTurn("user", user_text, session.provider, "brain")
+            user_turn = TranscriptTurn("user", user_text, provider, "brain")
             await store.append_turn(sid, user_turn)
         # A store may return detached copies. Re-read after append so the new turn is included.
         current = await store.get(sid)
@@ -530,7 +569,7 @@ async def handle_brain(
             sid,
             _brain_history(current.history, retry_of_last_user=duplicate),
             {**current.persona.metadata, **current.metadata},
-            current.provider,
+            provider,
         )
         generation = _Generation(
             context=context,
@@ -542,6 +581,7 @@ async def handle_brain(
             on_transcript=on_transcript,
             on_event=on_event,
             created=time.monotonic(),
+            hooks=hooks,
         )
         generation.committed = committed
         generation.turn_id = turn_id
@@ -610,7 +650,7 @@ async def handle_brain(
                     shared.cancel()
                     await shared.wait_finished(_FINALIZE_TIMEOUT_SECONDS)
 
-    if body.get("stream") is True:
+    if streaming:
         return StreamingResponse(stream(), media_type="text/event-stream")
     parts = []
     async for item in stream():
@@ -633,6 +673,20 @@ async def handle_brain(
             ],
         }
     )
+
+
+def _admitted_provider(session: Session, key: str | None) -> ProviderName | None:
+    """Provider of the live attempt named by a marker's attempt key, else ``None`` (reject).
+
+    Admitted only when the key names the newest attempt and that attempt was not asked to
+    stop. A session without attempts (no provider started yet) admits only unkeyed markers.
+    """
+    if not session.attempts:
+        return session.provider if key is None else None
+    current = session.attempts[-1]
+    if key is None or key != current.key or current.stop_state != "none":
+        return None
+    return current.provider
 
 
 def _empty_completion(model: str, streaming: bool) -> StreamingResponse | JSONResponse:

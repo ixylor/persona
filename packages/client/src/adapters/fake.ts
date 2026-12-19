@@ -1,4 +1,5 @@
 import { Emitter } from '../events';
+import { PersonaError } from '../errors';
 import type { SessionGrant } from '../api';
 import type { AdapterContext, AdapterEvents, ClientAdapter } from './types';
 
@@ -21,11 +22,25 @@ export class FakeAdapter implements ClientAdapter {
       reply?: string;
       /** Echo each user message back as a final user transcript, as Tavus does. */
       echoUserMessage?: boolean;
+      /** Behave like a provider that does not listen while its greeting plays (Tavus). */
+      greetsBeforeListening?: boolean;
+      /** Longest user message (UTF-8 bytes) accepted; longer ones fail `turn_too_long`. */
+      maxUserMessageBytes?: number;
     } = {},
   ) {}
   /** True when the script echoes user messages back (as Tavus does). */
   get echoesUserMessages(): boolean {
     return this.script.echoUserMessage === true;
+  }
+  /** True when scripted to hold push to talk until its greeting ends (as Tavus does). */
+  get greetsBeforeListening(): boolean {
+    return this.script.greetsBeforeListening === true;
+  }
+  /** Refuse a message longer than the scripted limit, like a size-limited provider. */
+  validateUserMessage(text: string): void {
+    const limit = this.script.maxUserMessageBytes;
+    if (limit !== undefined && new TextEncoder().encode(text).length > limit)
+      throw new PersonaError('turn_too_long', 'The turn is too long for the fake provider');
   }
   /** Start according to the configured script. */
   async start(_credentials: SessionGrant['credentials'], context: AdapterContext): Promise<void> {

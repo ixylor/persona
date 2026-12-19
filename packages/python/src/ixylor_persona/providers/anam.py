@@ -2,18 +2,60 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 import httpx
 
 from .._ownership import CLIENT_LABEL, owned_anam, owned_anam_mark, parse_time
-from ..config import Persona
+from ..config import Persona, VoiceDetection
 from ..marker import placeholder
-from ..models import Session, TranscriptTurn
+from ..models import InputMode, Session, TranscriptTurn
+from .base import StopUnconfirmedError
 
 ANAM_TOKEN_SECONDS = 120
 """Anam session-token lifetime (Anam's minimum); an unused token cannot start a session after it."""
+_STOP_DEADLINE_SECONDS = 8.0
+"""Longest total wait between stop retries (502 backoff, 503 ``Retry-After``)."""
+_STOP_BACKOFF = (0.5, 1.0, 2.0)
+_TRANSCRIPT_RETRY_DELAYS = (1.0, 2.0, 4.0)
+"""Waits between transcript fetches while Anam answers ``transcript_in_progress``."""
+
+Sleep = Callable[[float], Awaitable[None]]
+
+
+def voice_detection_sets(detection: VoiceDetection | None) -> dict[str, dict[str, float]]:
+    """Anam ``voiceDetectionOptions`` for each input mode (camelCase, ready to send).
+
+    ``push_to_talk``: configured-or-default sensitivity 0.7 and auto end 0.8, and turn skip 0
+    (no silence prompt while the user holds the button). ``hands_free``: the configured values,
+    else Anam's defaults (auto end 5, skip 15; sensitivity only when configured).
+    """
+    d = detection or VoiceDetection()
+    sensitivity = d.end_of_speech_sensitivity
+    auto_end = d.silence_before_auto_end_turn_seconds
+    hands_free: dict[str, float] = {}
+    if sensitivity is not None:
+        hands_free["endOfSpeechSensitivity"] = sensitivity
+    hands_free["silenceBeforeAutoEndTurnSeconds"] = auto_end if auto_end is not None else 5
+    skip = d.silence_before_skip_turn_seconds
+    hands_free["silenceBeforeSkipTurnSeconds"] = skip if skip is not None else 15
+    return {
+        "push_to_talk": {
+            "endOfSpeechSensitivity": sensitivity if sensitivity is not None else 0.7,
+            "silenceBeforeAutoEndTurnSeconds": auto_end if auto_end is not None else 0.8,
+            "silenceBeforeSkipTurnSeconds": 0,
+        },
+        "hands_free": hands_free,
+    }
+
+
+def _retry_after(response: httpx.Response) -> float:
+    try:
+        return max(0.0, float(response.headers.get("retry-after", "1")))
+    except ValueError:
+        return 1.0  # an HTTP-date or garbage: wait a short default
 
 
 class AnamAdapter:
@@ -21,9 +63,21 @@ class AnamAdapter:
 
     name: Literal["anam"] = "anam"
 
-    def __init__(self, api_key: str, llm_id: str, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        llm_id: str,
+        client: httpx.AsyncClient | None = None,
+        *,
+        api_key_id: str | None = None,
+        sleep: Sleep = asyncio.sleep,
+        stop_deadline_seconds: float = _STOP_DEADLINE_SECONDS,
+    ) -> None:
         self._key = api_key
         self._llm_id = llm_id
+        self._api_key_id = api_key_id
+        self._sleep = sleep
+        self._stop_deadline_seconds = stop_deadline_seconds
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(base_url="https://api.anam.ai", timeout=10)
 
@@ -46,23 +100,30 @@ class AnamAdapter:
             "maxSessionLengthSeconds": persona.max_session_seconds,
             "skipGreeting": persona.greeting is None,
             # Replies come only from our brain; fillers would speak while PTT suppresses calls.
+            # Unverified field (not in Anam's current token schema); skip-turn 0 is the
+            # documented control for silence prompts.
             "useFillerPhrases": False,
         }
         if persona.greeting is not None:
             body["initialMessage"] = persona.greeting
         if cfg.avatar_model:
             body["avatarModel"] = cfg.avatar_model
-        names = {
-            "end_of_speech_sensitivity": "endOfSpeechSensitivity",
-            "silence_before_auto_end_turn_seconds": "silenceBeforeAutoEndTurnSeconds",
-            "silence_before_session_end_seconds": "silenceBeforeSessionEndSeconds",
-        }
-        overrides = cfg.voice_detection.model_dump(exclude_none=True) if cfg.voice_detection else {}
-        detection = {names[k]: v for k, v in overrides.items()}
-        detection.setdefault("silenceBeforeSessionEndSeconds", 180)
+        mode: InputMode = session.input_mode
+        detection: dict[str, float] = dict(voice_detection_sets(cfg.voice_detection)[mode])
+        end = (
+            cfg.voice_detection.silence_before_session_end_seconds if cfg.voice_detection else None
+        )
+        detection["silenceBeforeSessionEndSeconds"] = end if end is not None else 180
         body["voiceDetectionOptions"] = detection
+        retention = cfg.data_retention
         return {
             "personaConfig": body,
+            "sessionOptions": {
+                "dataRetention": {
+                    "recording": retention.recording,
+                    "transcripts": retention.transcripts,
+                }
+            },
             "clientLabel": CLIENT_LABEL,
             "maxSessions": 1,
             "expiresInSeconds": ANAM_TOKEN_SECONDS,
@@ -79,18 +140,48 @@ class AnamAdapter:
         return {"type": "anam", "session_token": str(response.json()["sessionToken"])}
 
     async def stop(self, provider_session_id: str) -> None:
-        """Stop a billable Anam session, retrying one 502."""
-        for attempt in range(2):
+        """Stop a billable Anam session; return only once Anam confirmed it.
+
+        200 confirms (Anam answers 200 for an already-ended session too). 404 is inconclusive
+        (no such session, or one still running without an engine host): the session is looked
+        up and counts as stopped only if it has an ``endTime``, else
+        :class:`StopUnconfirmedError`. 502 is retried with backoff, 503 after ``Retry-After``,
+        while the total wait stays within the stop deadline; anything else raises.
+        """
+        waited = 0.0
+        backoff = iter(_STOP_BACKOFF)
+        while True:
             response = await self._client.post(
                 f"https://api.anam.ai/v1/sessions/{provider_session_id}/stop",
                 headers={"Authorization": f"Bearer {self._key}"},
             )
             if response.status_code == 404:
+                await self._confirm_ended(provider_session_id)
                 return
-            if response.status_code == 502 and attempt == 0:
-                continue
+            delay: float | None = None
+            if response.status_code == 502:
+                delay = next(backoff, None)
+            elif response.status_code == 503:
+                delay = _retry_after(response)
+            if delay is None or waited + delay > self._stop_deadline_seconds:
+                response.raise_for_status()
+                return
+            await self._sleep(delay)
+            waited += delay
+
+    async def _confirm_ended(self, provider_session_id: str) -> None:
+        """After an inconclusive stop, succeed only if Anam reports the session ended."""
+        try:
+            response = await self._client.get(
+                f"https://api.anam.ai/v1/sessions/{provider_session_id}",
+                headers={"Authorization": f"Bearer {self._key}"},
+            )
             response.raise_for_status()
-            return
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise StopUnconfirmedError("Anam stop 404 and session lookup failed") from exc
+        if not isinstance(data, dict) or data.get("endTime") is None:
+            raise StopUnconfirmedError("Anam stop 404 and session not ended")
 
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         """Ask Anam whether a session carries both SDK ownership marks for ``session_id``.
@@ -123,13 +214,27 @@ class AnamAdapter:
         return mark[1] if mark is not None and mark[0] == session_id else None
 
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
-        """Fetch a provider transcript when available."""
-        response = await self._client.get(
-            f"https://api.anam.ai/v1/sessions/{provider_session_id}/transcript",
-            headers={"Authorization": f"Bearer {self._key}"},
-        )
-        if response.status_code == 404:
-            return None
+        """Fetch Anam's transcript for provider reconciliation, keeping its timing fields.
+
+        Anam reports transcripts asynchronously: while it answers 404
+        ``transcript_in_progress`` the fetch is retried a few times (bounded). Any other 404
+        (not recorded, no report) or a 410 (deleted) means there is none: ``None``.
+        """
+        delays = iter(_TRANSCRIPT_RETRY_DELAYS)
+        while True:
+            response = await self._client.get(
+                f"https://api.anam.ai/v1/sessions/{provider_session_id}/transcript",
+                headers={"Authorization": f"Bearer {self._key}"},
+            )
+            if response.status_code == 404 and "transcript_in_progress" in response.text:
+                delay = next(delays, None)
+                if delay is None:
+                    return None
+                await self._sleep(delay)
+                continue
+            if response.status_code in (404, 410):
+                return None
+            break
         response.raise_for_status()
         data = response.json()
         entries = data if isinstance(data, list) else data.get("messages", [])
@@ -147,6 +252,7 @@ class AnamAdapter:
                         "anam",
                         "provider",
                         bool(entry.get("wasInterrupted", entry.get("interrupted", False))),
+                        provider_meta=_anam_meta(entry),
                     )
                 )
         return turns
@@ -174,25 +280,23 @@ class AnamAdapter:
         active = data.get("active", 0) if isinstance(data, dict) else 0
         return active if isinstance(active, int) else 0
 
-    async def list_active(
-        self,
-        *,
-        now: datetime | None = None,
-        lookback_seconds: int = 7200,
-        max_pages: int = 20,
-    ) -> list[dict[str, object]]:
+    async def list_active(self, *, max_pages: int = 50) -> list[dict[str, object]]:
         """List open Anam sessions that this SDK provably created.
 
-        Anam lists sessions newest first and cannot filter by label, so pages are read
-        until sessions are older than ``lookback_seconds`` (longer than any session cap).
-        Sessions of other apps on the same account are never returned.
+        Asks Anam for active sessions matching the SDK client label (``active=true``,
+        ``search=ixylor-persona``, plus ``apiKeyId`` when configured) and pages through
+        ``meta``. The server filter only narrows the listing: every entry must still carry
+        both ownership marks and no ``endTime``. No age cutoff: an old session that is still
+        active is still returned. Sessions of other apps on the same account never are.
         """
-        cutoff = (now or datetime.now(UTC)) - timedelta(seconds=lookback_seconds)
         owned: list[dict[str, object]] = []
+        params: dict[str, str] = {"active": "true", "search": CLIENT_LABEL}
+        if self._api_key_id:
+            params["apiKeyId"] = self._api_key_id
         for page in range(1, max_pages + 1):
             response = await self._client.get(
                 "https://api.anam.ai/v1/sessions",
-                params={"perPage": 100, "page": page},
+                params={"perPage": 100, "page": page, **params},
                 headers={"Authorization": f"Bearer {self._key}"},
             )
             response.raise_for_status()
@@ -200,18 +304,16 @@ class AnamAdapter:
             entries = data.get("data") if isinstance(data, dict) else None
             if not isinstance(entries, list) or not entries:
                 return owned
-            reached_cutoff = False
             for entry in entries:
                 if not isinstance(entry, dict):
-                    continue
-                # Live listings carry `startTime`; `createdAt` is a fallback for older shapes.
-                created = parse_time(entry.get("startTime")) or parse_time(entry.get("createdAt"))
-                if created is not None and created < cutoff:
-                    reached_cutoff = True
                     continue
                 mark = owned_anam_mark(entry)
                 identifier = entry.get("id")
                 if mark and isinstance(identifier, str) and entry.get("endTime") is None:
+                    # Live listings carry `startTime`; `createdAt` is a fallback.
+                    created = parse_time(entry.get("startTime")) or parse_time(
+                        entry.get("createdAt")
+                    )
                     owned.append(
                         {
                             "provider_session_id": identifier,
@@ -221,6 +323,19 @@ class AnamAdapter:
                         }
                     )
             meta = data.get("meta")
-            if reached_cutoff or not (isinstance(meta, dict) and meta.get("next")):
+            if not (isinstance(meta, dict) and meta.get("next")):
                 return owned
         return owned
+
+
+def _anam_meta(entry: dict[object, object]) -> dict[str, object]:
+    """Anam's own timing and interruption fields of one transcript message."""
+    meta: dict[str, object] = {}
+    if isinstance(entry.get("timestamp"), str):
+        meta["timestamp"] = entry["timestamp"]
+    duration = entry.get("speakingDurationSeconds")
+    if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+        meta["speaking_duration_seconds"] = duration
+    if isinstance(entry.get("wasInterrupted"), bool):
+        meta["was_interrupted"] = entry["wasInterrupted"]
+    return meta

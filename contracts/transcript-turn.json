@@ -12,6 +12,20 @@
       "title": "Provider",
       "type": "string"
     },
+    "provider_meta": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "source 'provider' only: the provider's own timing and interruption fields (Anam timestamp, speaking_duration_seconds, was_interrupted; Tavus timestamp, seconds_from_start, duration, inference_id). Not part of the brain history.",
+      "title": "Provider Meta"
+    },
     "role": {
       "enum": [
         "user",

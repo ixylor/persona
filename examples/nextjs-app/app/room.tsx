@@ -35,6 +35,30 @@ function Workspace({ mode, sessionId }: { mode: Mode; sessionId: string | null }
     (text: string) => setEvents((old) => [...old, { at: stamp(), text }]),
     [stamp],
   );
+  useEffect(() => {
+    if (!session) return;
+    // Push-to-talk latency: durations only, never the words.
+    const offTurn = session.on('turn', (event) => {
+      if (event.state !== 'committed' || !event.timing) return;
+      console.info('[persona-demo] turn timing', { turn_id: event.turn_id, ...event.timing });
+      log(
+        `Turn ${event.turn_id}: release→commit ${event.timing.release_to_commit_ms} ms ` +
+          `(commit round trip ${event.timing.commit_rtt_ms} ms)`,
+      );
+    });
+    const offMetrics = session.on('metrics', (value) => {
+      console.info('[persona-demo] turn metrics', value);
+      log(`Turn ${value.turn_id}: release→first audio ${value.release_to_first_audio_ms} ms`);
+    });
+    const offEnd = session.on('end', (value) => {
+      log(`Provider stop ${value.stop}`);
+    });
+    return () => {
+      offTurn();
+      offMetrics();
+      offEnd();
+    };
+  }, [session, log]);
   const seconds = startedAt ? Math.floor((now - startedAt) / 1000) : 0;
   useEffect(() => {
     if (state !== 'live' && state !== 'failing_over' && state !== 'needs_user_gesture') return;

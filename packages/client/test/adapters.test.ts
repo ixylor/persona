@@ -147,6 +147,7 @@ describe('TavusAdapter', () => {
       leave: vi.fn(() => Promise.resolve()),
       destroy: vi.fn(() => Promise.resolve()),
       sendAppMessage: vi.fn(),
+      participants: () => ({ local: { session_id: 'me' } }),
       setLocalAudio: vi.fn(),
       setLocalVideo: vi.fn(),
       setInputDevicesAsync: vi.fn(() => Promise.resolve()),
@@ -171,6 +172,7 @@ describe('TavusAdapter', () => {
     );
     const base = {
       message_type: 'conversation',
+      conversation_id: 'c1',
       inference_id: 'i1',
       seq: 2,
       event_type: 'conversation.utterance',
@@ -215,6 +217,7 @@ describe('TavusAdapter', () => {
       {
         message_type: 'conversation',
         event_type: 'conversation.sensitivity',
+        conversation_id: 'c1',
         properties: { participant_pause_sensitivity: 'high' },
       },
       '*',
@@ -226,6 +229,7 @@ describe('TavusAdapter', () => {
       {
         message_type: 'conversation',
         event_type: 'conversation.sensitivity',
+        conversation_id: 'c1',
         properties: { participant_pause_sensitivity: 'auto' },
       },
       '*',

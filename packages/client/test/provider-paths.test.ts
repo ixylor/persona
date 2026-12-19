@@ -128,7 +128,7 @@ describe('Anam SDK event paths', () => {
     sdk.emit(AnamEvent.VIDEO_PLAY_STARTED);
     await starting;
     adapter.setMicMuted(false);
-    adapter.setInputMode();
+    adapter.setInputMode('push_to_talk');
     expect(adapter.setCameraEnabled()).toEqual({ supported: false });
     adapter.setCameraDevice();
     expect(failures).toEqual(['mic_permission_denied', ConnectionClosedCode.WEBRTC_FAILURE]);
@@ -206,21 +206,28 @@ describe('Daily event paths', () => {
     const send = (data: unknown): void => {
       sdk.emit('app-message', { data } as DailyEventObject<'app-message'>);
     };
-    send({ message_type: 'conversation', event_type: 'conversation.started_speaking' });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
+      event_type: 'conversation.started_speaking',
+    });
+    send({
+      message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       inference_id: 'final-only',
       properties: { role: 'pal', speech: 'final', is_interrupted: true },
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance.streaming',
       seq: 9,
       properties: { role: 'user', speech: 'part', final: true },
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       properties: { role: 'user', speech: 'no id' },
     });
@@ -281,27 +288,44 @@ describe('Daily event paths', () => {
       sdk.emit('app-message', { data } as DailyEventObject<'app-message'>);
     };
     send('invalid');
-    send({ message_type: 'conversation', event_type: 5 });
-    send({ message_type: 'conversation', event_type: 'conversation.utterance', properties: null });
+    send({ message_type: 'conversation', conversation_id: 'c1', event_type: 5 });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
+      event_type: 'conversation.utterance',
+      properties: null,
+    });
+    send({
+      message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       properties: { role: 'unknown', speech: 'skip' },
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       properties: { role: 'user', speech: 42 },
     });
-    send({ message_type: 'conversation', event_type: 'conversation.replica.started_speaking' });
-    send({ message_type: 'conversation', event_type: 'conversation.user.stopped_speaking' });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
+      event_type: 'conversation.replica.started_speaking',
+    });
+    send({
+      message_type: 'conversation',
+      conversation_id: 'c1',
+      event_type: 'conversation.user.stopped_speaking',
+    });
+    send({
+      message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.started_speaking',
       properties: { role: 'pal' },
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance.streaming',
       turn_idx: 3,
       seq: 1,
@@ -309,6 +333,7 @@ describe('Daily event paths', () => {
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance.streaming',
       turn_idx: 3,
       seq: 2,
@@ -316,6 +341,7 @@ describe('Daily event paths', () => {
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       turn_idx: 3,
       seq: 3,
@@ -323,6 +349,7 @@ describe('Daily event paths', () => {
     });
     send({
       message_type: 'conversation',
+      conversation_id: 'c1',
       event_type: 'conversation.utterance',
       turn_idx: 3,
       seq: 4,
@@ -332,10 +359,12 @@ describe('Daily event paths', () => {
       { role: 'assistant', text: 'hel', final: false },
       { role: 'assistant', text: 'hel', final: true },
     ]);
-    expect(speaking).toEqual(['assistant:true', 'user:false', 'assistant:true']);
+    // R10: the pal alias of a speaking state already reported is not emitted twice.
+    expect(speaking).toEqual(['assistant:true', 'user:false']);
     for (let index = 0; index < 1001; index++)
       send({
         message_type: 'conversation',
+        conversation_id: 'c1',
         event_type: 'conversation.utterance.streaming',
         inference_id: `many-${index}`,
         seq: index + 10,
@@ -439,16 +468,22 @@ describe('Daily event paths', () => {
     sdk.emit('app-message', {
       data: {
         message_type: 'conversation',
+        conversation_id: 'c1',
         event_type: 'conversation.started_speaking',
         properties: { role: 'user' },
       },
     } as DailyEventObject<'app-message'>);
     sdk.emit('app-message', {
-      data: { message_type: 'conversation', event_type: 'conversation.replica.stopped_speaking' },
+      data: {
+        message_type: 'conversation',
+        conversation_id: 'c1',
+        event_type: 'conversation.replica.stopped_speaking',
+      },
     } as DailyEventObject<'app-message'>);
     sdk.emit('app-message', {
       data: {
         message_type: 'conversation',
+        conversation_id: 'c1',
         event_type: 'conversation.utterance',
         inference_id: 'u1',
         seq: 1,
@@ -458,6 +493,7 @@ describe('Daily event paths', () => {
     sdk.emit('app-message', {
       data: {
         message_type: 'conversation',
+        conversation_id: 'c1',
         event_type: 'conversation.left',
         properties: { role: 'pal' },
       },

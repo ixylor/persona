@@ -8,9 +8,15 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 ProviderName = Literal["anam", "tavus"]
+SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = ("anam", "tavus")
+"""Every built-in provider, in one place; other modules import it instead of repeating names."""
+
+VoiceVendor = Literal["elevenlabs", "cartesia", "fish"]
+ParityIssue = tuple[Literal["error", "warning"], str]
+_TAVUS_VENDORS = ("cartesia", "elevenlabs")
 
 
 class Failover(BaseModel):
@@ -30,10 +36,14 @@ class InputConfig(BaseModel):
 
 
 class VoiceSource(BaseModel):
-    """Original voice identity for failover parity checks."""
+    """Vendor voice the Anam voice was imported from, for failover parity checks.
 
-    provider: str
-    voice_id: str
+    ``vendor`` also accepts the older key ``provider``.
+    """
+
+    vendor: VoiceVendor = Field(validation_alias=AliasChoices("vendor", "provider"))
+    voice_id: str = Field(min_length=1)
+    model: str | None = None
 
 
 class VoiceDetection(BaseModel):
@@ -42,6 +52,19 @@ class VoiceDetection(BaseModel):
     end_of_speech_sensitivity: float | None = Field(default=None, ge=0, le=1)
     silence_before_auto_end_turn_seconds: float | None = Field(default=None, ge=0.5, le=10)
     silence_before_session_end_seconds: float | None = Field(default=None, ge=30, le=7200)
+    silence_before_skip_turn_seconds: float | None = Field(default=None, ge=0, le=900)
+    """Hands-free only: silence before Anam prompts the user (push to talk always sends 0)."""
+
+
+class AnamDataRetention(BaseModel):
+    """What Anam keeps after a session (``sessionOptions.dataRetention``).
+
+    Video recording is off by default. Transcripts are kept by default because the server
+    reconciles Anam's transcript after each stop; set ``transcripts: false`` to opt out.
+    """
+
+    recording: bool = False
+    transcripts: bool = True
 
 
 class AnamConfig(BaseModel):
@@ -52,6 +75,7 @@ class AnamConfig(BaseModel):
     avatar_model: str | None = None
     voice_source: VoiceSource | None = None
     voice_detection: VoiceDetection | None = None
+    data_retention: AnamDataRetention = Field(default_factory=AnamDataRetention)
 
 
 class TavusTTS(BaseModel):
@@ -60,6 +84,10 @@ class TavusTTS(BaseModel):
     engine: Literal["cartesia", "elevenlabs"]
     external_voice_id: str
     model: str | None = None
+    api_key_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
+    """Name of a server environment variable holding the TTS vendor key for a private voice.
+    Read only by ``ixylor-persona setup`` when it registers the PAL; never logged or sent to
+    the browser."""
 
 
 class TavusConfig(BaseModel):
@@ -138,13 +166,37 @@ def load_personas(
         for name in persona.failover.order:
             if available is not None and name not in available:
                 raise ValueError(f"failover.order: missing server key for {name}")
-        anam = persona.providers.anam
-        tavus = persona.providers.tavus
-        if anam and anam.voice_source and tavus:
-            voice = anam.voice_source
-            if (voice.provider, voice.voice_id) != (tavus.tts.engine, tavus.tts.external_voice_id):
-                warnings.warn("voice will change on failover", stacklevel=2)
+        # Without a declared source voice nothing can be compared; `setup` reports that case.
+        declared = persona.providers.anam and persona.providers.anam.voice_source
+        for _, message in voice_parity_issues(persona) if declared else []:
+            warnings.warn(message, stacklevel=2)
     return personas
+
+
+def voice_parity_issues(persona: Persona) -> list[ParityIssue]:
+    """Say whether the Anam and Tavus voices of a persona can be the same voice.
+
+    Only checked when both providers are in ``failover.order``. ElevenLabs and Cartesia voices
+    can be shared (Anam imports them; Tavus uses the vendor id); Fish Audio voices are
+    Anam-only, so parity is impossible (``error``). Different ids or models, or no
+    ``anam.voice_source`` to compare with, are ``warning``s: the voice may change on failover.
+    """
+    anam = persona.providers.anam
+    tavus = persona.providers.tavus
+    order = persona.failover.order
+    if anam is None or tavus is None or "anam" not in order or "tavus" not in order:
+        return []
+    source = anam.voice_source
+    if source is None:
+        return [("warning", "voice parity unverified: set providers.anam.voice_source")]
+    if source.vendor not in _TAVUS_VENDORS:
+        impossible = "voice parity impossible: Fish voices are Anam-only; Tavus supports "
+        return [("error", impossible + "cartesia or elevenlabs")]
+    if (source.vendor, source.voice_id) != (tavus.tts.engine, tavus.tts.external_voice_id):
+        return [("warning", "voice will change on failover")]
+    if source.model and tavus.tts.model and source.model != tavus.tts.model:
+        return [("warning", "voice model will change on failover")]
+    return []
 
 
 def env_settings() -> dict[str, str | None]:
@@ -158,5 +210,6 @@ def env_settings() -> dict[str, str | None]:
             "brain_secret": "PERSONA_BRAIN_SECRET",
             "tavus_callback_secret": "PERSONA_TAVUS_CALLBACK_SECRET",
             "anam_llm_id": "ANAM_LLM_ID",
+            "anam_api_key_id": "ANAM_API_KEY_ID",
         }.items()
     }

@@ -161,3 +161,22 @@ def test_fake_provider_reply_passes_the_push_to_talk_gate(monkeypatch: pytest.Mo
         answer = client.post(respond, json={"text": "hello"}).json()["text"]
         assert answer.startswith('You said: "hello".')
         client.post(f"/persona/sessions/{sid}/end")
+
+
+def test_fake_provider_reply_follows_the_live_attempt_after_a_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PERSONA_MODE", "fake")
+    with TestClient(create_app()) as client:
+        grant = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE).json()
+        sid = grant["session_id"]
+        client.headers["Authorization"] = f"Bearer {grant['client_token']}"
+        switched = client.post(
+            f"/persona/sessions/{sid}/failover",
+            json={"from_provider": grant["provider"], "reason": "manual"},
+        )
+        assert switched.status_code == 200
+        respond = f"/persona-example/fake-provider/{sid}/respond"
+        answer = client.post(respond, json={"text": "hello"}).json()["text"]
+        assert answer.startswith('You said: "hello".')
+        client.post(f"/persona/sessions/{sid}/end")

@@ -1,17 +1,20 @@
 import { PersonaError } from './errors';
+import { CREDENTIAL_FIELDS, isProviderName } from './providers';
+import type { ProviderName } from './providers';
 import type { InputMode, TurnRequest } from './turn';
 
 /** Credentials and client settings returned by the server. */
 export interface SessionGrant {
   session_id: string;
   persona: string;
-  provider: 'anam' | 'tavus';
+  provider: ProviderName;
   attempt: number;
   /** Seconds left before `deadline_at`; the provider session is capped to this. */
   max_session_seconds?: number;
   /** ISO-8601 absolute deadline of the whole session (unchanged across failover). */
   deadline_at?: string;
-  remaining: Array<'anam' | 'tavus'>;
+  /** Providers the server may still fail over to, in its order of preference. */
+  remaining: ProviderName[];
   /**
    * Per-session bearer capability for every session-scoped route. Kept in memory only and
    * never logged. Optional for servers that predate it; when present it is non-empty.
@@ -26,14 +29,26 @@ export interface SessionGrant {
     input_mode: 'hands_free' | 'push_to_talk';
     camera_to_provider: boolean;
     max_session_seconds?: number;
+    /**
+     * Provider push-to-talk tuning, e.g. `ptt.anam = {push_to_talk: {...}, hands_free: {...}}`
+     * (camelCase Anam `voiceDetectionOptions` ready to send). Unknown keys are ignored.
+     */
     ptt?: Record<string, unknown>;
+    /**
+     * Whether this attempt's avatar greets the user first (only the first successfully
+     * created attempt of a session greets). Absent (older servers) means false.
+     */
+    greeting?: boolean;
   };
+}
+/** How the server answered `/end`: the provider stop was confirmed, or is still pending. */
+export type StopState = 'confirmed' | 'pending' | 'unknown';
+/** Result of ending a session. `unknown` when the server did not say (beacon, older server). */
+export interface EndResult {
+  stop: StopState;
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-function isProvider(value: unknown): value is 'anam' | 'tavus' {
-  return value === 'anam' || value === 'tavus';
 }
 function validateGrant(value: unknown): SessionGrant {
   if (
@@ -42,11 +57,11 @@ function validateGrant(value: unknown): SessionGrant {
     !value.session_id ||
     typeof value.persona !== 'string' ||
     !value.persona ||
-    !isProvider(value.provider) ||
+    !isProviderName(value.provider) ||
     !Number.isInteger(value.attempt) ||
     (value.attempt as number) < 1 ||
     !Array.isArray(value.remaining) ||
-    !value.remaining.every(isProvider) ||
+    !value.remaining.every(isProviderName) ||
     !isRecord(value.credentials) ||
     !isRecord(value.client_config) ||
     (value.max_session_seconds !== undefined &&
@@ -60,12 +75,8 @@ function validateGrant(value: unknown): SessionGrant {
     throw new PersonaError('invalid_grant', 'Server returned an invalid session grant');
   const credentials = value.credentials;
   if (
-    value.provider === 'anam'
-      ? credentials.type !== 'anam' || typeof credentials.session_token !== 'string'
-      : credentials.type !== 'tavus' ||
-        typeof credentials.conversation_id !== 'string' ||
-        typeof credentials.room_url !== 'string' ||
-        typeof credentials.meeting_token !== 'string'
+    credentials.type !== value.provider ||
+    !CREDENTIAL_FIELDS[value.provider].every((field) => typeof credentials[field] === 'string')
   )
     throw new PersonaError('invalid_grant', 'Server returned invalid provider credentials');
   const config = value.client_config;
@@ -82,7 +93,8 @@ function validateGrant(value: unknown): SessionGrant {
       (typeof config.max_session_seconds !== 'number' ||
         !Number.isFinite(config.max_session_seconds) ||
         config.max_session_seconds <= 0)) ||
-    (config.ptt !== undefined && !isRecord(config.ptt))
+    (config.ptt !== undefined && !isRecord(config.ptt)) ||
+    (config.greeting !== undefined && typeof config.greeting !== 'boolean')
   )
     throw new PersonaError('invalid_grant', 'Server returned invalid client settings');
   return value as unknown as SessionGrant;
@@ -97,6 +109,25 @@ function requestHeaders(app: Record<string, string>, token: string | undefined):
   headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   return headers;
+}
+/** Stable error codes the server sends look like identifiers (`budget_exceeded`). */
+const SERVER_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+/**
+ * The server's own error code from an error body (`contracts/error-body.json`), either at
+ * the top level (`{error}`) or as FastAPI's `{detail: {error}}`; otherwise a code derived
+ * from the HTTP status, so actionable failures (`budget_exceeded`, `deadline_reached`,
+ * `session_ended`, …) reach the application unchanged.
+ */
+function errorCode(body: unknown, status: number): string {
+  const holder = isRecord(body) && isRecord(body.detail) ? body.detail : body;
+  const code = isRecord(holder) ? holder.error : undefined;
+  if (typeof code === 'string' && SERVER_CODE.test(code)) return code;
+  return status === 401 ? 'unauthorized' : status === 409 ? 'no_provider_left' : 'server_error';
+}
+/** Answer of `POST /end`: `{ok: true, stop: "confirmed" | "pending"}`. */
+function endResult(value: unknown): EndResult {
+  const stop = isRecord(value) ? value.stop : undefined;
+  return { stop: stop === 'confirmed' || stop === 'pending' ? stop : 'unknown' };
 }
 /** Answer of `POST /turn`: the input mode the server applied. */
 function turnMode(value: unknown): InputMode {
@@ -139,17 +170,7 @@ export class Api {
       } catch {
         error = undefined;
       }
-      const detail = isRecord(error) && isRecord(error.detail) ? error.detail : undefined;
-      const code =
-        detail?.error === 'deadline_reached'
-          ? 'deadline_reached'
-          : response.status === 401
-            ? 'unauthorized'
-            : response.status === 429 && detail?.error === 'budget_exceeded'
-              ? 'budget_exceeded'
-              : response.status === 409
-                ? 'no_provider_left'
-                : 'server_error';
+      const code = errorCode(error, response.status);
       throw new PersonaError(
         code,
         `Server returned ${response.status}`,
@@ -233,8 +254,9 @@ export class Api {
   ): Promise<InputMode> {
     return turnMode(await this.post(this.sessionPath(sid, 'turn'), body, signal, token));
   }
-  end(sid: string, token?: string, signal?: AbortSignal): Promise<void> {
-    return this.post(this.sessionPath(sid, 'end'), undefined, signal, token);
+  /** End the session; resolves with whether the server confirmed the provider stop. */
+  async end(sid: string, token?: string, signal?: AbortSignal): Promise<EndResult> {
+    return endResult(await this.post(this.sessionPath(sid, 'end'), undefined, signal, token));
   }
   /**
    * Page-close cleanup. `sendBeacon` with a text/plain body avoids a CORS preflight; the
@@ -266,7 +288,7 @@ export class Api {
           // A refused fallback must surface: the server never learned that the call ended.
           if (!response.ok)
             throw new PersonaError(
-              'server_error',
+              response.status === 401 ? 'unauthorized' : 'server_error',
               `Server returned ${response.status}`,
               undefined,
               undefined,

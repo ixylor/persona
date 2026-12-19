@@ -88,6 +88,7 @@ adapterConformance('tavus', () => {
       sdk.emit('app-message', {
         data: {
           message_type: 'conversation',
+          conversation_id: 'c1',
           event_type: 'conversation.utterance',
           inference_id: 'i1',
           seq: 1,

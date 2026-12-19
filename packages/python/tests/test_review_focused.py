@@ -206,7 +206,18 @@ async def test_grant_contains_ptt_provider_tuning() -> None:
     async with client(app) as c:
         grant = await create(c)
     assert grant["client_config"]["ptt"] == {
-        "anam": {"silence_before_auto_end_turn_seconds": 0.8, "end_of_speech_sensitivity": 0.5},
+        "anam": {
+            "push_to_talk": {
+                "endOfSpeechSensitivity": 0.5,
+                "silenceBeforeAutoEndTurnSeconds": 0.8,
+                "silenceBeforeSkipTurnSeconds": 0,
+            },
+            "hands_free": {
+                "endOfSpeechSensitivity": 0.5,
+                "silenceBeforeAutoEndTurnSeconds": 5,
+                "silenceBeforeSkipTurnSeconds": 15,
+            },
+        },
         "tavus": {"participant_pause_sensitivity": "high"},
     }
 
@@ -218,8 +229,15 @@ def test_ptt_tuning_uses_defaults_and_only_ordered_providers() -> None:
     persona.failover.order = ["anam"]
     assert PersonaServer._ptt_config(persona) == {
         "anam": {
-            "silence_before_auto_end_turn_seconds": 0.8,
-            "end_of_speech_sensitivity": 0.7,
+            "push_to_talk": {
+                "endOfSpeechSensitivity": 0.7,
+                "silenceBeforeAutoEndTurnSeconds": 0.8,
+                "silenceBeforeSkipTurnSeconds": 0,
+            },
+            "hands_free": {
+                "silenceBeforeAutoEndTurnSeconds": 5,
+                "silenceBeforeSkipTurnSeconds": 15,
+            },
         }
     }
 
@@ -345,12 +363,13 @@ async def test_unknown_session_marker_returns_404() -> None:
 
 @pytest.mark.asyncio
 async def test_perception_tags_are_removed_on_tavus() -> None:
-    app, server, _, _, seen, _ = fixture()
+    app, _, _, _, seen, _ = fixture()
     async with client(app) as c:
         sid = (await create(c))["session_id"]
-        session = await server.store.get(sid)
-        assert session is not None
-        session.provider = "tavus"  # only Tavus adds perception blocks
+        # Only Tavus adds perception blocks: the live attempt must be a Tavus one.
+        await c.post(
+            f"/persona/sessions/{sid}/failover", json={"from_provider": "anam", "reason": "stall"}
+        )
         await c.post(
             URL,
             json=brain_body(
@@ -546,7 +565,7 @@ async def test_provider_session_mismatch_returns_409() -> None:
 
 @pytest.mark.asyncio
 async def test_end_is_idempotent_and_fires_event_once() -> None:
-    app, _, anam, _, _, events = fixture()
+    app, server, anam, _, _, events = fixture()
     async with client(app) as c:
         sid = (await create(c))["session_id"]
         await c.post(
@@ -558,6 +577,7 @@ async def test_end_is_idempotent_and_fires_event_once() -> None:
         )
         await c.post(f"/persona/sessions/{sid}/end")
         result = await c.post(f"/persona/sessions/{sid}/end")
+    await server._hooks.idle()
     assert result.status_code == 200 and anam.stopped == ["3f2b8c1e-0d4a-4c7e-9a51-2b6f0e8d7c19"]
     assert events.count("ended") == 1
 
@@ -652,15 +672,23 @@ async def test_anam_stop_retries_once_on_502() -> None:
         route = respx.post("https://api.anam.ai/v1/sessions/a/stop").mock(
             side_effect=[httpx.Response(502), httpx.Response(200)]
         )
-        await _OwnedAnam("key", "llm").stop("a")
+        await _OwnedAnam("key", "llm", sleep=_no_sleep).stop("a")
     assert route.call_count == 2
 
 
+async def _no_sleep(seconds: float) -> None:
+    return None
+
+
 @pytest.mark.asyncio
-async def test_anam_stop_404_is_ok() -> None:
+async def test_anam_stop_404_is_ok_once_the_session_shows_ended() -> None:
+    # 404 alone is inconclusive (SPEC §10.3); the lookup's endTime confirms the stop.
     with respx.mock:
         route = respx.post("https://api.anam.ai/v1/sessions/a/stop").mock(
             return_value=httpx.Response(404)
+        )
+        respx.get("https://api.anam.ai/v1/sessions/a").mock(
+            return_value=httpx.Response(200, json={"id": "a", "endTime": "2026-12-19T12:00:00Z"})
         )
         await _OwnedAnam("key", "llm").stop("a")
     assert route.call_count == 1

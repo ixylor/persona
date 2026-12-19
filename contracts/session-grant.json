@@ -25,6 +25,12 @@
           "title": "Camera To Provider",
           "type": "boolean"
         },
+        "greeting": {
+          "default": false,
+          "description": "True only when this attempt speaks the persona greeting (no earlier attempt of the session was created). Missing means false.",
+          "title": "Greeting",
+          "type": "boolean"
+        },
         "input_mode": {
           "enum": [
             "hands_free",
@@ -39,6 +45,7 @@
         },
         "ptt": {
           "additionalProperties": true,
+          "description": "Provider push-to-talk tuning. 'anam': {push_to_talk, hands_free}, each a camelCase Anam voiceDetectionOptions object (endOfSpeechSensitivity?, silenceBeforeAutoEndTurnSeconds, silenceBeforeSkipTurnSeconds) to send via the persona_config data message when that mode becomes effective. 'tavus': {participant_pause_sensitivity}. Unknown or missing entries mean no tuning.",
           "title": "Ptt",
           "type": "object"
         },

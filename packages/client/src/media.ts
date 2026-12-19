@@ -89,7 +89,12 @@ export class DeviceManager {
   getStream(): MediaStream | undefined {
     return this.stream;
   }
-  /** Create a provider-owned copy. */
+  /**
+   * Create a per-attempt copy for an adapter. Providers do not take ownership of a track
+   * they are given: Daily keeps a caller-supplied `audioSource` caller-owned (it never stops
+   * it, and only `startAudioOff` keeps it from sending before controls apply), so each
+   * adapter stops its own clone on `stop()`; this manager keeps and stops the original.
+   */
   clone(): MediaStream {
     if (!this.stream)
       throw new PersonaError('mic_permission_denied', 'Microphone access is required');

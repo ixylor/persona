@@ -1,16 +1,24 @@
 import type { SessionGrant } from '../api';
 import type { TranscriptEvent } from '../transcript';
+import type { ProviderName } from '../providers';
 import { Emitter } from '../events';
 
 /** A normalized provider failure. */
 export interface FailureSignal {
-  provider: 'anam' | 'tavus';
+  provider: ProviderName;
   kind: string;
+  detail?: string;
+}
+/** A non-fatal provider warning (the session continues), e.g. a rejected config update. */
+export interface ProviderWarning {
+  provider: ProviderName;
+  /** Provider-side detail, for diagnostics; never contains user speech. */
   detail?: string;
 }
 /** Events emitted by a provider adapter. */
 export interface AdapterEvents {
   failure: FailureSignal;
+  warning: ProviderWarning;
   transcript: TranscriptEvent;
   speaking: { role: 'user' | 'assistant'; speaking: boolean };
   videoFrame: undefined;
@@ -28,6 +36,8 @@ export interface AdapterContext {
   cameraEnabled: boolean;
   cameraToProvider: boolean;
   devices: { mic?: string; camera?: string; speaker?: string };
+  /** The grant's `client_config.ptt` (provider push-to-talk tuning), when the server sent it. */
+  ptt?: SessionGrant['client_config']['ptt'];
 }
 /** Provider adapter contract, including explicit cleanup. */
 export interface ClientAdapter {
@@ -37,6 +47,11 @@ export interface ClientAdapter {
    * only then is a matching transcript dropped as an echo. Default false.
    */
   readonly echoesUserMessages?: boolean;
+  /**
+   * True when the provider does not listen while its opening greeting plays (Tavus): on a
+   * greeting attempt the session keeps push to talk unavailable until the greeting ends.
+   */
+  readonly greetsBeforeListening?: boolean;
   start(credentials: SessionGrant['credentials'], context: AdapterContext): Promise<void>;
   stop(): Promise<void>;
   setMicMuted(muted: boolean): Promise<void> | void;
@@ -45,6 +60,12 @@ export interface ClientAdapter {
   setCameraEnabled(enabled: boolean): Promise<{ supported: boolean }> | { supported: boolean };
   setCameraDevice(id: string): Promise<void> | void;
   interrupt(): void;
+  /**
+   * Check, before anything is committed, that `text` fits the provider's user-message path
+   * (e.g. Tavus app messages are limited in size). Throws a `PersonaError` (`turn_too_long`)
+   * when it cannot be sent as one message. Optional: absent means every text fits.
+   */
+  validateUserMessage?(text: string): void;
   /**
    * Send one finished user turn as text through the provider's own user-message path, so
    * the provider calls the brain with it exactly as if the user had just said it.

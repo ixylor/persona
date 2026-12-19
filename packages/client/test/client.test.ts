@@ -689,7 +689,7 @@ describe('PersonaClient', () => {
     fetcher = vi.fn((url: string) =>
       Promise.resolve(
         url.endsWith('/heartbeat') && ++beats === 1
-          ? response({ error: 'temporary' }, 503)
+          ? response({}, 503)
           : response(
               url.endsWith('/sessions')
                 ? { ...anam, client_config: { ...anam.client_config, media_stall_ms: 60000 } }

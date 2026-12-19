@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
 from typing import Literal
 
 import httpx
@@ -27,6 +29,8 @@ class TavusAdapter:
         prefix: str = "/persona",
         client: httpx.AsyncClient | None = None,
         dev_mode: bool = False,
+        *,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         self._key = api_key
         self._brain_secret = brain_secret
@@ -35,6 +39,7 @@ class TavusAdapter:
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(base_url="https://tavusapi.com/v2", timeout=10)
         self._dev_mode = dev_mode
+        self._env: Mapping[str, str] = os.environ if env is None else env
 
     async def aclose(self) -> None:
         """Close the HTTP client if this adapter created it; a caller-owned client is kept."""
@@ -56,6 +61,12 @@ class TavusAdapter:
         }
         if cfg.tts.model:
             tts["tts_model_name"] = cfg.tts.model
+        if cfg.tts.api_key_env:
+            # A private voice: the vendor key comes from the server environment only.
+            key = self._env.get(cfg.tts.api_key_env, "")
+            if not key.strip():
+                raise ValueError(f"{cfg.tts.api_key_env} is not set (providers.tavus.tts)")
+            tts["api_key"] = key
         return {
             "pal_name": persona.name,
             "pipeline_mode": "full",
@@ -97,6 +108,8 @@ class TavusAdapter:
             "callback_url": self._base + "/webhooks/tavus",
             "callback_secret": self._callback_secret,
             "require_auth": True,
+            # Private room: one human plus the face; nobody else can join with the link.
+            "max_participants": 2,
             "properties": {
                 "max_call_duration": persona.max_session_seconds,
                 "participant_left_timeout": 0,
@@ -198,12 +211,7 @@ class TavusAdapter:
         for event in data.get("events", []):
             if event.get("event_type") != "application.transcription_ready":
                 continue
-            for entry in event.get("properties", {}).get("transcript", []):
-                role = entry.get("role")
-                if role in ("user", "assistant"):
-                    turns.append(
-                        TranscriptTurn(role, str(entry.get("content", "")), "tavus", "provider")
-                    )
+            turns.extend(transcript_turns(event.get("properties", {}).get("transcript", [])))
         return turns
 
     def classify_error(self, exc: Exception) -> Literal["failover", "config", "fatal"]:
@@ -259,3 +267,31 @@ class TavusAdapter:
             if not entries or not isinstance(total, int) or seen >= total:
                 return owned
         return owned
+
+
+def transcript_turns(items: object) -> list[TranscriptTurn]:
+    """Provider turns from a Tavus ``application.transcription_ready`` transcript list.
+
+    Keeps Tavus's own ``timestamp``, ``seconds_from_start``, ``duration`` and
+    ``inference_id`` as reconciliation data; entries of other roles are skipped.
+    """
+    turns: list[TranscriptTurn] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        meta: dict[str, object] = {}
+        for key in ("timestamp", "seconds_from_start", "duration"):
+            value = item.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                meta[key] = value
+        if isinstance(item.get("inference_id"), str):
+            meta["inference_id"] = item["inference_id"]
+        turns.append(
+            TranscriptTurn(
+                role, str(item.get("content", "")), "tavus", "provider", provider_meta=meta
+            )
+        )
+    return turns

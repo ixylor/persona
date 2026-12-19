@@ -207,9 +207,18 @@ describe('push to talk turn buffer', () => {
       'listening',
       'listening',
       'settling',
+      'accepted',
       'committed',
     ]);
-    expect(last(turns)).toEqual({ state: 'committed', turn_id: 'fixed', text: 'hi there' });
+    expect(last(turns)).toEqual({
+      state: 'committed',
+      turn_id: 'fixed',
+      text: 'hi there',
+      timing: {
+        release_to_commit_ms: expect.any(Number) as number,
+        commit_rtt_ms: expect.any(Number) as number,
+      },
+    });
   });
   it('reports an error and sends nothing to the provider when the commit post fails', async () => {
     post.mockImplementation(() =>

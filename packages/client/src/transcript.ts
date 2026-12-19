@@ -1,3 +1,5 @@
+import type { ProviderName } from './providers';
+
 /** A single replaceable caption or final transcript turn. */
 export interface TranscriptEvent {
   id: string;
@@ -5,7 +7,7 @@ export interface TranscriptEvent {
   text: string;
   final: boolean;
   interrupted: boolean;
-  provider: 'anam' | 'tavus';
+  provider: ProviderName;
   seq?: number;
 }
 interface StoredTurn {

@@ -198,6 +198,10 @@ describe('push to talk session', () => {
       state: 'committed',
       turn_id: commit.turn_id,
       text: 'hello there how are you',
+      timing: {
+        release_to_commit_ms: expect.any(Number) as number,
+        commit_rtt_ms: expect.any(Number) as number,
+      },
     });
   });
   it('interrupts a speaking avatar on press, opens the mic while held and closes it on release', async () => {

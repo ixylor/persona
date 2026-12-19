@@ -259,7 +259,7 @@ describe('session recovery and cleanup paths', () => {
           ? ({
               ok: false,
               status: 503,
-              json: () => Promise.resolve({ error: 'unavailable' }),
+              json: () => Promise.resolve({}),
             } as Response)
           : ({ ok: true, status: 200, json: () => Promise.resolve(grant) } as Response),
       ),

@@ -6,6 +6,8 @@ import type {
   DailyDeviceInfos,
   DailyEvent,
   DailyEventObject,
+  DailyParticipant,
+  DailyParticipantsObject,
 } from '@daily-co/daily-js';
 
 type AnamMethods = Pick<
@@ -20,6 +22,7 @@ type AnamMethods = Pick<
   | 'interruptPersona'
   | 'getActiveSessionId'
   | 'sendUserMessage'
+  | 'sendDataMessage'
 >;
 
 interface AnamSdkMock {
@@ -32,6 +35,10 @@ interface AnamSdkMock {
   readonly interrupted: number;
   /** Texts passed to `sendUserMessage`, in order. */
   readonly userMessages: string[];
+  /** Raw strings passed to `sendDataMessage`, in order. */
+  readonly dataMessages: string[];
+  /** Make `sendDataMessage` throw (as the SDK does before a session starts). */
+  failDataMessages(fail: boolean): void;
   /** Simulate the SDK learning its engine session id (it sets it before SESSION_READY). */
   setSessionId(id: string | null): void;
 }
@@ -46,6 +53,8 @@ export function createAnamSdkMock(): AnamSdkMock {
   let inputStream: MediaStream | undefined;
   let sessionId: string | null = null;
   const userMessages: string[] = [];
+  const dataMessages: string[] = [];
+  let dataFails = false;
   const client = {
     getActiveSessionId(): string | null {
       return sessionId;
@@ -87,6 +96,10 @@ export function createAnamSdkMock(): AnamSdkMock {
     sendUserMessage(content: string): void {
       userMessages.push(content);
     },
+    sendDataMessage(message: string): void {
+      if (dataFails) throw new Error('Failed to send message: session is not started.');
+      dataMessages.push(message);
+    },
   } satisfies AnamMethods;
   return {
     client,
@@ -111,6 +124,10 @@ export function createAnamSdkMock(): AnamSdkMock {
       return interrupted;
     },
     userMessages,
+    dataMessages,
+    failDataMessages(fail: boolean): void {
+      dataFails = fail;
+    },
   };
 }
 
@@ -125,6 +142,7 @@ type DailyMethods = Pick<
   | 'setLocalVideo'
   | 'setInputDevicesAsync'
   | 'sendAppMessage'
+  | 'participants'
 >;
 
 interface DailySdkMock {
@@ -140,7 +158,11 @@ interface DailySdkMock {
   readonly interrupted: number;
   /** `conversation.respond` interactions broadcast with `sendAppMessage`, in order. */
   readonly responds: unknown[];
+  /** Every app message sent, in order. */
+  readonly sent: unknown[];
 }
+/** Daily session id of the local participant in the mock call. */
+export const LOCAL_DAILY_SESSION_ID = 'local-session';
 
 /** SDK-shaped Daily mock with typed event handlers and call methods. */
 export function createDailySdkMock(): DailySdkMock {
@@ -152,7 +174,13 @@ export function createDailySdkMock(): DailySdkMock {
   let device: string | undefined;
   let interrupted = 0;
   const responds: unknown[] = [];
+  const sent: unknown[] = [];
   const call = {
+    participants(): DailyParticipantsObject {
+      return {
+        local: { session_id: LOCAL_DAILY_SESSION_ID } as DailyParticipant,
+      };
+    },
     on<T extends DailyEvent>(event: T, handler: (event: DailyEventObject<T>) => void): DailyCall {
       const set = listeners.get(event) ?? new Set<(value: unknown) => void>();
       set.add(handler as (value: unknown) => void);
@@ -196,6 +224,7 @@ export function createDailySdkMock(): DailySdkMock {
       return Promise.resolve({} as DailyDeviceInfos);
     },
     sendAppMessage(data: unknown, to?: string): DailyCall {
+      sent.push(data);
       if (
         typeof data === 'object' &&
         data !== null &&
@@ -248,5 +277,6 @@ export function createDailySdkMock(): DailySdkMock {
       return interrupted;
     },
     responds,
+    sent,
   };
 }

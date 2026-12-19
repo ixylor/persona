@@ -21,6 +21,16 @@ class AmbiguousStartError(Exception):
         self.provider_session_id = provider_session_id
 
 
+class StopUnconfirmedError(Exception):
+    """The provider neither confirmed nor ruled out that the session ended (e.g. Anam 404).
+
+    The caller keeps cleanup responsibility: the attempt stays unconfirmed, counted against
+    the budget, and is retried until confirmed or past the provider-side caps.
+    """
+
+    code = "stop_unconfirmed"
+
+
 class ProviderAdapter(Protocol):
     """Server-side provider operations."""
 
@@ -28,7 +38,11 @@ class ProviderAdapter(Protocol):
     def name(self) -> ProviderName: ...
 
     async def start(self, session: Session, persona: Persona) -> dict[str, str]: ...
-    async def stop(self, provider_session_id: str) -> None: ...
+    async def stop(self, provider_session_id: str) -> None:
+        """Return only once the provider confirmed the session is ended; otherwise raise
+        (:class:`StopUnconfirmedError` when the answer is inconclusive)."""
+        ...
+
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
         """True only if the provider confirms this session carries our marks for ``session_id``."""
         ...

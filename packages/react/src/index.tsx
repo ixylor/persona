@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -22,10 +23,11 @@ import {
   type SessionEvents,
   type MediaPermissions,
   type InputMode,
+  type ProviderName,
   type TurnEvent,
 } from '@ixylor/persona';
 
-type Provider = 'anam' | 'tavus';
+type Provider = ProviderName;
 type Failover = SessionEvents['failover'];
 type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
@@ -113,8 +115,12 @@ export function PersonaProvider({
     speaking: new Set<Listener<Speaking>>(),
     error: new Set<Listener<PersonaError>>(),
   });
+  /** Last state reported to `onStateChange` listeners: each change is reported once. */
+  const reportedState = useRef<SessionState>('idle');
   const emitState = useCallback((next: SessionState) => {
     setState(next);
+    if (reportedState.current === next) return;
+    reportedState.current = next;
     listeners.current.state.forEach((fn) => fn(next));
   }, []);
   const connect = useCallback(
@@ -136,6 +142,61 @@ export function PersonaProvider({
       connecting.current?.abort();
       const controller = new AbortController();
       connecting.current = controller;
+      /** True while `next` is this provider's current session (not replaced or cancelled). */
+      const isCurrent = (next: PersonaSession): boolean =>
+        current.current === next && !controller.signal.aborted;
+      /** Errors this session already reported through its own `error` event. */
+      const reported = new Set<PersonaError>();
+      /**
+       * Subscribe to a session as soon as it exists, before its provider starts, so the
+       * initial failover, early captions and provider events reach the app's callbacks.
+       */
+      const attach = (next: PersonaSession): void => {
+        current.current = next;
+        setSession(next);
+        setProvider(next.getActiveProvider());
+        setUsedProviders([next.getActiveProvider()]);
+        next.on('state', (value) => {
+          if (!isCurrent(next)) return;
+          emitState(value);
+          if (value === 'failing_over')
+            setFailover({
+              from: next.getActiveProvider(),
+              // The server's preference order, never a guess between two providers.
+              to: next.getRemainingProviders()[0] ?? '',
+              reason: 'provider failure',
+              manual: false,
+            });
+          if (value === 'live') setFailover(null);
+          if (value === 'ended') setEndedAt(Date.now());
+        });
+        next.on('provider', (value) => {
+          if (!isCurrent(next)) return;
+          setProvider(value);
+          setUsedProviders((old) => (old.includes(value) ? old : [...old, value]));
+        });
+        next.on('transcript', (value) => {
+          if (!isCurrent(next)) return;
+          setTranscript(next.getTranscript());
+          listeners.current.transcript.forEach((fn) => fn(value));
+        });
+        next.on('speaking', (value) => {
+          if (!isCurrent(next)) return;
+          if (value.role === 'assistant') setSpeaking(value.speaking);
+          listeners.current.speaking.forEach((fn) => fn(value));
+        });
+        next.on('failover', (value) => {
+          if (!isCurrent(next)) return;
+          setFailover(value);
+          listeners.current.failover.forEach((fn) => fn(value));
+        });
+        next.on('error', (value) => {
+          if (!isCurrent(next)) return;
+          reported.add(value);
+          setError(value);
+          listeners.current.error.forEach((fn) => fn(value));
+        });
+      };
       try {
         // The core acquires the microphone (and releases it if connecting fails) before it
         // asks the server for a session; the stages are represented locally.
@@ -146,47 +207,11 @@ export function PersonaProvider({
           signal: controller.signal,
           inputMode: options.inputMode,
           devices: chosenDevices(options.devices),
+          onSession: attach,
         });
-        current.current = next;
-        setSession(next);
-        const initial = next.getActiveProvider();
-        setProvider(initial);
-        setUsedProviders([initial]);
         setTranscript(next.getTranscript());
-        next.on('state', (value) => {
-          emitState(value);
-          if (value === 'failing_over')
-            setFailover({
-              from: next.getActiveProvider(),
-              to: next.getActiveProvider() === 'anam' ? 'tavus' : 'anam',
-              reason: 'provider failure',
-              manual: false,
-            });
-          if (value === 'live') setFailover(null);
-          if (value === 'ended') setEndedAt(Date.now());
-        });
-        next.on('provider', (value) => {
-          setProvider(value);
-          setUsedProviders((old) => (old.includes(value) ? old : [...old, value]));
-        });
-        next.on('transcript', (value) => {
-          setTranscript(next.getTranscript());
-          listeners.current.transcript.forEach((fn) => fn(value));
-        });
-        next.on('speaking', (value) => {
-          if (value.role === 'assistant') setSpeaking(value.speaking);
-          listeners.current.speaking.forEach((fn) => fn(value));
-        });
-        next.on('failover', (value) => {
-          setFailover(value);
-          listeners.current.failover.forEach((fn) => fn(value));
-        });
-        next.on('error', (value) => {
-          setError(value);
-          listeners.current.error.forEach((fn) => fn(value));
-        });
-        // The session failed during startup, before these listeners existed.
-        if (next.getState() === 'error')
+        // The session failed during startup without reporting an error event itself.
+        if (next.getState() === 'error' && reported.size === 0)
           setError(
             new PersonaError('connect_error', 'Could not connect', next.getActiveProvider()),
           );
@@ -207,7 +232,8 @@ export function PersonaProvider({
             ? cause
             : new PersonaError('connect_error', 'Could not connect', undefined, cause);
         setError(failure);
-        listeners.current.error.forEach((fn) => fn(failure));
+        // Already delivered through the session's own `error` event: do not repeat it.
+        if (!reported.has(failure)) listeners.current.error.forEach((fn) => fn(failure));
         emitState('error');
       } finally {
         if (connecting.current === controller) connecting.current = null;
@@ -407,8 +433,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * Push to talk by Space (key down/up), press-and-hold on the talk button, or tap-to-toggle on
  * touch. Each trigger releases only its own hold, a second trigger during a hold is ignored,
  * key repeat and typing targets are ignored, and leaving the window or tab releases the hold.
- * `turn` is the session's latest push-to-talk turn event; `missed` is true briefly after a
- * hold in which nothing was heard.
+ * Escape cancels the current hold (nothing is sent). `turn` is the session's latest
+ * push-to-talk turn event; `missed` is true briefly after a hold in which nothing was heard;
+ * `available` is false while the session cannot take a hold yet (avatar still greeting).
  */
 export function usePushToTalk({
   key = 'Space',
@@ -420,6 +447,9 @@ export function usePushToTalk({
   const [latest, setLatest] = useState<{ from: PersonaSession; event: TurnEvent } | null>(null);
   const turn = latest && latest.from === session ? latest.event : null;
   const [missed, setMissed] = useState(false);
+  /** Push-to-talk availability of one session (`talk` events), tagged like `latest`. */
+  const [talk, setTalk] = useState<{ from: PersonaSession; available: boolean } | null>(null);
+  const available = talk && talk.from === session ? talk.available : (session?.canTalk ?? true);
   const owner = useRef<HoldTrigger | null>(null);
   const start = useCallback(
     (trigger: HoldTrigger) => {
@@ -441,6 +471,19 @@ export function usePushToTalk({
     },
     [session],
   );
+  /** Cancel any hold: the mic closes and the buffered words are discarded. */
+  const cancel = useCallback(() => {
+    if (!owner.current) return;
+    owner.current = null;
+    setPressed(false);
+    session?.cancelTalk();
+  }, [session]);
+  useEffect(() => {
+    if (!session) return;
+    return session.on('talk', (event) => {
+      setTalk({ from: session, available: event.available });
+    });
+  }, [session]);
   useEffect(() => {
     if (!session) return;
     let timer: number | undefined;
@@ -462,6 +505,11 @@ export function usePushToTalk({
   useEffect(() => {
     if (!enabled) return;
     const down = (event: KeyboardEvent) => {
+      if (event.code === 'Escape' && owner.current) {
+        event.preventDefault();
+        cancel();
+        return;
+      }
       if (event.code !== key || event.repeat) return;
       if (isTypingTarget(event.target) || isOtherControl(event.target)) return;
       event.preventDefault();
@@ -494,13 +542,15 @@ export function usePushToTalk({
       document.removeEventListener('visibilitychange', visibility);
       stop();
     };
-  }, [key, enabled, start, stop]);
+  }, [key, enabled, start, stop, cancel]);
   return {
     pressed,
     turn,
     missed,
+    available,
     press: () => start('manual'),
     release: () => stop('manual'),
+    cancel,
     buttonProps: {
       'aria-pressed': pressed,
       'data-psdk-talk': '',
@@ -576,6 +626,7 @@ export function PersonaRoom({
   /** The mode the user (or `initialInputMode`) asked for; unset, the session's own mode wins. */
   const chosenMode = useRef<InputMode | undefined>(initialInputMode);
   const ptt = usePushToTalk({ enabled: mode === 'push_to_talk' });
+  const talkWaitId = useId();
   /** Mic toggle of one session; a new session starts with the mic on (as the core does). */
   const [micChoice, setMicChoice] = useState<{ from: PersonaSession | null; on: boolean }>({
     from: null,
@@ -706,7 +757,8 @@ export function PersonaRoom({
   );
   const name = (value: string | null) =>
     value ? value.charAt(0).toUpperCase() + value.slice(1) : 'provider';
-  const to = failover?.to ?? (provider === 'anam' ? 'tavus' : 'anam');
+  // Where a failover goes: the server's answer, else the first provider the grant has left.
+  const to = failover?.to || session?.getRemainingProviders()[0] || null;
   return (
     <section className={`psdk-room ${className}`} data-state={state}>
       <div className="psdk-stage">
@@ -717,7 +769,7 @@ export function PersonaRoom({
           {(state === 'failing_over' || (state === 'connecting' && failover)) && (
             <div className="psdk-overlay" role="status">
               <span className="psdk-spinner" />
-              Switching to {name(to)}…
+              {to ? `Switching to ${name(to)}…` : 'Switching provider…'}
               <small>
                 {name(failover?.from ?? provider)} → {name(to)} ·{' '}
                 {failover?.reason ?? 'provider failure'}
@@ -857,8 +909,9 @@ export function PersonaRoom({
             {mode === 'push_to_talk' && (
               <button
                 type="button"
-                disabled={state === 'failing_over'}
+                disabled={state === 'failing_over' || !ptt.available}
                 aria-label="Hold to talk"
+                aria-describedby={ptt.available ? undefined : talkWaitId}
                 className={ptt.pressed ? 'psdk-talk psdk-talking' : 'psdk-talk'}
                 {...ptt.buttonProps}
               >
@@ -894,13 +947,17 @@ export function PersonaRoom({
         {mode === 'push_to_talk' &&
           ['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
             <p className="psdk-caption" role="status" aria-label="Push to talk" aria-live="polite">
-              {ptt.missed
-                ? (labels.missed ?? "Didn't catch that")
-                : ptt.turn?.state === 'listening'
-                  ? ptt.turn.text || (labels.listening ?? 'Listening…')
-                  : ptt.turn?.state === 'settling'
-                    ? (labels.sending ?? 'Sending…')
-                    : ''}
+              {!ptt.available ? (
+                <span id={talkWaitId}>{labels.waiting ?? 'Wait for the greeting to finish…'}</span>
+              ) : ptt.missed ? (
+                (labels.missed ?? "Didn't catch that")
+              ) : ptt.turn?.state === 'listening' ? (
+                ptt.turn.text || (labels.listening ?? 'Listening…')
+              ) : ptt.turn?.state === 'settling' ? (
+                (labels.sending ?? 'Sending…')
+              ) : (
+                ''
+              )}
             </p>
           )}
       </div>

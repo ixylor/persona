@@ -1,4 +1,4 @@
-import type { SessionGrant } from './api';
+import type { EndResult, SessionGrant, StopState } from './api';
 import { Api } from './api';
 import type { AdapterFactory, ClientAdapter, FailureSignal } from './adapters/types';
 import { Emitter } from './events';
@@ -11,11 +11,14 @@ import { createLogger } from './logger';
 import type { Logger } from './logger';
 import { TurnController } from './turn';
 import type { TurnEvent } from './turn';
+import type { ProviderName } from './providers';
 
 /** Upper bound for applying controls (mode, mute, devices) to a freshly started provider. */
 const CONTROL_TIMEOUT_MS = 5000;
 /** Upper bound for the server `/end` call; local media is released before it regardless. */
 const END_TIMEOUT_MS = 5000;
+/** Longest wait for a provider's opening greeting before push to talk becomes available. */
+const GREETING_GATE_MS = 15000;
 /** State of a browser persona session. */
 export type SessionState =
   | 'idle'
@@ -31,17 +34,28 @@ export interface SessionEvents {
   state: SessionState;
   transcript: TranscriptEvent;
   failover: { from: string; to: string; reason: string; manual: boolean };
-  provider: 'anam' | 'tavus';
+  /** The provider that is live now (first start, failover or manual switch). */
+  provider: ProviderName;
   speaking: { role: 'user' | 'assistant'; speaking: boolean };
+  /** Errors; `provider_warning` and `turn_*` codes are non-fatal (the session goes on). */
   error: PersonaError;
-  /** Push-to-talk turn progress: live caption, sending, committed, nothing heard, failed. */
+  /**
+   * Push-to-talk turn progress: live caption, sending, accepted, committed, nothing heard,
+   * discarded, failed.
+   */
   turn: TurnEvent;
+  /** Push to talk became available or unavailable (e.g. while an opening greeting plays). */
+  talk: { available: boolean };
+  /** Latency of a committed push-to-talk turn: release to the avatar starting to speak. */
+  metrics: { turn_id: string; release_to_first_audio_ms: number };
+  /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
+  end: EndResult;
 }
 /** One browser session, including provider failover and local controls. */
 export class PersonaSession {
-  private readonly events = new Emitter<SessionEvents>();
+  private readonly events: Emitter<SessionEvents>;
   private readonly transcript = new TranscriptStore();
-  private readonly usedProviders = new Set<'anam' | 'tavus'>();
+  private readonly usedProviders = new Set<ProviderName>();
   private readonly videoEl: HTMLVideoElement;
   private readonly audioEl: HTMLAudioElement;
   private state: SessionState = 'idle';
@@ -80,6 +94,17 @@ export class PersonaSession {
   private clientToken?: string;
   /** Pending manual switch; concurrent requests share it instead of switching twice. */
   private switching?: Promise<void>;
+  /** Push to talk is held back while the provider's opening greeting plays. */
+  private greetingGate = false;
+  private greetingTimer?: ReturnType<typeof setTimeout>;
+  /** Last speaking state per role in this attempt; repeated states are not re-emitted. */
+  private readonly speakingRoles = new Map<'user' | 'assistant', boolean>();
+  /** A delivered turn waiting for the avatar's first audio (for `metrics`). */
+  private awaitingAudio?: { turnId: string; releasedAt: number };
+  /** The server's answer about the provider stop, once `/end` was answered. */
+  private stopState: StopState = 'unknown';
+  /** The first `end()` call's result; later calls share it. */
+  private ending?: Promise<EndResult>;
   /**
    * The page is going away: become terminal synchronously (a restored page must not resume
    * obsolete work), invalidate any in-flight start, stop timers, release media and ask the
@@ -92,6 +117,7 @@ export class PersonaSession {
     ++this.generation;
     this.stopHeartbeat();
     this.clearWatchdog();
+    this.clearGreetingTimer();
     this.turns.dispose();
     this.failoverAbort?.abort();
     this.cancelWait?.();
@@ -115,6 +141,21 @@ export class PersonaSession {
       track.stop();
     });
   }
+  private clearGreetingTimer(): void {
+    if (this.greetingTimer) this.clock.clearTimeout(this.greetingTimer);
+    this.greetingTimer = undefined;
+  }
+  /** Hold push to talk back (greeting playing) or release it; emits `talk` on change. */
+  private setGreetingGate(closed: boolean): void {
+    if (!closed) this.clearGreetingTimer();
+    if (this.greetingGate === closed) return;
+    this.greetingGate = closed;
+    this.logger.debug('ptt.availability', {
+      session_id: this.grant.session_id,
+      available: !closed,
+    });
+    this.events.emit('talk', { available: !closed });
+  }
   private clearWatchdog(): void {
     if (this.watchdog) this.clock.clearTimeout(this.watchdog);
     this.watchdog = undefined;
@@ -127,13 +168,14 @@ export class PersonaSession {
   constructor(
     private grant: SessionGrant,
     private readonly api: Api,
-    private readonly factories: Record<'anam' | 'tavus', AdapterFactory>,
+    private readonly factories: Partial<Record<ProviderName, AdapterFactory>>,
     private readonly media: DeviceManager,
     private readonly clock: Clock,
     container?: HTMLElement,
     private readonly logger: Logger = createLogger(),
     devices: { mic?: string; camera?: string; speaker?: string } = {},
   ) {
+    this.events = new Emitter<SessionEvents>(logger);
     this.mode = grant.client_config.input_mode;
     this.devices = { ...devices };
     this.clientToken = grant.client_token;
@@ -171,8 +213,12 @@ export class PersonaSession {
             this.events.emit('error', this.toError(cause));
           });
         },
-        delivered: () => {
+        delivered: (turnId, releasedAt) => {
           this.awaitingReply = true;
+          this.awaitingAudio = { turnId, releasedAt };
+        },
+        validate: (text) => {
+          this.adapter?.validateUserMessage?.(text);
         },
       },
       this.mode,
@@ -330,7 +376,13 @@ export class PersonaSession {
     this.pendingFailure = undefined;
     this.autoplayBlocked = false;
     this.lastSeq = undefined;
+    this.speakingRoles.clear();
+    this.awaitingAudio = undefined;
+    this.clearGreetingTimer();
     const provider = this.grant.provider;
+    // One startup deadline spans adapter loading, connection and the first video frame.
+    const startDeadline = this.attemptStarted + this.grant.client_config.start_timeout_ms;
+    const startLeft = (): number => Math.max(0, startDeadline - this.clock.now());
     this.logger.info('provider.start.requested', {
       session_id: this.grant.session_id,
       provider,
@@ -338,18 +390,20 @@ export class PersonaSession {
     });
     let adapter: ClientAdapter;
     try {
-      const loading = Promise.resolve(this.factories[provider]()).then(async (loaded) => {
+      const factory = this.factories[provider];
+      const created = factory
+        ? Promise.resolve(factory())
+        : Promise.reject(
+            new PersonaError('provider_unavailable', 'No adapter for this provider', provider),
+          );
+      const loading = created.then(async (loaded) => {
         if (this.ended || token !== this.generation) {
           await loaded.stop();
           throw new PersonaError('ended', 'Session ended');
         }
         return loaded;
       });
-      adapter = await this.withTimeout(
-        loading,
-        this.grant.client_config.start_timeout_ms,
-        'start_timeout',
-      );
+      adapter = await this.withTimeout(loading, startLeft(), 'start_timeout');
     } catch (cause) {
       if (this.isAttemptCancelled(token)) return;
       this.logger.warn('provider.start.failed', {
@@ -365,8 +419,28 @@ export class PersonaSession {
       return;
     }
     this.adapter = adapter;
+    // On a greeting attempt of a provider that does not listen while greeting, push to
+    // talk waits for the greeting to end (or GREETING_GATE_MS after the start).
+    this.setGreetingGate(
+      this.grant.client_config.greeting === true && adapter.greetsBeforeListening === true,
+    );
     adapter.events.on('failure', (signal) => {
       this.failure(signal);
+    });
+    adapter.events.on('warning', (warning) => {
+      // Non-fatal: logged and reported, the session continues.
+      this.logger.warn('provider.warning', {
+        session_id: this.grant.session_id,
+        provider: warning.provider,
+      });
+      this.events.emit(
+        'error',
+        new PersonaError(
+          'provider_warning',
+          warning.detail ?? 'Provider warning',
+          warning.provider,
+        ),
+      );
     });
     adapter.events.on('transcript', (turn) => {
       if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
@@ -376,8 +450,13 @@ export class PersonaSession {
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
     });
     adapter.events.on('speaking', (value) => {
-      if (value.role === 'assistant') this.speaking = value.speaking;
-      else this.turns.handleSpeech(value.speaking);
+      if (this.speakingRoles.get(value.role) === value.speaking) return;
+      this.speakingRoles.set(value.role, value.speaking);
+      if (value.role === 'assistant') {
+        this.speaking = value.speaking;
+        if (!value.speaking) this.setGreetingGate(false);
+        else this.reportFirstAudio();
+      } else this.turns.handleSpeech(value.speaking);
       this.events.emit('speaking', value);
     });
     adapter.events.on('providerSessionId', (id) => {
@@ -401,6 +480,7 @@ export class PersonaSession {
       cameraEnabled: this.cameraEnabled,
       cameraToProvider: this.grant.client_config.camera_to_provider,
       devices: this.devices,
+      ptt: this.grant.client_config.ptt,
     };
     this.attemptStream = context.micStream;
     try {
@@ -420,7 +500,7 @@ export class PersonaSession {
         await this.failover(earlyFailure.kind);
         return;
       }
-      await this.withTimeout(starting, this.grant.client_config.start_timeout_ms, 'start_timeout');
+      await this.withTimeout(starting, startLeft(), 'start_timeout');
       if (this.isAttemptCancelled(token) || this.isErrorState()) return;
       await this.withTimeout(this.applyControls(adapter), CONTROL_TIMEOUT_MS, 'control_timeout');
       if (this.isAttemptCancelled(token) || this.isErrorState()) return;
@@ -436,6 +516,11 @@ export class PersonaSession {
         attempt: this.grant.attempt,
       });
       this.events.emit('provider', provider);
+      if (this.greetingGate)
+        this.greetingTimer = this.clock.setTimeout(() => {
+          this.greetingTimer = undefined;
+          this.setGreetingGate(false);
+        }, GREETING_GATE_MS);
       this.lastFrame = this.clock.now();
       if (!this.isAutoplayBlocked()) this.scheduleStall(token);
       // The server gate follows the session's mode; tell it again for every live provider.
@@ -460,6 +545,18 @@ export class PersonaSession {
       }
       await this.failover('start_failure', undefined, false, cause);
     }
+  }
+  /** First avatar speech after a delivered turn: report release-to-first-audio latency. */
+  private reportFirstAudio(): void {
+    const pending = this.awaitingAudio;
+    if (!pending) return;
+    this.awaitingAudio = undefined;
+    const metrics = {
+      turn_id: pending.turnId,
+      release_to_first_audio_ms: Math.max(0, this.clock.now() - pending.releasedAt),
+    };
+    this.logger.info('ptt.first_audio', { session_id: this.grant.session_id, ...metrics });
+    this.events.emit('metrics', metrics);
   }
   private async applyControls(adapter: ClientAdapter): Promise<void> {
     await adapter.setInputMode(this.mode);
@@ -571,7 +668,7 @@ export class PersonaSession {
    * with bounded backoff. 4xx answers are final: 403 means the server could not verify the
    * id as ours, which is logged, never shown to the user as a call failure.
    */
-  private reportProviderSession(provider: 'anam' | 'tavus', id: string, tryNumber = 0): void {
+  private reportProviderSession(provider: ProviderName, id: string, tryNumber = 0): void {
     // Anam may not list a just-created session for a few seconds (live finding), so retry ~15 s.
     const delays = [500, 1000, 2000, 4000, 8000];
     const request = this.api.providerSession(this.grant.session_id, provider, id, this.clientToken);
@@ -595,6 +692,7 @@ export class PersonaSession {
   private async stopAdapter(): Promise<void> {
     // Reset the handle too: the next live attempt must get its own stall watchdog.
     this.clearWatchdog();
+    this.clearGreetingTimer();
     const adapter = this.adapter;
     this.adapter = undefined;
     if (!adapter) return;
@@ -633,8 +731,9 @@ export class PersonaSession {
         reject(new PersonaError('end_timeout', 'Server end request timed out'));
       }, END_TIMEOUT_MS);
     });
+    let result: EndResult;
     try {
-      await Promise.race([
+      result = await Promise.race([
         this.api.end(this.grant.session_id, this.clientToken, abort.signal),
         deadline,
       ]);
@@ -642,11 +741,15 @@ export class PersonaSession {
       if (timer) this.clock.clearTimeout(timer);
     }
     this.serverEnded = true;
+    this.stopState = result.stop;
     this.logger.info('session.ended', {
       session_id: this.grant.session_id,
       provider: this.grant.provider,
       reason,
+      stop: result.stop,
     });
+    // `pending`: the server keeps retrying the provider stop; it is not confirmed yet.
+    this.events.emit('end', { stop: result.stop });
   }
   private async closeFailedSession(): Promise<void> {
     if (this.isEnded()) return;
@@ -747,7 +850,7 @@ export class PersonaSession {
     );
   }
   /** Providers a manual switch may move to: every known provider except the active one. */
-  private switchTargets(): Array<'anam' | 'tavus'> {
+  private switchTargets(): ProviderName[] {
     return [...new Set([...this.grant.remaining, ...this.usedProviders])].filter(
       (provider) => provider !== this.grant.provider,
     );
@@ -757,7 +860,7 @@ export class PersonaSession {
    * target is validated before the working provider is torn down; an impossible switch
    * rejects and leaves the current provider running.
    */
-  switchProvider(target?: 'anam' | 'tavus'): Promise<void> {
+  switchProvider(target?: ProviderName): Promise<void> {
     if (this.switching) return this.switching;
     const run = this.enqueue(async () => {
       if (this.ended || this.state === 'error') return;
@@ -804,6 +907,11 @@ export class PersonaSession {
     if (this.mode !== 'push_to_talk') return false;
     if (this.pttHeld === pressed) return true;
     if (pressed) {
+      if (this.greetingGate) {
+        // The provider is still greeting and not listening yet (see `canTalk`).
+        this.logger.debug('ptt.hold_unavailable', { session_id: this.grant.session_id });
+        return false;
+      }
       if (!this.turns.canHold()) {
         this.logger.warn('ptt.hold_rejected', { session_id: this.grant.session_id });
         return false;
@@ -811,6 +919,7 @@ export class PersonaSession {
       // A reply to an earlier turn must not start (or go on) during this hold.
       if (this.speaking || this.awaitingReply) this.adapter?.interrupt();
       this.awaitingReply = false;
+      this.awaitingAudio = undefined;
       this.turns.press();
     }
     this.pttHeld = pressed;
@@ -820,6 +929,24 @@ export class PersonaSession {
       this.turns.resume();
     }
     return true;
+  }
+  /**
+   * Cancel the current push-to-talk hold (held, or released and still settling): the mic
+   * closes, the buffered words are dropped, nothing is committed or sent, and
+   * `turn {state:"discarded"}` is emitted. Returns false when there was no hold to cancel.
+   */
+  cancelTalk(): boolean {
+    const held = this.pttHeld;
+    this.pttHeld = false;
+    if (held) void this.adapter?.setMicMuted(this.muted());
+    return this.turns.discard();
+  }
+  /**
+   * False while push to talk is unavailable because the provider's opening greeting is
+   * still playing (Tavus greeting attempts, at most 15 s after start); see the `talk` event.
+   */
+  get canTalk(): boolean {
+    return !this.greetingGate;
   }
   /** Enable or disable the microphone. */
   async setMicEnabled(enabled: boolean): Promise<void> {
@@ -883,11 +1010,18 @@ export class PersonaSession {
       );
     }
   }
-  /** End this session and stop the server provider session. */
-  async end(): Promise<void> {
-    if (this.ended) return this.queue;
+  /**
+   * End this session and stop the server provider session. Resolves with the server's
+   * answer: `stop: "confirmed"` (provider stop confirmed), `"pending"` (the server is still
+   * retrying the stop) or `"unknown"` (the server did not say). Also emitted as `end`.
+   * Repeated calls share the first call's result.
+   */
+  end(): Promise<EndResult> {
+    if (this.ending) return this.ending;
+    if (this.ended) return this.queue.then(() => ({ stop: this.stopState }));
     this.ended = true;
     ++this.generation;
+    this.clearGreetingTimer();
     this.turns.dispose();
     this.failoverAbort?.abort();
     this.cancelWait?.();
@@ -896,7 +1030,7 @@ export class PersonaSession {
     this.clearWatchdog();
     // Release the microphone now, not after queued work or a slow server.
     this.releaseLocalMedia();
-    return this.enqueue(async () => {
+    this.ending = this.enqueue(async () => {
       try {
         await this.stopAdapter();
         this.media.stop();
@@ -906,7 +1040,16 @@ export class PersonaSession {
       } finally {
         this.setState('ended');
       }
-    });
+    }).then(() => ({ stop: this.stopState }));
+    return this.ending;
+  }
+  /** Whether the server confirmed the provider stop (`unknown` until `/end` is answered). */
+  getStopState(): StopState {
+    return this.stopState;
+  }
+  /** Providers the server may still fail over to (the grant's `remaining`, in order). */
+  getRemainingProviders(): ProviderName[] {
+    return [...this.grant.remaining];
   }
   /** Current input mode (from the grant until `setInputMode` changes it). */
   getInputMode(): 'hands_free' | 'push_to_talk' {
@@ -921,7 +1064,7 @@ export class PersonaSession {
     return this.transcript.all();
   }
   /** Active provider. */
-  getActiveProvider(): 'anam' | 'tavus' {
+  getActiveProvider(): ProviderName {
     return this.grant.provider;
   }
   /** SDK owned media streams. */

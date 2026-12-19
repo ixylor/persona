@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
+from .config import ProviderName
+
 
 class _AnamCredentials(BaseModel):
     type: Literal["anam"]
@@ -27,15 +29,30 @@ class _ClientConfig(BaseModel):
     media_stall_ms: int
     input_mode: Literal["hands_free", "push_to_talk"]
     camera_to_provider: bool
-    ptt: dict[str, object]
+    ptt: dict[str, object] = Field(
+        description=(
+            "Provider push-to-talk tuning. 'anam': {push_to_talk, hands_free}, each a camelCase "
+            "Anam voiceDetectionOptions object (endOfSpeechSensitivity?, "
+            "silenceBeforeAutoEndTurnSeconds, silenceBeforeSkipTurnSeconds) to send via the "
+            "persona_config data message when that mode becomes effective. 'tavus': "
+            "{participant_pause_sensitivity}. Unknown or missing entries mean no tuning."
+        )
+    )
+    greeting: bool = Field(
+        default=False,
+        description=(
+            "True only when this attempt speaks the persona greeting (no earlier attempt of the "
+            "session was created). Missing means false."
+        ),
+    )
 
 
 class _SessionGrant(BaseModel):
     session_id: str = Field(pattern=r"^ps_[a-f0-9]{26}$")
     persona: str
-    provider: Literal["anam", "tavus"]
+    provider: ProviderName
     attempt: int
-    remaining: list[Literal["anam", "tavus"]]
+    remaining: list[ProviderName]
     credentials: _AnamCredentials | _TavusCredentials
     client_config: _ClientConfig
     max_session_seconds: int = Field(ge=0)
@@ -58,14 +75,22 @@ class _ErrorBody(BaseModel):
 class _TranscriptTurn(BaseModel):
     role: Literal["user", "assistant"]
     text: str
-    provider: Literal["anam", "tavus"]
+    provider: ProviderName
     source: Literal["brain", "client", "provider"]
     interrupted: bool
     ts: datetime
+    provider_meta: dict[str, object] | None = Field(
+        default=None,
+        description=(
+            "source 'provider' only: the provider's own timing and interruption fields "
+            "(Anam timestamp, speaking_duration_seconds, was_interrupted; Tavus timestamp, "
+            "seconds_from_start, duration, inference_id). Not part of the brain history."
+        ),
+    )
 
 
 class _Attempt(BaseModel):
-    provider: Literal["anam", "tavus"]
+    provider: ProviderName
     provider_session_id: str | None
     started_at: datetime
     ended_at: datetime | None
@@ -78,7 +103,7 @@ class _SessionGet(BaseModel):
     id: str
     persona: str
     status: Literal["active", "ended"]
-    provider: Literal["anam", "tavus"]
+    provider: ProviderName
     attempts: list[_Attempt]
     history: list[_TranscriptTurn]
     metadata: dict[str, object]
@@ -144,6 +169,7 @@ def export_contracts(directory: str | Path) -> None:
     path = Path(directory)
     path.mkdir(parents=True, exist_ok=True)
     for name, schema in SCHEMAS.items():
+        # LF on every OS, matching the repository's eol=lf, so exports are byte-identical.
         (path / f"{name}.json").write_text(
-            json.dumps(schema, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(schema, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
         )

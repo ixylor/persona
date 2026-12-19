@@ -39,6 +39,11 @@ def find_marker_parts(content: str) -> tuple[str, str | None] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
+def find_all_markers(content: str) -> list[tuple[str, str | None]]:
+    """Every SDK marker in text, in order, as ``(session_id, attempt_key or None)``."""
+    return [(match.group(1), match.group(2)) for match in _MARKER.finditer(content)]
+
+
 def strip_marker(content: str) -> str:
     """Remove marker and provider placeholder from text."""
     return (

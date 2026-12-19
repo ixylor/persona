@@ -7,17 +7,46 @@ import asyncio
 import json
 import os
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
 import httpx
 
-from .config import load_personas
+from .config import Persona, load_personas, voice_parity_issues
 from .providers.anam import AnamAdapter
 from .providers.tavus import TavusAdapter
 
 
+def _require_https(url: str) -> None:
+    """Providers call these URLs: Anam requires HTTPS for new LLM URLs, Tavus for callbacks."""
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        raise SystemExit(f"--public-base-url must be an HTTPS URL with a host, got {url!r}")
+
+
+def _check_voices(personas: list[Persona]) -> None:
+    """Print voice-parity warnings; refuse to register anything when parity is impossible."""
+    errors: list[str] = []
+    for persona in personas:
+        for level, message in voice_parity_issues(persona):
+            print(f"{level.upper()} {persona.name}: {message}")
+            if level == "error":
+                errors.append(f"{persona.name}: {message}")
+        tts = persona.providers.tavus.tts if persona.providers.tavus else None
+        if tts and tts.api_key_env and not os.environ.get(tts.api_key_env, "").strip():
+            errors.append(f"{persona.name}: {tts.api_key_env} is not set (providers.tavus.tts)")
+    if errors:
+        raise SystemExit("Setup stopped: " + "; ".join(errors))
+
+
 async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = None) -> None:
-    """Register custom LLM and PAL resources, or print masked requests."""
+    """Register custom LLM and PAL resources, or print masked requests.
+
+    Refuses non-HTTPS public URLs, impossible voice parity (Fish on Tavus) and private Tavus
+    voices whose key variable is unset, before any provider call.
+    """
+    _require_https(args.public_base_url)
     personas = load_personas(args.personas)
+    _check_voices(personas)
     base = args.public_base_url.rstrip("/") + args.prefix
     secret = os.environ.get("PERSONA_BRAIN_SECRET", "")
     anam_key = os.environ.get("ANAM_API_KEY", "")
@@ -76,6 +105,8 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
                 layers = body["layers"]
                 if isinstance(layers, dict) and isinstance(layers.get("llm"), dict):
                     layers["llm"]["api_key"] = "***"
+                if isinstance(layers, dict) and "api_key" in layers.get("tts", {}):
+                    layers["tts"]["api_key"] = "***"
                 print("POST https://tavusapi.com/v2/pals " + json.dumps(body))
             else:
                 print(f"{persona.name} PAL_ID=" + await tavus.create_pal(persona))
@@ -96,7 +127,7 @@ async def _owned_sessions(
     account_anam: int | None = None
     errors: list[str] = []
     if key := os.environ.get("ANAM_API_KEY"):
-        anam = AnamAdapter(key, "", http)
+        anam = AnamAdapter(key, "", http, api_key_id=os.environ.get("ANAM_API_KEY_ID") or None)
         try:
             account_anam = await anam.account_active_count()
         except Exception as exc:  # noqa: BLE001 - informational figure only

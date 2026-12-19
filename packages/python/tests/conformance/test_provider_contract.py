@@ -48,9 +48,10 @@ def provider(request: pytest.FixtureRequest) -> Iterator[tuple[str, ProviderAdap
             respx.post("https://api.anam.ai/v1/auth/session-token").mock(
                 return_value=httpx.Response(200, json={"sessionToken": "tok"})
             )
+            # Anam answers 200 for a stop of an already-ended session (idempotent).
             respx.post(
                 "https://api.anam.ai/v1/sessions/3f2b8c1e-0d4a-4c7e-9a51-2b6f0e8d7c19/stop"
-            ).mock(return_value=httpx.Response(404))
+            ).mock(return_value=httpx.Response(200))
             respx.get(
                 "https://api.anam.ai/v1/sessions/3f2b8c1e-0d4a-4c7e-9a51-2b6f0e8d7c19/transcript"
             ).mock(return_value=httpx.Response(404))

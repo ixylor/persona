@@ -137,7 +137,7 @@ async def test_anam_list_active_returns_only_owned_open_sessions() -> None:
                 },
             )
         )
-        result = await AnamAdapter("key", "llm").list_active(now=NOW)
+        result = await AnamAdapter("key", "llm").list_active()
     assert result == [
         {
             "provider_session_id": "a1",
@@ -149,21 +149,25 @@ async def test_anam_list_active_returns_only_owned_open_sessions() -> None:
 
 
 @pytest.mark.asyncio
-async def test_anam_list_active_stops_paging_past_lookback() -> None:
+async def test_anam_list_active_has_no_age_cutoff_for_active_sessions() -> None:
+    # The listing asks only for active sessions, so an old one is still running: keep it.
     old = (NOW - timedelta(hours=3)).isoformat()
     with respx.mock:
         route = respx.get(SESSIONS).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "data": [anam_entry(), anam_entry(id="old", createdAt=old)],
-                    "meta": {"next": 2},
-                },
-            )
+            side_effect=[
+                httpx.Response(
+                    200,
+                    json={
+                        "data": [anam_entry(), anam_entry(id="old", startTime=old)],
+                        "meta": {"next": 2},
+                    },
+                ),
+                httpx.Response(200, json={"data": [], "meta": {"next": None}}),
+            ]
         )
-        result = await AnamAdapter("key", "llm").list_active(now=NOW)
-    assert [item["provider_session_id"] for item in result] == ["a1"]
-    assert route.call_count == 1
+        result = await AnamAdapter("key", "llm").list_active()
+    assert [item["provider_session_id"] for item in result] == ["a1", "old"]
+    assert route.call_count == 2
 
 
 @pytest.mark.asyncio
@@ -175,7 +179,7 @@ async def test_anam_list_active_follows_next_page() -> None:
                 httpx.Response(200, json={"data": [anam_entry(id="a4")], "meta": {"next": None}}),
             ]
         )
-        result = await AnamAdapter("key", "llm").list_active(now=NOW)
+        result = await AnamAdapter("key", "llm").list_active()
     assert [item["provider_session_id"] for item in result] == ["a1", "a4"]
     assert route.call_count == 2
 
@@ -186,7 +190,7 @@ async def test_anam_list_active_is_bounded_by_max_pages() -> None:
         route = respx.get(SESSIONS).mock(
             return_value=httpx.Response(200, json={"data": [anam_entry()], "meta": {"next": 2}})
         )
-        await AnamAdapter("key", "llm").list_active(now=NOW, max_pages=3)
+        await AnamAdapter("key", "llm").list_active(max_pages=3)
     assert route.call_count == 3
 
 
@@ -196,10 +200,10 @@ async def test_anam_list_active_handles_empty_and_malformed_pages() -> None:
         respx.get(SESSIONS).mock(
             return_value=httpx.Response(200, json={"data": ["junk", anam_entry(id=7)], "meta": {}})
         )
-        assert await AnamAdapter("key", "llm").list_active(now=NOW) == []
+        assert await AnamAdapter("key", "llm").list_active() == []
     with respx.mock:
         respx.get(SESSIONS).mock(return_value=httpx.Response(200, json=[]))
-        assert await AnamAdapter("key", "llm").list_active(now=NOW) == []
+        assert await AnamAdapter("key", "llm").list_active() == []
 
 
 @pytest.mark.asyncio
