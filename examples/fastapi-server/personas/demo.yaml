@@ -1,0 +1,19 @@
+name: demo
+prompt: You are a concise, friendly demo avatar. Respond naturally and safely.
+greeting: Hello! Tell me something and I will respond.
+failover:
+  order: [anam, tavus]
+input:
+  mode: hands_free
+  camera_to_provider: false
+max_session_seconds: 300
+providers:
+  anam:
+    avatar_id: edf6fdcb-acab-44b8-b974-ded72665ee26
+    voice_id: 90a1acd3-4fc0-11f1-84b0-52bacf74fa75
+  tavus:
+    face_id: rf4e9d9790f0
+    pal_id: p7a0801b8b77
+    tts:
+      engine: cartesia
+      external_voice_id: 10bd4af4-825b-49b8-b8bd-0ca11865536e

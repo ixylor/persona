@@ -1,0 +1,65 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    strategy: { matrix: { python: ['3.11', '3.13'] } }
+    defaults: { run: { working-directory: packages/python } }
+    steps:
+      # actions/checkout cannot fetch from a SHA-256 repository; git clone detects the format.
+      - name: Checkout
+        working-directory: ${{ github.workspace }}
+        env: { TOKEN: '${{ github.token }}' }
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" clone --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" .
+          git -c http.extraheader="$auth" fetch --depth 1 origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+      - uses: astral-sh/setup-uv@v6
+        with: { python-version: '${{ matrix.python }}' }
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q --cov=ixylor_persona --cov-branch --cov-fail-under=95
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout cannot fetch from a SHA-256 repository; git clone detects the format.
+      - name: Checkout
+        env: { TOKEN: '${{ github.token }}' }
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" clone --no-checkout --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" .
+          git -c http.extraheader="$auth" fetch --depth 1 origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test:coverage
+      - run: npx playwright install --with-deps chromium
+      # e2e starts the FastAPI example with `uv run --offline` against this cache.
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked --cache-dir .uv-cache
+        working-directory: packages/python
+      - run: npm run e2e
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history for the secret scan.
+      - name: Checkout
+        env: { TOKEN: '${{ github.token }}' }
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" clone --no-checkout "https://github.com/$GITHUB_REPOSITORY.git" .
+          git -c http.extraheader="$auth" fetch origin "$GITHUB_REF"
+          git checkout --detach "$GITHUB_SHA"
+      - uses: gitleaks/gitleaks-action@v2
+        env: { GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }

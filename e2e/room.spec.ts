@@ -1,0 +1,92 @@
+import { test, expect } from '@playwright/test';
+
+test('fake room supports interrupt, automatic and manual failover, PTT, and end', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/');
+  await expect(page.getByText('FAKE', { exact: true })).toBeVisible();
+  // Session routes need the per-session token, which only the create response carries.
+  const created = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/persona/sessions') && response.request().method() === 'POST',
+  );
+  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  const grant: unknown = await (await created).json();
+  if (typeof grant !== 'object' || grant === null || !('client_token' in grant))
+    throw new Error('Session grant has no client_token');
+  const token = String(grant.client_token);
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
+  await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('Hello!');
+  await page.locator('.psdk-controls').getByRole('button', { name: 'Interrupt' }).click();
+  await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('(interrupted)');
+  await page.getByRole('button', { name: 'Simulate provider failure' }).click();
+  await expect(page.getByText('Switching to Tavus…')).toBeVisible();
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
+  await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('(interrupted)');
+  await page.locator('.psdk-controls').getByRole('button', { name: 'Switch provider' }).click();
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
+  await page.locator('.psdk-controls').getByRole('button', { name: 'Use push to talk' }).click();
+  await page.getByRole('button', { name: 'Hold to talk' }).dispatchEvent('pointerdown');
+  await page.getByRole('button', { name: 'Hold to talk' }).dispatchEvent('pointerup');
+  const id = await page.getByTestId('session-id').textContent();
+  await page.locator('.psdk-controls').getByRole('button', { name: 'End', exact: true }).click();
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'ended');
+  const unauthorized = await request.get(`/persona/sessions/${id}`);
+  expect(unauthorized.status()).toBe(401);
+  const response = await request.get(`/persona/sessions/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const body: unknown = await response.json();
+  expect(body).toEqual(expect.objectContaining({ status: 'ended' }));
+});
+
+type FakeSpeak = (text: string, options?: { final?: boolean; id?: string }) => void;
+
+test('push to talk holds every word until release, then sends one turn and gets one reply', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await expect(page.getByText('FAKE', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Start', exact: true }).click();
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
+  const log = page.getByRole('log', { name: 'Transcript' });
+  await expect(log).toContainText('Hello!');
+  await page.locator('.psdk-controls').getByRole('button', { name: 'Use push to talk' }).click();
+  // Space must reach the page, not activate the focused toggle button.
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  const speak = (text: string) =>
+    page.evaluate((said) => {
+      const hook = (window as unknown as { __psdkFakeSpeak?: FakeSpeak }).__psdkFakeSpeak;
+      if (!hook) throw new Error('Fake speech hook missing');
+      hook(said, { final: true });
+    }, text);
+
+  await page.keyboard.down('Space');
+  await expect(page.getByRole('button', { name: 'Hold to talk' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await speak('Hello there');
+  // A pause the provider would treat as the end of the user's turn.
+  await page.waitForTimeout(1500);
+  await speak('how are you');
+  const caption = page.getByRole('status', { name: 'Push to talk' });
+  await expect(caption).toContainText('Hello there how are you');
+  await page.waitForTimeout(1000);
+  await expect(log).not.toContainText('You said');
+  await expect(log.locator('p', { hasText: 'You:' })).toHaveCount(0);
+
+  await page.keyboard.up('Space');
+  await expect(log.locator('p', { hasText: 'You:' })).toHaveText(['You: Hello there how are you']);
+  await expect(log).toContainText(
+    'You said: "Hello there how are you". Thanks for holding to talk.',
+  );
+  await page.waitForTimeout(1000);
+  await expect(log.locator('p', { hasText: 'You said' })).toHaveCount(1);
+  await expect(log.locator('p', { hasText: 'You:' })).toHaveCount(1);
+  await page.locator('.psdk-controls').getByRole('button', { name: 'End', exact: true }).click();
+  await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'ended');
+});
