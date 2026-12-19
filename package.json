@@ -1,0 +1,42 @@
+{
+  "name": "ixylor-persona-monorepo",
+  "private": true,
+  "license": "MIT",
+  "workspaces": [
+    "packages/client",
+    "packages/react",
+    "examples/nextjs-app"
+  ],
+  "scripts": {
+    "build": "npm run build -w @ixylor/persona && npm run build -w @ixylor/persona-react && npm run build -w ixylor-persona-example-nextjs",
+    "test": "npm test -w @ixylor/persona && npm test -w @ixylor/persona-react",
+    "typecheck": "npm run typecheck -w @ixylor/persona && npm run typecheck -w @ixylor/persona-react && npm run typecheck -w ixylor-persona-example-nextjs && tsc --noEmit -p e2e",
+    "lint": "eslint packages/client packages/react examples/nextjs-app e2e",
+    "format": "prettier --write \"packages/client/**\" \"packages/react/**\" \"examples/**/*.{ts,tsx,js,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "format:check": "prettier --check \"packages/client/**\" \"packages/react/**\" \"examples/**/*.{ts,tsx,js,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "test:coverage": "npm run test:coverage -w @ixylor/persona && npm run test:coverage -w @ixylor/persona-react",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "fast-check": "^5.0.1",
+    "jsdom": "^29.1.1",
+    "prettier": "^3.10.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsup": "^8.5.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  },
+  "type": "module"
+}
