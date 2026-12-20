@@ -47,6 +47,22 @@ def test_kill_all_without_yes_exits_one(monkeypatch: pytest.MonkeyPatch) -> None
     assert exited.value.code == 1
 
 
+@pytest.mark.parametrize(
+    ("command", "description"),
+    [
+        ("list", "List this SDK's open sessions"),
+        ("kill-all", "End this SDK's open sessions (asks first; --yes to skip)"),
+    ],
+)
+def test_session_management_command_help(
+    command: str, description: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        cli.main([command, "--help"])
+    assert exited.value.code == 0
+    assert description in capsys.readouterr().out
+
+
 @pytest.mark.asyncio
 async def test_status_without_keys_reports_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ANAM_API_KEY", raising=False)

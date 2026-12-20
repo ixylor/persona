@@ -39,6 +39,13 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+### Personas
+
+`personas` is a folder or file of JSON personas (`.yaml` / `.yml` still work), or a list of
+`Persona` objects or plain dicts. At runtime, `server.set_persona(...)` adds or replaces one and
+`server.remove_persona(name)` removes it; `persona_loader=async_fn(name)` loads names that are not
+registered (from your API or database). Running sessions keep the persona they started with.
+
 ### Deployment: a single worker
 
 Run a single worker process (`uvicorn app:app --workers 1`). The concurrency budget, brain runs,
@@ -55,10 +62,15 @@ sessions; the server logs `security.authorize_missing` at startup when real keys
 
 Run `ixylor-persona setup --personas ./personas --public-base-url https://example.com --dry-run`
 to inspect masked provider requests. Remove `--dry-run` to register resources, then save the
-printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona YAML. Existing
+printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona file. Existing
 resources (`ANAM_LLM_ID` set, a persona with `pal_id`) are kept and reported; they point at
 the URL and secret they were created with, so pass `--replace` after the public URL or the
 brain secret changes.
+
+## Cost safety commands
+
+`ixylor-persona status` counts this SDK's open sessions, `ixylor-persona list` lists them and
+`ixylor-persona kill-all` ends them after asking (`--yes` skips the question for scripts and CI).
 
 ## Routes
 

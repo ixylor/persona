@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from test_server import client, create
 
 from ixylor_persona import BrainContext, PersonaServer
-from ixylor_persona.cli import kill_all, status
+from ixylor_persona.cli import kill_all, main, status
 from ixylor_persona.config import Persona, load_personas
 from ixylor_persona.models import Session
 from ixylor_persona.providers.tavus import TavusAdapter
@@ -59,6 +59,54 @@ def server_fixture(
     app = FastAPI()
     app.include_router(server.router, prefix="/persona")
     return app, server, tavus, events
+
+
+@pytest.mark.parametrize("keep_short_persona", [False, True])
+async def test_orphan_sweep_respects_live_persona_cap_after_removal(
+    keep_short_persona: bool,
+) -> None:
+    clock = Clock()
+    app, server, tavus, _ = server_fixture(clock)
+    persona = server.personas["coach"].model_copy(update={"max_session_seconds": 3000})
+    server.set_persona(persona)
+    if keep_short_persona:
+        server.set_persona(persona.model_copy(update={"name": "short", "max_session_seconds": 30}))
+    async with client(app) as http:
+        await create(http)
+    assert server.remove_persona("coach")
+    tavus.started["younger"] = "ps_" + "a" * 26
+    tavus.created_at["younger"] = clock.now - timedelta(
+        seconds=3100 if keep_short_persona else 3700
+    )
+    tavus.started["older"] = "ps_" + "b" * 26
+    tavus.created_at["older"] = clock.now - timedelta(seconds=3800)
+    try:
+        await server._sweep_orphans()
+        assert "younger" not in tavus.stopped
+        assert "older" in tavus.stopped
+    finally:
+        await server._shutdown()
+
+
+async def test_orphan_sweep_uses_maximum_cap_when_persona_loader_is_set() -> None:
+    """Loaded personas may not be registered here yet, so their cap is unknown."""
+    clock = Clock()
+    _app, server, tavus, _ = server_fixture(clock)
+    server._persona_loader = _no_persona
+    tavus.started["younger"] = "ps_" + "a" * 26
+    tavus.created_at["younger"] = clock.now - timedelta(seconds=3700)
+    tavus.started["older"] = "ps_" + "b" * 26
+    tavus.created_at["older"] = clock.now - timedelta(seconds=3800)
+    try:
+        await server._sweep_orphans()
+        assert "younger" not in tavus.stopped
+        assert "older" in tavus.stopped
+    finally:
+        await server._shutdown()
+
+
+async def _no_persona(name: str) -> None:
+    return None
 
 
 def test_persona_session_cap_defaults_and_limit() -> None:
@@ -327,10 +375,86 @@ async def test_kill_all_without_yes_lists_and_stops_nothing(
     monkeypatch.setenv("TAVUS_API_KEY", "key")
     with respx.mock:
         routes = _mock_accounts()
-        code = await kill_all()
+        code = await kill_all(isatty=lambda: False, input_fn=_unexpected_prompt)
     assert code == 1
     assert all(route.call_count == 0 for route in routes)
-    assert "SDK sessions open: 2" in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "SDK sessions open: 2" in output.out
+    assert output.err == (
+        "DEPRECATED: 'kill-all' without --yes only lists sessions; use 'ixylor-persona list'. "
+        "In the next release it will require --yes when not run interactively.\n"
+    )
+
+
+def _unexpected_prompt(prompt: str) -> str:
+    pytest.fail(f"Unexpected prompt: {prompt}")
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_list_command_prints_only_owned_sessions(
+    incomplete: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ANAM_API_KEY", "key")
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
+    with respx.mock:
+        routes = _mock_accounts()
+        if incomplete:
+            respx.get("https://api.anam.ai/v1/sessions").mock(return_value=httpx.Response(500))
+        with pytest.raises(SystemExit) as exited:
+            main(["list"])
+    assert exited.value.code == (2 if incomplete else 0)
+    assert all(route.call_count == 0 for route in routes)
+    output = capsys.readouterr()
+    assert f"  tavus c1 ({OURS_T})" in output.out
+    assert ("  anam a1 " in output.out) == (not incomplete)
+    assert f"SDK sessions open: {1 if incomplete else 2}" in output.out
+    assert ("INCOMPLETE" in output.out) == incomplete
+    assert "--yes" not in output.out
+    assert not output.err
+
+
+@pytest.mark.parametrize("answer", ["y", "YES", "n", "", None])
+async def test_kill_all_terminal_confirmation(
+    answer: str | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("ANAM_API_KEY", "key")
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
+
+    def respond(prompt: str) -> str:
+        assert "SDK sessions open: 2" in capsys.readouterr().out
+        assert prompt == "End 2 session(s)? [y/N] "
+        if answer is None:
+            raise EOFError
+        return answer
+
+    with respx.mock:
+        ours_t, ours_a, foreign_t, foreign_a = _mock_accounts()
+        code = await kill_all(isatty=lambda: True, input_fn=respond)
+    accepted = answer in {"y", "YES"}
+    assert code == (0 if accepted else 1)
+    assert ours_t.call_count == ours_a.call_count == int(accepted)
+    assert foreign_t.call_count == foreign_a.call_count == 0
+    assert capsys.readouterr().out.strip() == ("Ended: 2; failed: 0" if accepted else "Aborted.")
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_kill_all_terminal_does_not_prompt_when_listing_is_empty(
+    incomplete: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("ANAM_API_KEY", raising=False)
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
+    with respx.mock:
+        respx.get("https://tavusapi.com/v2/conversations").mock(
+            return_value=httpx.Response(
+                500 if incomplete else 200, json={"data": [], "total_count": 0}
+            )
+        )
+        code = await kill_all(isatty=lambda: True, input_fn=_unexpected_prompt)
+    assert code == (2 if incomplete else 0)
+    output = capsys.readouterr()
+    assert "SDK sessions open: 0" in output.out
+    assert ("INCOMPLETE" in output.out) == incomplete
+    assert not output.err
 
 
 @pytest.mark.asyncio
@@ -341,7 +465,7 @@ async def test_kill_all_stops_only_sdk_sessions_on_shared_accounts(
     monkeypatch.setenv("TAVUS_API_KEY", "key")
     with respx.mock:
         ours_t, ours_a, foreign_t, foreign_a = _mock_accounts()
-        code = await kill_all(True)
+        code = await kill_all(True, isatty=lambda: True, input_fn=_unexpected_prompt)
     assert code == 0
     assert ours_t.call_count == 1 and ours_a.call_count == 1
     assert foreign_t.call_count == 0 and foreign_a.call_count == 0

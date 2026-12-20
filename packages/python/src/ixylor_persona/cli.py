@@ -1,4 +1,4 @@
-"""Persona provider setup command."""
+"""Persona provider setup and session management commands."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import argparse
 import asyncio
 import json
 import os
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
 
 import httpx
@@ -14,6 +15,8 @@ import httpx
 from .config import Persona, load_personas, voice_parity_issues
 from .providers.anam import AnamAdapter
 from .providers.tavus import TavusAdapter
+
+_OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
 
 
 def _require_https(url: str) -> None:
@@ -117,13 +120,13 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
 
 async def _owned_sessions(
     http: httpx.AsyncClient,
-) -> tuple[list[tuple[AnamAdapter | TavusAdapter, dict[str, object]]], int | None, list[str]]:
+) -> tuple[list[_OwnedSession], int | None, list[str]]:
     """Collect this SDK's own open sessions, Anam's account-wide count and listing failures.
 
     Providers are isolated: a failure listing one provider is reported and the other
     provider is still listed (and, for ``kill-all``, still cleaned up).
     """
-    owned: list[tuple[AnamAdapter | TavusAdapter, dict[str, object]]] = []
+    owned: list[_OwnedSession] = []
     account_anam: int | None = None
     errors: list[str] = []
     if key := os.environ.get("ANAM_API_KEY"):
@@ -175,24 +178,65 @@ async def status(client: httpx.AsyncClient | None = None) -> int:
             await http.aclose()
 
 
-async def kill_all(yes: bool = False, client: httpx.AsyncClient | None = None) -> int:
+def _print_sessions(owned: list[_OwnedSession]) -> None:
+    for adapter, item in owned:
+        print(f"  {adapter.name} {item['provider_session_id']} ({item['session_id']})")
+    print(f"SDK sessions open: {len(owned)}")
+
+
+def _report_listing_only(errors: list[str]) -> int:
+    print("Pass --yes to end these sessions.")
+    _report_errors(errors)
+    return 2 if errors else 1
+
+
+async def _list_sessions() -> int:
+    """List this SDK's open sessions; exit 0, or 2 when a provider could not be listed."""
+    async with httpx.AsyncClient(timeout=10) as http:
+        owned, _, errors = await _owned_sessions(http)
+    _print_sessions(owned)
+    _report_errors(errors)
+    return 2 if errors else 0
+
+
+async def kill_all(
+    yes: bool = False,
+    client: httpx.AsyncClient | None = None,
+    *,
+    isatty: Callable[[], bool] = sys.stdin.isatty,
+    input_fn: Callable[[str], str] = input,
+) -> int:
     """End every open session this SDK provably created; never other apps' sessions.
 
-    Without ``yes`` it only lists what would be ended (exit 1). Exit 2 when any listing
-    or stop failed; every other session is still attempted. Note that sessions of other
-    servers running this SDK with the same keys are also this SDK's sessions.
+    Without ``yes``, prompt on a terminal and list only on non-interactive stdin.
+    Exit 1 on decline or a successful non-interactive listing, and 2 on partial cleanup
+    or an incomplete listing. Sessions of other SDK servers using the same keys qualify too.
     """
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
         owned, _, errors = await _owned_sessions(http)
-        for adapter, item in owned:
-            print(f"  {adapter.name} {item['provider_session_id']} ({item['session_id']})")
-        print(f"SDK sessions open: {len(owned)}")
+        _print_sessions(owned)
         if not yes:
-            print("Pass --yes to end these sessions.")
-            _report_errors(errors)
-            return 2 if errors else 1
+            if not isatty():
+                print(
+                    "DEPRECATED: 'kill-all' without --yes only lists sessions; use "
+                    "'ixylor-persona list'. In the next release it will require --yes when "
+                    "not run interactively.",
+                    file=sys.stderr,
+                )
+                return _report_listing_only(errors)
+            if not owned:
+                _report_errors(errors)
+                return 2 if errors else 0
+            try:
+                answer = input_fn(f"End {len(owned)} session(s)? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in {"y", "yes"}:
+                print("Aborted.")
+                _report_errors(errors)
+                return 1
         failures = 0
         for adapter, item in owned:
             try:
@@ -222,7 +266,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Register new resources even when ANAM_LLM_ID or a pal_id is already set",
     )
-    kill = commands.add_parser("kill-all", help="End this SDK's open sessions only")
+    list_help = "List this SDK's open sessions"
+    kill_help = "End this SDK's open sessions (asks first; --yes to skip)"
+    commands.add_parser("list", help=list_help, description=list_help)
+    kill = commands.add_parser("kill-all", help=kill_help, description=kill_help)
     kill.add_argument("--yes", action="store_true")
     commands.add_parser("status", help="Show this SDK's open sessions")
     export = commands.add_parser("export-contracts", help="Write JSON schemas")
@@ -234,6 +281,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         code = asyncio.run(status())
         if code:
             raise SystemExit(code)
+    elif args.command == "list":
+        raise SystemExit(asyncio.run(_list_sessions()))
     elif args.command == "kill-all":
         raise SystemExit(asyncio.run(kill_all(args.yes)))
     else:

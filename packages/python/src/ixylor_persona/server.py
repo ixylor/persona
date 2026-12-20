@@ -11,7 +11,7 @@ import re
 import secrets
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -22,10 +22,18 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from ._hooks import _HookDispatcher
+from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
 from ._logging import _install_json_handler
 from .brain import Brain, BrainRuns, handle_brain
-from .config import SUPPORTED_PROVIDERS, Persona, ProviderName, env_settings, load_personas
+from .config import (
+    _MAX_SESSION_SECONDS,
+    SUPPORTED_PROVIDERS,
+    Persona,
+    ProviderName,
+    _check_persona,
+    _read_personas,
+    env_settings,
+)
 from .models import (
     Attempt,
     InputMode,
@@ -181,7 +189,9 @@ class PersonaServer:
     def __init__(
         self,
         *,
-        personas: str | Path | list[Persona],
+        personas: str | Path | Sequence[Persona | Mapping[str, object]] = (),
+        persona_loader: Callable[[str], Awaitable[Persona | Mapping[str, object] | None]]
+        | None = None,
         brain: Brain,
         public_base_url: str,
         anam_api_key: str | None = None,
@@ -207,36 +217,24 @@ class PersonaServer:
         """Configure personas, provider adapters and routes."""
         tavus_callback_secret = tavus_callback_secret or ""  # from_env passes None when unset
         keys: dict[str, str | None] = {"anam": anam_api_key, "tavus": tavus_api_key}
-        available: set[str] = (
+        self._available_providers: set[str] = (
             set(adapters)
             if adapters is not None
             else {name for name in SUPPORTED_PROVIDERS if keys.get(name)}
         )
-        self.personas = {p.name: p for p in load_personas(personas, available=available)}
-        if not self.personas:
+        self._real_providers = adapters is None
+        self._anam_llm_id = anam_llm_id
+        self._persona_loader = persona_loader
+        loaded_personas = _read_personas(personas, self._validate_persona)
+        if not loaded_personas and persona_loader is None:
             raise ValueError("personas: at least one persona is required")
+        self.personas = {p.name: p for p in loaded_personas}
         if not brain_secret or not brain_secret.strip():
             raise ValueError("brain_secret must be a non-empty secret")
         if tavus_api_key and adapters is None and not tavus_callback_secret.strip():
             raise ValueError("tavus_callback_secret is required when Tavus is configured")
         if len(tavus_callback_secret.encode("utf-8")) > _CALLBACK_SECRET_MAX_BYTES:
             raise ValueError("tavus_callback_secret must be 1..256 UTF-8 bytes")
-        if (
-            any("anam" in p.failover.order for p in self.personas.values())
-            and not anam_llm_id
-            and adapters is None
-        ):
-            raise ValueError("anam_llm_id missing; run ixylor-persona setup")
-        if tavus_api_key and adapters is None:
-            for persona in self.personas.values():
-                tavus_cfg = persona.providers.tavus
-                if "tavus" in persona.failover.order and (
-                    tavus_cfg is None or not tavus_cfg.pal_id
-                ):
-                    raise ValueError(
-                        f"persona {persona.name}: providers.tavus.pal_id missing; run "
-                        "ixylor-persona setup and save the printed PAL_ID in the persona YAML"
-                    )
         if brain_keepalive_seconds <= 0:
             raise ValueError("brain_keepalive_seconds must be positive")
         if heartbeat_timeout_seconds <= 0:
@@ -319,7 +317,11 @@ class PersonaServer:
 
     @classmethod
     def from_env(
-        cls, *, personas: str | Path | list[Persona], brain: Brain, **kwargs: object
+        cls,
+        *,
+        personas: str | Path | Sequence[Persona | Mapping[str, object]] = (),
+        brain: Brain,
+        **kwargs: object,
     ) -> PersonaServer:
         """Create a server from PERSONA_* and provider environment variables."""
         settings = env_settings()
@@ -327,6 +329,43 @@ class PersonaServer:
         if not settings.get("public_base_url") or not settings.get("brain_secret"):
             raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
         return cls(personas=personas, brain=brain, **settings)  # type: ignore[arg-type]
+
+    def _validate_persona(self, persona: Persona) -> None:
+        _check_persona(persona, self._available_providers)
+        if not self._real_providers:
+            return
+        order = persona.failover.order
+        if "anam" in order and not self._anam_llm_id:
+            raise ValueError("anam_llm_id missing; run ixylor-persona setup")
+        tavus = persona.providers.tavus
+        if "tavus" in order and (tavus is None or not tavus.pal_id):
+            raise ValueError(
+                f"persona {persona.name}: providers.tavus.pal_id missing; run "
+                "ixylor-persona setup and save the printed PAL_ID in the persona config"
+            )
+
+    def set_persona(self, persona: Persona | Mapping[str, object]) -> Persona:
+        """Validate and register a persona for new sessions, replacing any with the same name."""
+        validated = Persona.model_validate(persona)
+        self._validate_persona(validated)
+        self.personas[validated.name] = validated
+        return validated
+
+    def remove_persona(self, name: str) -> bool:
+        """Remove a registered persona and return whether it existed."""
+        return self.personas.pop(name, None) is not None
+
+    async def _load_persona(self, name: str) -> Persona | None:
+        if self._persona_loader is None:
+            return None
+        loaded = await asyncio.wait_for(self._persona_loader(name), HOOK_TIMEOUT_SECONDS)
+        if loaded is None:
+            return self.personas.get(name)
+        persona = Persona.model_validate(loaded)
+        if persona.name != name:
+            raise ValueError("persona loader returned a different name")
+        # Another request or explicit registration may have filled the cache while we waited.
+        return self.personas.get(name) or self.set_persona(persona)
 
     def _routes(self) -> None:
         router = self.router
@@ -338,7 +377,13 @@ class PersonaServer:
                 raise HTTPException(401, detail={"error": "unauthorized"})
             persona = self.personas.get(payload.persona)
             if persona is None:
-                raise HTTPException(404, detail={"error": "persona_not_found"})
+                try:
+                    persona = await self._load_persona(payload.persona)
+                except Exception as exc:  # noqa: BLE001 - isolate application loaders
+                    self._log_failure("persona.loader.failed", exc)
+                    return JSONResponse({"error": "persona_unavailable"}, status_code=503)
+                if persona is None:
+                    raise HTTPException(404, detail={"error": "persona_not_found"})
             # Fast path only; the authoritative check reserves each attempt in _start().
             if await self._outstanding() >= self._max_concurrent_sessions:
                 return JSONResponse({"error": "budget_exceeded"}, status_code=429)
@@ -1284,7 +1329,18 @@ class PersonaServer:
                 tracked.id, provider, identifier, key if isinstance(key, str) else None
             )
             return
-        stale_after = max(p.max_session_seconds for p in self.personas.values()) + 120
+        live = await self.store.list_active()
+        # A loader may serve personas this process has not registered, so their cap is unknown.
+        registered_cap = (
+            _MAX_SESSION_SECONDS
+            if self._persona_loader is not None
+            else max(
+                (p.max_session_seconds for p in self.personas.values()),
+                default=_MAX_SESSION_SECONDS,
+            )
+        )
+        live_cap = max((s.persona.max_session_seconds for s in live), default=0)
+        stale_after = max(registered_cap, live_cap) + 120
         created = item.get("created_at")
         if (
             not isinstance(created, datetime)

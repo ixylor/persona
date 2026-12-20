@@ -1,9 +1,11 @@
-"""Persona configuration and YAML loading."""
+"""Persona configuration and loading."""
 
 from __future__ import annotations
 
+import json
 import os
 import warnings
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -17,6 +19,8 @@ SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = ("anam", "tavus")
 VoiceVendor = Literal["elevenlabs", "cartesia", "fish"]
 ParityIssue = tuple[Literal["error", "warning"], str]
 _TAVUS_VENDORS = ("cartesia", "elevenlabs")
+_PERSONA_SUFFIXES = {".json", ".yaml", ".yml"}
+_MAX_SESSION_SECONDS = 3600
 
 
 class Failover(BaseModel):
@@ -122,7 +126,7 @@ class Persona(BaseModel):
     failover: Failover
     input: InputConfig = Field(default_factory=InputConfig)
     providers: Providers
-    max_session_seconds: int = Field(default=900, ge=30, le=3600)
+    max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)
     metadata: dict[str, object] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -144,33 +148,71 @@ class Persona(BaseModel):
 
 
 def load_personas(
-    source: str | Path | list[Persona], *, available: set[str] | None = None
+    source: str | Path | Sequence[Persona | Mapping[str, object]],
+    *,
+    available: set[str] | None = None,
 ) -> list[Persona]:
-    """Load YAML personas and warn about voice changes on failover."""
-    if isinstance(source, list):
-        personas = source
-    else:
+    """Load personas from JSON or YAML files, model instances, or mappings."""
+    return _read_personas(source, lambda persona: _check_persona(persona, available))
+
+
+def _read_personas(
+    source: str | Path | Sequence[Persona | Mapping[str, object]],
+    check: Callable[[Persona], None],
+) -> list[Persona]:
+    if isinstance(source, (str, Path)):
         path = Path(source)
         files = (
-            sorted(path.glob("*.yaml")) + sorted(path.glob("*.yml")) if path.is_dir() else [path]
+            sorted(
+                (
+                    file
+                    for file in path.iterdir()
+                    if file.is_file() and file.suffix in _PERSONA_SUFFIXES
+                ),
+                key=lambda file: file.name,
+            )
+            if path.is_dir()
+            else [path]
         )
-        personas = []
-        for file in files:
-            with file.open(encoding="utf-8") as handle:
-                personas.append(Persona.model_validate(yaml.safe_load(handle)))
+        entries = [entry for file in files for entry in _read_persona_file(file)]
+    else:
+        entries = [(item, f"personas[{i}]") for i, item in enumerate(source)]
+    personas = []
     names: set[str] = set()
-    for persona in personas:
-        if persona.name in names:
-            raise ValueError(f"name: duplicate persona {persona.name}")
+    for value, location in entries:
+        try:
+            persona = value if isinstance(value, Persona) else Persona.model_validate(value)
+            if persona.name in names:
+                raise ValueError(f"name: duplicate persona {persona.name}")
+            check(persona)
+        except ValueError as exc:
+            raise ValueError(f"{location}: {exc}") from exc
         names.add(persona.name)
-        for name in persona.failover.order:
-            if available is not None and name not in available:
-                raise ValueError(f"failover.order: missing server key for {name}")
-        # Without a declared source voice nothing can be compared; `setup` reports that case.
-        declared = persona.providers.anam and persona.providers.anam.voice_source
-        for _, message in voice_parity_issues(persona) if declared else []:
-            warnings.warn(message, stacklevel=2)
+        personas.append(persona)
     return personas
+
+
+def _read_persona_file(file: Path) -> list[tuple[object, str]]:
+    if file.suffix not in _PERSONA_SUFFIXES:
+        raise ValueError(f"{file}: unsupported persona file suffix {file.suffix!r}")
+    with file.open(encoding="utf-8") as handle:
+        try:
+            data = json.load(handle) if file.suffix == ".json" else yaml.safe_load(handle)
+        except (ValueError, yaml.YAMLError) as exc:
+            raise ValueError(f"{file}: {exc}") from exc
+    if isinstance(data, list):
+        return [(item, f"{file}[{i}]") for i, item in enumerate(data)]
+    return [(data, str(file))]
+
+
+def _check_persona(persona: Persona, available: set[str] | None) -> None:
+    for name in persona.failover.order:
+        if available is not None and name not in available:
+            raise ValueError(f"failover.order: missing server key for {name}")
+    # Without a declared source voice nothing can be compared; `setup` reports that case.
+    declared = persona.providers.anam and persona.providers.anam.voice_source
+    for _, message in voice_parity_issues(persona) if declared else []:
+        warnings.warn(message, stacklevel=3)
 
 
 def voice_parity_issues(persona: Persona) -> list[ParityIssue]:

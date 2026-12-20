@@ -1148,7 +1148,7 @@ async def test_kill_all_listing_only_reports_incomplete_with_exit_2(
     monkeypatch.setenv("TAVUS_API_KEY", "key")
     with respx.mock:
         end_1, end_2 = _cli_accounts(anam_fails=True)
-        code = await cli.kill_all(False)
+        code = await cli.kill_all(False, isatty=lambda: False)
     assert code == 2 and end_1.call_count == 0 and end_2.call_count == 0
 
 
