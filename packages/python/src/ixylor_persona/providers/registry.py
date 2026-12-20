@@ -50,18 +50,26 @@ class _ProviderSpec:
     check_policy: Callable[[Persona], None] | None = None
 
 
-def _create_anam(key: str, settings: _AdapterSettings) -> _OwnedAdapter | None:
+def _create_anam(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
     from .anam import AnamAdapter
 
-    if not settings.anam_llm_id:
-        return None
     return AnamAdapter(
-        key, settings.anam_llm_id, settings.http_client, api_key_id=settings.anam_api_key_id
+        key, settings.anam_llm_id or "", settings.http_client, api_key_id=settings.anam_api_key_id
     )
 
 
 def _check_anam_readiness(persona: Persona, settings: _AdapterSettings) -> None:
-    if not settings.anam_llm_id:
+    cfg = persona.providers.anam
+    assert cfg is not None
+    if persona._brain_mode("anam") == "provider":
+        if not (cfg.persona_id or cfg.llm_id):
+            raise ValueError("providers.anam.llm_id requires an Anam LLM ID or saved persona ID")
+        if not cfg.persona_id and not persona.prompt:
+            raise ValueError("prompt is required for an Anam LLM")
+    elif cfg.persona_id or cfg.llm_id:
+        field = "persona_id" if cfg.persona_id else "llm_id"
+        raise ValueError(f"providers.anam.{field} requires provider brain mode")
+    elif not settings.anam_llm_id:
         raise ValueError("anam_llm_id missing; run ixylor-persona setup")
 
 
@@ -92,9 +100,15 @@ def _create_tavus(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
 
 def _check_tavus_readiness(persona: Persona, settings: _AdapterSettings) -> None:
     tavus = persona.providers.tavus
-    if tavus is None or not (tavus.pal_id or settings.tavus_pal_id):
+    assert tavus is not None
+    if persona._brain_mode("tavus") == "provider":
+        if not tavus.pal_id or tavus._has_runtime_settings():
+            raise ValueError(
+                "providers.tavus.pal_id requires a hosted PAL with no runtime overrides"
+            )
+    elif not (tavus.pal_id or settings.tavus_pal_id):
         raise ValueError(
-            f"persona {persona.name}: providers.tavus.pal_id missing; run "
+            "providers.tavus.pal_id missing; run "
             "ixylor-persona setup and set TAVUS_PAL_ID to the printed deployment PAL id"
         )
 

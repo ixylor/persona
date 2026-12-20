@@ -36,6 +36,7 @@ from .brains import FallbackBrain, LLMAdapter, brains_from_env
 from .brains.registry import _BUILTINS, _validate_builtin_order
 from .config import (
     _MAX_SESSION_SECONDS,
+    BrainMode,
     Persona,
     ProviderName,
     _parse_provider_order,
@@ -97,8 +98,10 @@ _MAX_WEBHOOK_BYTES = 256 * 1024
 _T = TypeVar("_T")
 
 
-def _validate_server_secrets(brain: str, callback: str, tavus_configured: bool) -> None:
-    if not brain or not brain.strip():
+def _validate_server_secrets(
+    brain: str, callback: str, tavus_configured: bool, *, sdk: bool = True
+) -> None:
+    if sdk and not brain.strip():
         raise ValueError("brain_secret must be a non-empty secret")
     if tavus_configured and not callback.strip():
         raise ValueError("tavus_callback_secret is required when Tavus is configured")
@@ -277,11 +280,12 @@ class PersonaServer:
         brain_options: Mapping[str, object] | None = None,
         brain_first_token_timeout_seconds: float | None = None,
         brain_idle_timeout_seconds: float | None = None,
-        public_base_url: str,
+        brain_mode: BrainMode = "sdk",
+        public_base_url: str | None = None,
         anam_api_key: str | None = None,
         tavus_api_key: str | None = None,
         provider_order: Sequence[str] | None = None,
-        brain_secret: str,
+        brain_secret: str | None = None,
         tavus_callback_secret: str = "",
         anam_llm_id: str | None = None,
         tavus_pal_id: str | None = None,
@@ -312,8 +316,14 @@ class PersonaServer:
         ``max_switches_per_session`` limits manual switches. ``max_sessions_per_user``
         optionally limits concurrent sessions for each string ``user_id`` from ``authorize``.
         ``tavus_pal_id`` supplies a deployment default for personas without an explicit PAL.
+        ``brain_mode`` supplies the default for personas without an explicit mode.
         """
         tavus_callback_secret = tavus_callback_secret or ""  # from_env passes None when unset
+        public_base_url = public_base_url or ""
+        brain_secret = brain_secret or ""
+        if brain_mode not in ("sdk", "provider"):
+            raise ValueError('brain_mode must be "sdk" or "provider"')
+        self._default_brain_mode = brain_mode
         keys = {"anam_api_key": anam_api_key, "tavus_api_key": tavus_api_key}
         provider_keys = {name: keys[spec.key_setting] for name, spec in _PROVIDERS.items()}
         self._available_providers: set[str] = (
@@ -339,7 +349,7 @@ class PersonaServer:
             http_client=http_client,
             dev_mode=dev_mode,
         )
-        self._brain: Brain
+        self._brain: Brain | None
         self._brain_names = frozenset(brains or {})
         if brains is not None:
             if brain is not None:
@@ -349,7 +359,7 @@ class PersonaServer:
                     n for n in brains if n not in _BUILTINS
                 ]
             self._brain = FallbackBrain(brains, brain_order, **(brain_options or {}))  # type: ignore[arg-type]
-        elif brain is None:
+        elif brain is None and brain_mode == "sdk":
             raise ValueError("One of brain or brains is required")
         else:
             self._brain = brain
@@ -362,11 +372,16 @@ class PersonaServer:
         self._brain_first = brain_first_token_timeout_seconds
         self._brain_idle = brain_idle_timeout_seconds
         self._persona_loader = persona_loader
+        if brain_mode == "sdk" and not public_base_url.strip():
+            raise ValueError("public_base_url is required for SDK brain mode")
+        _validate_server_secrets(
+            brain_secret,
+            tavus_callback_secret,
+            brain_mode == "sdk" and bool(tavus_api_key and adapters is None),
+            sdk=brain_mode == "sdk",
+        )
         loaded_personas = _read_personas(personas, self._prepare_persona)
         self.personas = {p.name: p for p in loaded_personas}
-        _validate_server_secrets(
-            brain_secret, tavus_callback_secret, bool(tavus_api_key and adapters is None)
-        )
         if not math.isfinite(preflight_timeout_seconds) or preflight_timeout_seconds <= 0:
             raise ValueError("preflight_timeout_seconds must be positive and finite")
         self._preflight = _Preflight(
@@ -465,7 +480,11 @@ class PersonaServer:
         """
         env = env_settings()
         settings: dict[str, object] = {**env, **kwargs}
-        if not settings.get("public_base_url") or not settings.get("brain_secret"):
+        if settings.get("brain_mode") is None:
+            settings["brain_mode"] = "sdk"
+        if settings["brain_mode"] == "sdk" and (
+            not settings.get("public_base_url") or not settings.get("brain_secret")
+        ):
             raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
         if "provider_order" not in kwargs and (order := env["provider_order"]) is not None:
             settings["provider_order"] = _parse_provider_order(order)
@@ -474,7 +493,9 @@ class PersonaServer:
             if setting not in kwargs and key in os.environ:
                 settings[setting] = float(os.environ[key])
         env_brain = False
-        if brain is None:
+        if brain is None and (
+            settings["brain_mode"] == "sdk" or brains is not None or "brain_order" in kwargs
+        ):
             raw = os.getenv("PERSONA_BRAIN_ORDER")
             if raw is not None and "brain_order" not in kwargs:
                 names = [n.strip() for n in raw.split(",")]
@@ -499,17 +520,49 @@ class PersonaServer:
         return server
 
     def _prepare_persona(self, persona: Persona) -> Persona:
-        for llm in persona.brain.order or ():
-            if llm not in self._brain_names:
-                raise ValueError(f"persona {persona.name}: brain.order requires {llm!r} in brains")
-        resolved = _resolve_order(persona, self._default_order, self._available_providers)
-        if self._real_providers:
-            order = resolved.failover.order
-            assert order is not None
-            for name, spec in _PROVIDERS.items():
-                if name in order:
-                    spec.check_readiness(resolved, self._adapter_settings)
+        resolved = self._resolve_persona(persona)
+        try:
+            self._check_persona_readiness(resolved)
+        except SessionStartError as exc:
+            raise ValueError(f"persona {resolved.name}: {exc}") from exc
         return resolved.model_copy(deep=True)
+
+    def _resolve_persona(self, persona: Persona) -> Persona:
+        if persona.brain_mode is None:
+            persona = persona.model_copy(update={"brain_mode": self._default_brain_mode})
+        return _resolve_order(persona, self._default_order, self._available_providers)
+
+    def _check_persona_readiness(self, resolved: Persona) -> None:
+        order = resolved.failover.order or ()
+        if resolved._uses_sdk_brain():
+            for name in resolved.brain.order or ():
+                if name not in self._brain_names:
+                    raise _brain_error(name)
+            if self._brain is None:
+                raise _brain_error(None)
+            if not self._adapter_settings.public_base_url.strip():
+                raise PersonaConfigError("public_base_url", "SDK brain mode requires a public URL.")
+            try:
+                _validate_server_secrets(
+                    self._adapter_settings.brain_secret,
+                    self._adapter_settings.tavus_callback_secret,
+                    self._real_providers
+                    and "tavus" in order
+                    and resolved._brain_mode("tavus") == "sdk",
+                )
+            except ValueError as exc:
+                raise PersonaConfigError(str(exc).split()[0], str(exc)) from None
+            if not resolved.prompt:
+                raise PersonaConfigError("prompt", "SDK brain mode requires a prompt.")
+        if self._real_providers:
+            for provider in order:
+                try:
+                    _PROVIDERS[provider].check_readiness(resolved, self._adapter_settings)
+                except ValueError as exc:
+                    field = str(exc).split()[0]
+                    if field == "anam_llm_id":
+                        field = "ANAM_LLM_ID"
+                    raise PersonaConfigError(field, str(exc), provider) from None
 
     def set_persona(self, persona: Persona | Mapping[str, object]) -> Persona:
         """Validate and register a persona for new sessions, replacing any with the same name."""
@@ -553,25 +606,11 @@ class PersonaServer:
             )
         except ValidationError as exc:
             raise _persona_error(exc) from None
-        for name in snapshot.brain.order or ():
-            if name not in self._brain_names:
-                raise _brain_error(name)
         try:
-            resolved = _resolve_order(snapshot, self._default_order, self._available_providers)
+            resolved = self._resolve_persona(snapshot)
         except ValueError as exc:
             raise PersonaConfigError(str(exc).split()[0].rstrip(":"), str(exc)) from None
-        for provider in resolved.failover.order or ():
-            if provider not in self._adapters:
-                raise PersonaConfigError("ANAM_LLM_ID", "Configure ANAM_LLM_ID.", provider)
-            if self._real_providers:
-                try:
-                    _PROVIDERS[provider].check_readiness(resolved, self._adapter_settings)
-                except ValueError:
-                    raise PersonaConfigError(
-                        "providers.tavus.pal_id",
-                        "Set a Tavus PAL on the persona or via TAVUS_PAL_ID.",
-                        provider,
-                    ) from None
+        self._check_persona_readiness(resolved)
         return resolved
 
     async def validate_persona(self, persona: Persona, check: _Check = "ids") -> ValidationReport:
@@ -656,14 +695,15 @@ class PersonaServer:
                 raise SessionStartError(error, "The session limit was reached.", http_status=429)
             self._log("session.created", session)
             try:
-                _, runtime_pal_id = await self._preflight.run(
+                report, runtime_pal_id = await self._preflight.run(
                     persona, check, self._adapters, self._brain, self._env_brain
                 )
+                persona.failover.order = report.providers
                 if runtime_pal_id is not None and persona.providers.tavus is not None:
                     # Pin the verified PAL in this session's private snapshot for failover.
                     persona.providers.tavus.pal_id = runtime_pal_id
                 session.deadline_at = self._clock() + timedelta(seconds=persona.max_session_seconds)
-                grant = await self._start_first(session, order, token)
+                grant = await self._start_first(session, report.providers, token)
                 self._notify(sid, "started")
                 return grant
             except BaseException:
@@ -999,8 +1039,12 @@ class PersonaServer:
             }
 
         async def brain_route(request: Request) -> object:
-            if not hmac.compare_digest(_bearer(request).encode("utf-8"), self._secret):
+            if not self._secret or not hmac.compare_digest(
+                _bearer(request).encode("utf-8"), self._secret
+            ):
                 raise HTTPException(401, detail={"error": "unauthorized"})
+            if self._brain is None:
+                raise HTTPException(403, detail={"error": "provider_brain"})
             return await handle_brain(
                 request,
                 self.store,

@@ -13,8 +13,8 @@
     "test": "npm test -w @ixylor/persona && npm test -w @ixylor/persona-react",
     "typecheck": "npm run typecheck -w @ixylor/persona && npm run typecheck -w @ixylor/persona-react && npm run typecheck -w ixylor-persona-example-nextjs && npm run typecheck -w ixylor-persona-website && tsc --noEmit -p e2e",
     "lint": "eslint packages/client packages/react examples/nextjs-app website e2e",
-    "format": "prettier --write \"packages/client/**\" \"packages/react/**\" \"examples/**/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
-    "format:check": "prettier --check \"packages/client/**\" \"packages/react/**\" \"examples/**/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "format": "prettier --write \"packages/client/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "format:check": "prettier --check \"packages/client/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
     "test:coverage": "npm run test:coverage -w @ixylor/persona && npm run test:coverage -w @ixylor/persona-react",
     "e2e": "playwright test"
   },

@@ -119,6 +119,47 @@ describe('PersonaClient', () => {
     expect(fetcher).not.toHaveBeenCalledWith('/persona/sessions', expect.anything());
   });
 
+  it('keeps a supplied session alive through a 60 second microphone prompt', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const { client: instance, a } = client();
+    const grant = currentGrant(anam);
+    let lastHeartbeat = Date.now();
+    let expired = false;
+    fetcher.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/heartbeat')) {
+        if (expired) return response({ error: 'session_ended' }, 410);
+        lastHeartbeat = Date.now();
+      }
+      return response(url.endsWith('/turn') ? turnAnswer(init) : {});
+    });
+    vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            stream.getAudioTracks = () => [{ stop: () => undefined } as MediaStreamTrack];
+            resolve(stream);
+          }, 60_000),
+        ),
+    );
+    const watchdog = setInterval(() => {
+      expired ||= Date.now() - lastHeartbeat > 30_000;
+    }, 10_000);
+    const connecting = instance.connect({ grant });
+    await vi.advanceTimersByTimeAsync(59_000);
+    const startsDuringPrompt = a.contexts.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    const session = await connecting;
+    clearInterval(watchdog);
+    await session.end();
+
+    expect(startsDuringPrompt).toBe(0);
+    expect(expired).toBe(false);
+    expect(fetcher).toHaveBeenCalledWith(
+      `/persona/sessions/${grant.session_id}/heartbeat`,
+      expect.anything(),
+    );
+  });
+
   it.each([anam, tavus])('starts a delayed $provider customer session muted', async (grant) => {
     const adapter = new FakeAdapter();
     const start = adapter.start.bind(adapter);

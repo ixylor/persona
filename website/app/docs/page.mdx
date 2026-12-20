@@ -8,7 +8,7 @@ export const metadata = {
 <SideBadge side={['backend', 'frontend']} />
 
 Ixylor Persona runs real-time conversations with talking avatars on **Anam** and **Tavus**, with
-**your own LLM** writing every reply. If one provider fails, the conversation moves to the next one in
+**your own LLM or the provider's LLM** writing each reply. If one provider fails, the conversation moves to the next one in
 the same room, and the transcript, input mode and devices come along.
 
 ![Two people on a video call](/illustrations/video-call.svg)
@@ -40,7 +40,8 @@ Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI,
 
 ## Where to go next
 
-- [Quick start](/docs/quick-start): a working room in about ten minutes.
+- [Quick start](/docs/quick-start) builds a runtime persona and opens a room.
+- [Provider setup](/docs/provider-setup) covers the SDK brain and provider-hosted modes.
 - [How it works](/docs/how-it-works): the request flow, step by step.
 - [Your brain](/docs/brain): plug in any LLM that can stream tokens.
 - [Built-in LLMs and fallback](/docs/llm-fallback): Azure OpenAI, Claude or Gemini with automatic fallback.

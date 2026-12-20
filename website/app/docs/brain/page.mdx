@@ -7,27 +7,29 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
+This page applies to the SDK brain. For Anam or Tavus hosted models, the provider supplies replies and transcripts. [Provider setup](/docs/provider-setup#b-the-providers-own-llm)
+
 Your brain function receives one conversation turn and yields text chunks. The SDK formats the response for the provider, which speaks the text as it arrives.
 
 ![A voice interface with a microphone and audio waveform](/illustrations/voice-interface.svg)
 
 ## BrainContext
 
-| Field        | Type                       | Contents                                                                                                                                                 |
-| ------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `persona`    | `Persona`                  | The session's persona, including `prompt` and provider settings.                                                                                         |
-| `session_id` | `str`                      | The same ID throughout failover.                                                                                                                         |
-| `messages`   | `list[dict[str, str]]`     | Ordered brain history with `role` and `content`. The last item is the user turn to answer.                                                               |
-| `metadata`   | `dict[str, object]`        | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped. |
-| `provider`   | `Literal["anam", "tavus"]` | Provider requesting this reply.                                                                                                                          |
-| `cancelled`  | `asyncio.Event`            | Set when the SDK cancels the current generation.                                                                                                         |
-| `auth` | `Mapping[str, object] or None` | Read-only copy of the authorisation result, separate from metadata. |
-| `generation_id` | `str` | One UUID per reply, shared by joined retries. |
-| `attempt` | `int` | The current avatar provider attempt number. |
-| `first_token_deadline` | `float or None` | Absolute event-loop time. Call `remaining_first_token_seconds()` for the time left. |
-| `perception` | `tuple or None` | Ordered Tavus blocks with `kind` and `content` when `input.perception_to_brain` is enabled. Excluded from history and built-in model requests. |
-| `brain_order` | `tuple or None` | Persona override for the model order. |
-| `brain_exhausted_line` | `str or None` | Persona override for the final line. |
+| Field                  | Type                           | Contents                                                                                                                                       |
+| ---------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `persona`              | `Persona`                      | The session's persona, including `prompt` and provider settings.                                                                               |
+| `session_id`           | `str`                          | The same ID throughout failover.                                                                                                               |
+| `messages`             | `list[dict[str, str]]`         | Ordered brain history with `role` and `content`. The last item is the user turn to answer.                                                     |
+| `metadata`             | `dict[str, object]`            | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped.                                  |
+| `provider`             | `Literal["anam", "tavus"]`     | Provider requesting this reply.                                                                                                                |
+| `cancelled`            | `asyncio.Event`                | Set when the SDK cancels the current generation.                                                                                               |
+| `auth`                 | `Mapping[str, object] or None` | Read-only copy of the authorisation result, separate from metadata.                                                                            |
+| `generation_id`        | `str`                          | One UUID per reply, shared by joined retries.                                                                                                  |
+| `attempt`              | `int`                          | The current avatar provider attempt number.                                                                                                    |
+| `first_token_deadline` | `float or None`                | Absolute event-loop time. Call `remaining_first_token_seconds()` for the time left.                                                            |
+| `perception`           | `tuple or None`                | Ordered Tavus blocks with `kind` and `content` when `input.perception_to_brain` is enabled. Excluded from history and built-in model requests. |
+| `brain_order`          | `tuple or None`                | Persona override for the model order.                                                                                                          |
+| `brain_exhausted_line` | `str or None`                  | Persona override for the final line.                                                                                                           |
 
 ## Use a built-in LLM instead
 

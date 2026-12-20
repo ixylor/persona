@@ -1,8 +1,11 @@
 /** Code shown on the landing page. Kept in one place so the docs and README stay in step. */
 export const snippets = {
-  server: `import os
-from fastapi import FastAPI
-from ixylor_persona import BrainContext, PersonaServer
+  server: `from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from ixylor_persona import BrainContext, PersonaServer, SessionStartError
+from myapp.auth import require_user
+from myapp.persona import coach
 
 
 async def brain(ctx: BrainContext):
@@ -13,40 +16,54 @@ async def brain(ctx: BrainContext):
         yield token
 
 
-server = PersonaServer.from_env(personas="./personas", brain=brain)
+async def disable_sdk_start(_request: Request) -> None:
+    return None
+
+
+server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start)
 app = FastAPI(lifespan=server.lifespan)  # watchdog, sweeper, shutdown drain
-app.include_router(server.router, prefix="/persona")`,
-  persona: `{
-  "name": "coach",
-  "prompt": "You are a calm, concise sales coach.",
-  "greeting": "Hi, I'm your coach. What are we practising today?",
-  "failover": { "order": ["anam", "tavus"] },
-  "input": { "mode": "push_to_talk" },
-  "max_session_seconds": 900,
-  "providers": {
-    "anam": { "avatar_id": "<anam-avatar-id>", "voice_id": "<anam-voice-id>" },
-    "tavus": {
-      "face_id": "<tavus-face-id>",
-      "tts": { "engine": "cartesia", "external_voice_id": "<voice-id>" }
-    }
-  }
-}`,
+app.include_router(server.router, prefix="/persona")
+
+
+@app.post("/api/avatar/start")
+async def start(user_id: Annotated[str, Depends(require_user)]):
+    try:
+        grant = await server.create_session(coach(), user_id=user_id)
+    except SessionStartError as error:
+        raise HTTPException(error.http_status, detail=error.to_dict()) from None
+    return grant.model_dump(mode="json")`,
+  persona: `from ixylor_persona import AnamSettings, TavusSettings, build_persona
+
+
+def coach():
+    # Resolve approved prompt and resource IDs from your app or database.
+    return build_persona(
+        prompt="You are a calm, concise sales coach.",
+        greeting="What are we practising today?",
+        providers=["anam", "tavus"],
+        anam=AnamSettings(avatar_id="my-avatar-id", voice_id="my-voice-id"),
+        tavus=TavusSettings(face_id="my-face-id"),
+        max_session_seconds=300,
+    )`,
   react: `import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
 import '@ixylor/persona-react/styles.css';
 
-export function Coach() {
+export function Coach({ appToken }: { appToken: string }) {
   return (
     <PersonaProvider baseUrl="/persona">
       <PersonaRoom
-        persona="coach"
-        onTranscript={(turn) => console.log(turn.role, turn.text)}
+        createSession={() => fetch('/api/avatar/start', {
+          method: 'POST',
+  headers: { Authorization: 'Bearer ' + appToken },
+        })}
       />
     </PersonaProvider>
   );
 }`,
-  setup: `# Once per public URL: registers the Anam custom LLM and a Tavus PAL
-ixylor-persona setup --personas ./personas \\
-  --public-base-url https://your-tunnel.example.com --dry-run
+  setup: `# SDK brain only. Put provider keys, the HTTPS URL and secrets in the server env.
+ixylor-persona setup --public-base-url https://avatar.example.com
+# Add the printed ANAM_LLM_ID and TAVUS_PAL_ID to the env and restart FastAPI.
+ixylor-persona check
 
 # Cost safety at any time
 ixylor-persona list          # open sessions this SDK created
@@ -78,11 +95,15 @@ export const brainSnippets = {
         yield token
 
 
-server = PersonaServer.from_env(personas="./personas", brain=brain)`,
+server = PersonaServer.from_env(brain=brain)`,
   builtin: `# pip install 'ixylor-persona[azure,anthropic,google]'
-# .env: PERSONA_BRAIN_ORDER=anthropic,azure,google  (+ each LLM's key)
+from ixylor_persona import PersonaServer
+from ixylor_persona.brains import brains_from_env
 
-server = PersonaServer.from_env(personas="./personas")
+server = PersonaServer.from_env(
+    brains=brains_from_env(),
+    brain_order=["anthropic", "azure", "google"],
+)
 # Claude answers. On an error, timeout or refusal, Azure takes over,
 # then Gemini, usually before the avatar has said a word.`,
 } as const;

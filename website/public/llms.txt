@@ -1,181 +1,35 @@
 # Ixylor Persona
 
-> Real-time talking-avatar conversations on Anam and Tavus, driven by your own LLM or by built-in Azure OpenAI, Claude and Gemini with automatic fallback. If an avatar provider fails, the call moves to the next one in the same room.
+> FastAPI and browser SDKs for Anam and Tavus avatar sessions with automatic provider failover, session caps and cleanup. Choose your own LLM through the SDK brain or a provider-hosted LLM.
 
-This file is a setup guide for coding agents. Follow it to add Ixylor Persona to a project.
+## How configuration works
 
-## The setup is two apps
+1. **One-time setup per deployment uses environment variables and the CLI.** For the SDK brain, set provider keys, the public HTTPS URL and server-side secrets. Start FastAPI with the SDK router so the public health endpoint is reachable. Run `ixylor-persona setup --public-base-url https://avatar.example.com`. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` for the providers you use in the server environment, restart, then run `ixylor-persona check`. Rerun setup with `--replace` only if the public URL changes. This is the only integration step that uses the CLI.
+2. **Everything else uses code at runtime.** Use `PersonaServer(...)` or use `PersonaServer.from_env()` to read the same deployment environment. Configure `brain=` with your own async generator, or `brains=` and `brain_order` with Azure OpenAI, Anthropic, Google or custom models. In your authenticated endpoint, take the approved prompt, provider order, avatar or face, voice, greeting and limits from the request or database. Call `build_persona(...)` and `await server.create_session(...)` for each session. Persona files and env-based demo persona IDs are optional.
 
-You always set up TWO apps. Both are required:
+### A. Your own LLM through the SDK brain
 
-1. **Backend: a FastAPI server (Python), package `ixylor-persona`.** It holds every secret (provider keys, LLM keys, brain secret), starts and stops paid avatar sessions, and answers the avatar's LLM calls.
-2. **Frontend: a Next.js or React app (TypeScript), packages `@ixylor/persona` and `@ixylor/persona-react`.** It shows the avatar room in the browser and talks only to the backend.
+Set `ANAM_API_KEY` and/or `TAVUS_API_KEY`, `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET` and, for Tavus, `PERSONA_TAVUS_CALLBACK_SECRET`. Tavus requires a seed face through `TAVUS_DEFAULT_FACE_ID` during setup. Choose the runtime face in code. The two deployment resources point at the SDK brain and allow application hooks and model fallback.
 
-Never put provider or LLM keys in the frontend.
+### B. The provider's own LLM
 
-## 1. Backend (FastAPI)
+Use provider keys and `PersonaServer.from_env(brain_mode="provider")`. Supply Anam's `llm_id` along with prompt, avatar and voice, or Anam's saved `persona_id`, or Tavus's hosted `pal_id` and a face. Hosted resources need no SDK setup or public URL for the brain. `PERSONA_BRAIN_MODE=provider` lets `ixylor-persona check` confirm the provider-only environment. Provider mode gives up the SDK LLM fallback chain and server-side brain hooks. Transcripts come from the provider. Avatar failover, limits, heartbeat and end remain available.
 
-Install in the Python project (Python 3.11+):
+## Integrate the backend and browser
 
-```sh
-pip install ixylor-persona uvicorn "python-dotenv[cli]"
-# optional, for built-in LLMs: pip install 'ixylor-persona[azure,anthropic,google]'
-```
-
-`persona.json`:
-
-```json
-{
-  "name": "demo",
-  "prompt": "Keep replies short and friendly.",
-  "greeting": "Hello. How can I help?",
-  "failover": { "order": ["anam"] },
-  "providers": { "anam": { "avatar_id": "your-avatar-id", "voice_id": "your-voice-id" } },
-  "max_session_seconds": 300
-}
-```
-
-`app.py` with your own brain (any LLM, async generator yielding text):
-
-```python
-import os
-from collections.abc import AsyncIterator
-from hmac import compare_digest
-
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from ixylor_persona import AnamSettings, BrainContext, PersonaServer, SessionStartError, build_persona
-
-
-async def brain(ctx: BrainContext) -> AsyncIterator[str]:
-    yield f"You said: {ctx.messages[-1]['content']}"
-
-
-async def disable_sdk_start(request: Request) -> None:
-    return None
-
-
-server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start)
-app = FastAPI(lifespan=server.lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Authorization", "Content-Type", "X-Demo-Access-Key"],
-)
-app.include_router(server.router, prefix="/persona")
-
-@app.post("/api/avatar/start")
-async def start(request: Request):
-    supplied = request.headers.get("X-Demo-Access-Key", "").encode()
-    expected = os.environ["PERSONA_DEMO_ACCESS_KEY"].encode()
-    if not compare_digest(supplied, expected):
-        raise HTTPException(401, {"error": "unauthorized"})
-
-    try:
-        persona = build_persona(
-            prompt="Keep replies short and friendly.",
-            greeting="Hello. Say something and I will repeat it.",
-            providers=["anam"],
-            anam=AnamSettings(
-                avatar_id=os.environ["DEMO_ANAM_AVATAR_ID"],
-                voice_id=os.environ["DEMO_ANAM_VOICE_ID"],
-            ),
-            max_session_seconds=120,
-        )
-        grant = await server.create_session(persona)
-    except SessionStartError as e:
-        raise HTTPException(e.http_status, e.to_dict()) from e
-    return grant.model_dump(mode="json")
-```
-
-Or use built-in LLMs instead of `brain=`: omit `brain`, set `PERSONA_BRAIN_ORDER=anthropic,azure` (any of `azure`, `anthropic`, `google`) and each LLM's credentials. The SDK falls back to the next LLM on errors, timeouts, refusals and content filters.
-
-`.env` (backend only):
-
-```dotenv
-PERSONA_PUBLIC_BASE_URL=https://your-public-https-url   # providers call the backend here (use a tunnel locally)
-PERSONA_BRAIN_SECRET=long-random-secret
-PERSONA_DEMO_ACCESS_KEY=another-long-random-secret
-DEMO_ANAM_AVATAR_ID=your-avatar-id
-DEMO_ANAM_VOICE_ID=your-voice-id
-ANAM_API_KEY=your-anam-key
-ANAM_LLM_ID=                                             # printed by `ixylor-persona setup`
-# Tavus: TAVUS_API_KEY, PERSONA_TAVUS_CALLBACK_SECRET, TAVUS_DEFAULT_FACE_ID, TAVUS_PAL_ID
-# Built-in LLMs: PERSONA_BRAIN_ORDER, AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_DEPLOYMENT,
-#   AZURE_OPENAI_API_VERSION, AZURE_OPENAI_API_KEY, ANTHROPIC_API_KEY,
-#   PERSONA_GOOGLE_MODEL, GEMINI_API_KEY
-```
-
-Start the server behind its HTTPS URL so `/persona/health` can answer. In a second terminal,
-register the provider resources once per deployment:
-
-```sh
-dotenv run -- uvicorn app:app --port 8000 --workers 1
-ixylor-persona setup --public-base-url https://your-public-https-url
-```
-
-Copy the printed `ANAM_LLM_ID` into `.env` and restart FastAPI. With Tavus, save `TAVUS_PAL_ID`.
-Run `ixylor-persona check` to verify readiness and brain secret checks.
-
-## 2. Frontend (Next.js or React)
-
-Install in the web project:
-
-```sh
-npm install @ixylor/persona @ixylor/persona-react
-```
-
-```tsx
-'use client';
-
-import { useState } from 'react';
-import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
-import '@ixylor/persona-react/styles.css';
-
-export function DemoRoom() {
-  const [key, setKey] = useState('');
-
-  return (
-    <>
-      <label>
-        Demo access key
-        <input type="password" value={key} onChange={(event) => setKey(event.target.value)} />
-      </label>
-      <PersonaProvider baseUrl="http://localhost:8000/persona">
-        <PersonaRoom
-          createSession={() =>
-            fetch('http://localhost:8000/api/avatar/start', {
-              method: 'POST',
-              headers: { 'X-Demo-Access-Key': key },
-            })
-          }
-        />
-      </PersonaProvider>
-    </>
-  );
-}
-```
-
-Pass `clientOptions={{ headers: () => ({ Authorization: 'Bearer ...' }) }}` to `PersonaProvider` to send your app's auth to the backend. Without React, use `PersonaClient` from `@ixylor/persona`.
-
-## Rules
-
-- Secrets stay on the backend. The browser only receives short-lived, per-session credentials.
-- Always pass `lifespan=server.lifespan` to FastAPI; it stops paid sessions on shutdown and cleans up orphans.
-- Avatar sessions are billed per minute. Keep `max_session_seconds` low while testing; `ixylor-persona list` and `ixylor-persona kill-all` show and end open sessions.
-- Set `allow_origins` to the frontend's origin.
+- Install `pip install ixylor-persona uvicorn`. Mount `app.include_router(server.router, prefix="/persona")` and use `app = FastAPI(lifespan=server.lifespan)`. Run a single worker.
+- Authenticate the application's Start endpoint. Pass the authenticated user ID to `create_session` for per-user limits, forward the requested input mode, return `grant.model_dump(mode="json")`, and map `SessionStartError` to `HTTPException(error.http_status, detail=error.to_dict())`. Protect or disable the optional SDK Start route with `authorize`.
+- Use `npm install @ixylor/persona` for browser code. Add `@ixylor/persona-react` for React. Mount `<PersonaProvider baseUrl="/persona">` with `<PersonaRoom createSession={callback} />`. The callback posts to your own endpoint, forwards `inputMode` as `input_mode` and returns the fetch response. Use `client.connect({ createSession: callback })` without React.
+- Prefer `createSession` so the provider session starts only after the user clicks Start and grants microphone permission. For an already-issued grant, `client.connect({ grant })` starts heartbeats before requesting permission.
+- Use HTTPS for production browser media, keep provider secrets on the server, cap session duration and concurrency, and use the SDK lifespan for shutdown cleanup. If browser and backend are on different origins, configure CORS explicitly.
 
 ## Docs
 
-- [Quick start](https://ixylor-persona.vercel.app/docs/quick-start): both apps, step by step
-- [PersonaServer](https://ixylor-persona.vercel.app/docs/server): backend options
-- [Personas](https://ixylor-persona.vercel.app/docs/personas): persona file reference
-- [Runtime personas](https://ixylor-persona.vercel.app/docs/runtime-personas): build and validate a persona in your own API and return a session grant
-- [Your brain](https://ixylor-persona.vercel.app/docs/brain): write your own brain
-- [Built-in LLMs and fallback](https://ixylor-persona.vercel.app/docs/llm-fallback): Azure OpenAI, Claude, Gemini
-- [Provider setup](https://ixylor-persona.vercel.app/docs/provider-setup): Anam and Tavus accounts
-- [React room and hooks](https://ixylor-persona.vercel.app/docs/react): frontend components
-- [Browser client](https://ixylor-persona.vercel.app/docs/browser-client): frontend without React
+- [Quick start and complete integration](https://ixylor-persona.vercel.app/docs/quick-start)
+- [Provider setup](https://ixylor-persona.vercel.app/docs/provider-setup)
+- [Runtime personas](https://ixylor-persona.vercel.app/docs/runtime-personas)
+- [Python package reference](https://github.com/ixylor/persona/tree/main/packages/python#api-reference)
+- [Browser package reference](https://github.com/ixylor/persona/tree/main/packages/client#api-reference)
+- [React package reference](https://github.com/ixylor/persona/tree/main/packages/react#api-reference)
+- [Deployment](https://ixylor-persona.vercel.app/docs/deployment)
 - [Cost safety](https://ixylor-persona.vercel.app/docs/cost-safety)
-- [Source](https://github.com/ixylor/persona)

@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 
-from .._ownership import CLIENT_LABEL, owned_anam, owned_anam_mark, parse_time
+from .._ownership import CLIENT_LABEL, _hosted_anam_label, owned_anam, owned_anam_mark, parse_time
 from ..config import Persona, VoiceDetection
 from ..marker import placeholder
 from ..models import InputMode, Session, TranscriptTurn
@@ -99,12 +99,15 @@ class AnamAdapter:
         cfg = persona.providers.anam
         if cfg is None:
             raise ValueError("providers.anam missing")
+        hosted = persona._brain_mode("anam") == "provider"
         body: dict[str, object] = {
             "name": persona.name,
             "avatarId": cfg.avatar_id,
             "voiceId": cfg.voice_id,
-            "llmId": self._llm_id,
-            "systemPrompt": placeholder(session.id, session.attempt_key()),
+            "llmId": cfg.llm_id if hosted else self._llm_id,
+            "systemPrompt": persona.prompt
+            if hosted
+            else placeholder(session.id, session.attempt_key()),
             "maxSessionLengthSeconds": persona.max_session_seconds,
             "skipGreeting": persona.greeting is None,
             # Replies come only from our brain; fillers would speak while PTT suppresses calls.
@@ -125,6 +128,20 @@ class AnamAdapter:
         )
         detection["silenceBeforeSessionEndSeconds"] = end if end is not None else 180
         body["voiceDetectionOptions"] = detection
+        if hosted and cfg.persona_id:
+            body = {
+                "personaId": cfg.persona_id,
+                "maxSessionLengthSeconds": persona.max_session_seconds,
+                "voiceDetectionOptions": detection,
+            }
+            if cfg.avatar_id:
+                body["avatarId"] = cfg.avatar_id
+            if cfg.voice_id:
+                body["voiceId"] = cfg.voice_id
+            if persona.prompt:
+                body["systemPrompt"] = persona.prompt
+            if persona.greeting is not None:
+                body["initialMessage"] = persona.greeting
         retention = cfg.data_retention
         return {
             "personaConfig": body,
@@ -134,7 +151,9 @@ class AnamAdapter:
                     "transcripts": retention.transcripts,
                 }
             },
-            "clientLabel": CLIENT_LABEL,
+            "clientLabel": _hosted_anam_label(session.id, session.attempt_key())
+            if hosted
+            else CLIENT_LABEL,
             "maxSessions": 1,
             "expiresInSeconds": ANAM_TOKEN_SECONDS,
         }

@@ -14,10 +14,10 @@ const files = [
   },
   {
     id: 'persona',
-    label: 'personas/coach.json',
+    label: 'myapp/persona.py',
     side: 'backend',
     icon: null,
-    lang: 'json',
+    lang: 'python',
     code: snippets.persona,
   },
   {

@@ -11,6 +11,8 @@ Mount `PersonaServer.router` in a FastAPI app and run `PersonaServer.lifespan` w
 
 The SDK start route cancels creation if the client disconnects. For a customer-owned route, watch ASGI disconnects after parsing the request body and cancel the creation task. [Runtime personas](/docs/runtime-personas#own-the-start-endpoint)
 
+Use the constructor for deployment settings and build each persona in your application endpoint. [How configuration works](/docs/quick-start#how-configuration-works)
+
 ## Constructor options
 
 Use `build_persona` and `server.create_session` from your own endpoint. Use `tavus_pal_id` for
@@ -26,10 +28,11 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 | `brain_options`                     | Mapping                                                                   | `None`        | Pass options to `FallbackBrain`.                                                                                          |
 | `brain_first_token_timeout_seconds` | Positive float                                                            | `None`        | Limit time to the first non-empty reply chunk.                                                                            |
 | `brain_idle_timeout_seconds`        | Positive float                                                            | `None`        | Limit time between subsequent chunks.                                                                                     |
-| `public_base_url`                   | `str`                                                                     | Required      | Public HTTPS origin for provider callbacks. The mount prefix is separate.                                                 |
+| `brain_mode`                        | `sdk` or `provider`                                                       | `sdk`         | Default for personas. Override per persona or provider.                                                                   |
+| `public_base_url`                   | `str` or `None`                                                           | `None`        | Public HTTPS origin for the SDK brain and optional Tavus callbacks. Required in SDK brain mode.                           |
 | `anam_api_key`                      | `str` or `None`                                                           | `None`        | Authenticate server calls to Anam.                                                                                        |
 | `tavus_api_key`                     | `str` or `None`                                                           | `None`        | Authenticate server calls to Tavus.                                                                                       |
-| `brain_secret`                      | `str`                                                                     | Required      | Non-blank bearer secret for the brain endpoint.                                                                           |
+| `brain_secret`                      | `str` or `None`                                                           | `None`        | Non-blank bearer secret, required for the SDK brain.                                                                      |
 | `tavus_callback_secret`             | `str`                                                                     | `""`          | Verify Tavus webhooks. Required with the built-in Tavus adapter and key. Maximum 256 UTF-8 bytes.                         |
 | `anam_llm_id`                       | `str` or `None`                                                           | `None`        | Use the Anam custom LLM ID from setup. Required for real Anam personas.                                                   |
 | `anam_api_key_id`                   | `str` or `None`                                                           | `None`        | Narrow Anam session listings to one key ID.                                                                               |
@@ -49,11 +52,11 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 | `log_json`                          | `bool`                                                                    | `False`       | Add JSON logging for SDK events.                                                                                          |
 | `clock`                             | Callable returning `datetime`                                             | SDK UTC clock | Supply the clock used for server session timing.                                                                          |
 | `tavus_pal_id`                      | `str` or `None`                                                           | `None`        | Deployment default PAL. `from_env` also reads `TAVUS_PAL_ID`.                                                             |
-| `preflight_timeout_seconds`         | `float`                                                                   | `8`           | Overall time limit for pre-flight provider and brain checks.                                                              |
+| `preflight_timeout_seconds`         | `float`                                                                   | `8`           | Time limit for each provider pre-flight and the SDK brain probe.                                                          |
 
 ## Environment and FastAPI mounting
 
-`PersonaServer.from_env(personas=..., brain=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. The public URL and brain secret are required.
+`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. In provider-only deployments, the brain function, public URL and brain secret are optional. With a public URL and a callback secret, Tavus can deliver callbacks.
 
 ```python title="Mount the SDK on FastAPI" {2-3}
 server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)

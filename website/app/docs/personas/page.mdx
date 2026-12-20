@@ -10,6 +10,8 @@ export const metadata = {
 
 A persona defines the prompt, provider voices and input settings for a conversation. The server validates the provider order before it accepts new sessions.
 
+Build personas per session in application code. Files are optional presets for static apps, tests and demos. [How configuration works](/docs/quick-start#how-configuration-works)
+
 ## Files and Python objects
 
 Pass a JSON or YAML file, a directory, or a sequence of `Persona` models and mappings as `personas`. Each `.json`, `.yaml` or `.yml` file may contain one object or a top-level list of objects. Directories are read in filename order, with no recursion. Names must be unique across the loaded set.
@@ -35,7 +37,7 @@ Pass a JSON or YAML file, a directory, or a sequence of `Persona` models and map
 }
 ```
 
-Run [Provider setup](/docs/provider-setup) once for your deployment. With Tavus, save `TAVUS_PAL_ID` in the server environment. An existing `providers.tavus.pal_id` remains an optional override. For choices made at session start, use [Runtime personas](/docs/runtime-personas).
+For the SDK brain, run [Provider setup](/docs/provider-setup) once for your deployment. Provider-hosted resources need only keys and IDs. With Tavus, save `TAVUS_PAL_ID` in the server environment. An existing `providers.tavus.pal_id` remains an optional override. For choices made at session start, use [Runtime personas](/docs/runtime-personas).
 
 ```yaml title="personas/guide.yaml"
 - name: guide
@@ -67,16 +69,17 @@ server.set_persona(Persona.model_validate(config))
 
 ## Persona fields
 
-| Field                 | Type                    | Default             | Rules                                                                    |
-| --------------------- | ----------------------- | ------------------- | ------------------------------------------------------------------------ |
-| `name`                | String                  | Required            | One or more lowercase ASCII letters, digits or hyphens (`^[a-z0-9-]+$`). |
-| `prompt`              | String                  | Required            | Instructions available to the brain as `ctx.persona.prompt`.             |
-| `greeting`            | String or null          | `null`              | Opening message for the avatar.                                          |
-| `failover`            | Object                  | Required            | Provider order and detection thresholds.                                 |
-| `input`               | Object                  | Both defaults below | Initial microphone mode and camera policy.                               |
-| `providers`           | Object                  | Required            | Provider configuration keyed by name.                                    |
-| `max_session_seconds` | Integer                 | `900`               | 30–3,600 seconds for the whole session, including failover.              |
-| `metadata`            | Object with string keys | `{}`                | Application values made available to the brain.                          |
+| Field                 | Type                      | Default             | Rules                                                                                                                  |
+| --------------------- | ------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `name`                | String                    | Required            | One or more lowercase ASCII letters, digits or hyphens (`^[a-z0-9-]+$`).                                               |
+| `prompt`              | String                    | Empty               | Required for the SDK brain and an ephemeral Anam LLM. Saved Anam personas and hosted Tavus PALs use their own prompts. |
+| `brain_mode`          | `sdk`, `provider` or null | `null`              | Defaults to the server brain mode.                                                                                     |
+| `greeting`            | String or null            | `null`              | Opening message for the avatar.                                                                                        |
+| `failover`            | Object                    | Required            | Provider order and detection thresholds.                                                                               |
+| `input`               | Object                    | Both defaults below | Initial microphone mode and camera policy.                                                                             |
+| `providers`           | Object                    | Required            | Provider configuration keyed by name.                                                                                  |
+| `max_session_seconds` | Integer                   | `900`               | 30–3,600 seconds for the whole session, including failover.                                                            |
+| `metadata`            | Object with string keys   | `{}`                | Application values made available to the brain.                                                                        |
 
 ## Failover and input
 
@@ -94,10 +97,13 @@ server.set_persona(Persona.model_validate(config))
 | Field                                                  | Type                               | Default                        | Rules                                                                                                |
 | ------------------------------------------------------ | ---------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
 | `providers.anam`                                       | Object or null                     | `null`                         | Required when Anam is in the order.                                                                  |
-| `avatar_id`                                            | String                             | Required                       | Anam avatar ID.                                                                                      |
-| `voice_id`                                             | String                             | Required                       | Anam voice ID, including an imported voice.                                                          |
+| `avatar_id`                                            | String or null                     | `null`                         | Anam avatar ID. Required unless using an Anam saved persona.                                         |
+| `voice_id`                                             | String or null                     | `null`                         | Anam voice ID. Required unless using an Anam saved persona.                                          |
+| `llm_id`                                               | String or null                     | `null`                         | Anam LLM ID in provider mode.                                                                        |
+| `persona_id`                                           | String or null                     | `null`                         | Saved Anam persona ID in provider mode.                                                              |
+| `brain`                                                | `sdk`, `provider` or null          | `null`                         | Override the persona brain mode for Anam.                                                            |
 | `avatar_model`                                         | String or null                     | `null`                         | Override the avatar model.                                                                           |
-| `language` | String or null | `null` | Optional Anam language code, such as `en`. |
+| `language`                                             | String or null                     | `null`                         | Optional Anam language code, such as `en`.                                                           |
 | `voice_source`                                         | Object or null                     | `null`                         | Describe the original vendor voice for parity checks.                                                |
 | `voice_source.vendor`                                  | `elevenlabs`, `cartesia` or `fish` | Required within `voice_source` | Also accepts the older key `provider`.                                                               |
 | `voice_source.voice_id`                                | String                             | Required within `voice_source` | Original vendor voice ID, at least one character.                                                    |
@@ -113,18 +119,21 @@ server.set_persona(Persona.model_validate(config))
 
 ## Tavus
 
-| Field                   | Type                          | Default  | Rules                                                                                  |
-| ----------------------- | ----------------------------- | -------- | -------------------------------------------------------------------------------------- |
-| `providers.tavus`       | Object or null                | `null`   | Required when Tavus is in the order.                                                   |
-| `face_id`               | String                        | Required | Tavus face ID.                                                                         |
-| `pal_id`                | String or null                | `null`   | Optional existing PAL. The SDK uses the deployment PAL or provisions a variant when omitted. |
-| `tts`                   | Object or null                | `null`   | Custom voice settings. With the deployment defaults, omit this to use Tavus-managed TTS. |
-| `tts.engine`            | `cartesia` or `elevenlabs`    | Required | Vendor used for speech synthesis.                                                      |
-| `tts.external_voice_id` | String                        | Required | Voice ID at that vendor.                                                               |
-| `tts.model`             | String or null                | `null`   | Optional TTS model name.                                                               |
-| `tts.api_key_env`       | String or null                | `null`   | Environment variable name for a private voice key. It must match `^[A-Z_][A-Z0-9_]*$`. |
-| `perception`            | `off`, `raven-1` or `raven-2` | `off`    | Choose the perception model. Unquoted YAML `off` is also accepted.                     |
-| `turn_taking_patience`  | `low`, `medium` or `high`     | `medium` | Tavus conversational flow tuning.                                                      |
+| Field                   | Type                          | Default  | Rules                                                                                                     |
+| ----------------------- | ----------------------------- | -------- | --------------------------------------------------------------------------------------------------------- |
+| `providers.tavus`       | Object or null                | `null`   | Required when Tavus is in the order.                                                                      |
+| `face_id`               | String                        | Required | Tavus face ID.                                                                                            |
+| `pal_id`                | String or null                | `null`   | Required in provider mode. In SDK mode, omitting this selects the deployment PAL or an on-demand variant. |
+| `brain`                 | `sdk`, `provider` or null     | `null`   | Override the persona brain mode for Tavus.                                                                |
+| `tts`                   | Object or null                | `null`   | Custom voice. Ignored at runtime for file-based personas with an explicit `pal_id`.                       |
+| `tts.engine`            | `cartesia` or `elevenlabs`    | Required | Vendor used for speech synthesis.                                                                         |
+| `tts.external_voice_id` | String                        | Required | Voice ID at that vendor.                                                                                  |
+| `tts.model`             | String or null                | `null`   | Optional TTS model name.                                                                                  |
+| `tts.api_key_env`       | String or null                | `null`   | Environment variable name for a private voice key. It must match `^[A-Z_][A-Z0-9_]*$`.                    |
+| `perception`            | `off`, `raven-1` or `raven-2` | `off`    | Perception model. Ignored at runtime for file-based personas with an explicit `pal_id`.                   |
+| `turn_taking_patience`  | `low`, `medium` or `high`     | `medium` | Turn timing. Ignored at runtime for file-based personas with an explicit `pal_id`.                        |
+
+Legacy files with an explicit PAL and SDK-mode runtime variants still load with a warning. For newly built personas and provider-hosted PALs, choose the explicit PAL or runtime variants.
 
 ## Keep the voice consistent
 

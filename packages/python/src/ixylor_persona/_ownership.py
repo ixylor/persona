@@ -10,12 +10,18 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from .marker import find_marker_parts
+from .marker import find_marker_parts, make_marker
 
 CLIENT_LABEL = "ixylor-persona"
 """Anam ``clientLabel`` stamped on every session token this SDK mints."""
 
 _SESSION_ID = re.compile(r"ps_[a-f0-9]{26}")
+
+
+def _hosted_anam_label(session_id: str, attempt_key: str | None) -> str:
+    # The token's clientLabel is echoed in the provider session record. Hosted prompts
+    # belong to the customer, and a saved persona may not accept a prompt override.
+    return f"{CLIENT_LABEL} {make_marker(session_id, attempt_key)}"
 
 
 def parse_time(value: object) -> datetime | None:
@@ -64,10 +70,17 @@ def owned_anam(entry: dict[str, object]) -> str | None:
 def owned_anam_mark(entry: dict[str, object]) -> tuple[str, str | None] | None:
     """Return ``(session_id, attempt_key)`` if an Anam session is ours, else ``None``.
 
-    Both marks must hold: ``clientLabel`` equals :data:`CLIENT_LABEL`, and the
-    session's ``personaConfig.systemPrompt`` carries an SDK marker.
+    SDK-brain tokens use ``clientLabel`` and a marker in ``personaConfig.systemPrompt``.
+    Hosted tokens carry the namespace and attempt marker in the provider-recorded label.
     """
-    if entry.get("clientLabel") != CLIENT_LABEL:
+    label = entry.get("clientLabel")
+    if label != CLIENT_LABEL:
+        if (
+            isinstance(label, str)
+            and (parts := find_marker_parts(label))
+            and label == _hosted_anam_label(*parts)
+        ):
+            return parts
         return None
     config = entry.get("personaConfig")
     prompt = config.get("systemPrompt") if isinstance(config, dict) else None

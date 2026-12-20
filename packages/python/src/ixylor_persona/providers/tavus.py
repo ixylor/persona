@@ -11,11 +11,9 @@ import re
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
-from weakref import WeakValueDictionary
 
 import httpx
 
@@ -33,13 +31,9 @@ _CONVERSATIONS_URL = "https://tavusapi.com/v2/conversations"
 _MIN_PROVIDER_SECONDS = 15
 _RUNTIME_PREFIX = "ixylor-persona-runtime-"
 _MAX_LIST_PAGES = 50
+_MAX_RUNTIME_TASKS = 32
+_RUNTIME_TIMEOUT_SECONDS = 120
 _log = logging.getLogger(__name__)
-
-
-@dataclass
-class _RuntimePalResolution:
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    pal_id: str | None = None
 
 
 class _PalStartCancelled(asyncio.CancelledError):
@@ -113,14 +107,18 @@ class TavusAdapter:
         self._env: Mapping[str, str] = os.environ if env is None else env
         self._default_pal_id = default_pal_id
         self._pal_store = pal_store if pal_store is not None else InMemoryStore()
-        self._pal_resolutions: WeakValueDictionary[str, _RuntimePalResolution] = (
-            WeakValueDictionary()
-        )
+        self._pal_tasks: dict[str, asyncio.Task[str]] = {}
+        self._closing = False
         self._proven_pals: OrderedDict[str, tuple[str, datetime]] = OrderedDict()
         self._clock = clock or utcnow
 
     async def aclose(self) -> None:
         """Close the HTTP client if this adapter created it; a caller-owned client is kept."""
+        self._closing = True
+        tasks = tuple(self._pal_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self._owns_client:
             await self._client.aclose()
 
@@ -231,8 +229,6 @@ class TavusAdapter:
             "face_id": cfg.face_id,
             "conversation_name": session.id,
             "conversational_context": placeholder(session.id, session.attempt_key()),
-            "callback_url": self._base + "/webhooks/tavus",
-            "callback_secret": self._callback_secret,
             "require_auth": True,
             # Private room: one human plus the face; nobody else can join with the link.
             "max_participants": 2,
@@ -242,6 +238,9 @@ class TavusAdapter:
                 "participant_absent_timeout": 60,
             },
         }
+        if self._public_base_url and self._callback_secret:
+            body["callback_url"] = self._base + "/webhooks/tavus"
+            body["callback_secret"] = self._callback_secret
         if persona.greeting:
             body["custom_greeting"] = persona.greeting
         if self._dev_mode:
@@ -290,15 +289,7 @@ class TavusAdapter:
 
     def _needs_runtime_pal(self, persona: Persona) -> bool:
         cfg = persona.providers.tavus
-        return bool(
-            cfg
-            and not cfg.pal_id
-            and (
-                cfg.tts is not None
-                or cfg.perception != "off"
-                or cfg.turn_taking_patience != "medium"
-            )
-        )
+        return bool(cfg and not cfg.pal_id and cfg._has_runtime_settings())
 
     def _runtime_body(self, cfg: TavusConfig) -> tuple[str, str, dict[str, object]]:
         try:
@@ -337,15 +328,37 @@ class TavusAdapter:
         self, cfg: TavusConfig, *, verify: Callable[[str], Awaitable[None]] | None = None
     ) -> str:
         digest, name, body = self._runtime_body(cfg)
-        # Keep the result for overlapping callers even if another digest evicts it.
-        resolution = self._pal_resolutions.get(digest)
-        if resolution is None:
-            resolution = self._pal_resolutions[digest] = _RuntimePalResolution()
-        async with resolution.lock:
+        task = self._pal_tasks.get(digest)
+        if task is None:
+            if self._closing or len(self._pal_tasks) >= _MAX_RUNTIME_TASKS:
+                raise TimeoutError("Tavus runtime PAL resolution is unavailable")
+            task = asyncio.create_task(self._resolve_runtime_pal(digest, name, body, verify))
+            self._pal_tasks[digest] = task
+
+            def resolved(done: asyncio.Task[str]) -> None:
+                del self._pal_tasks[digest]
+                if not done.cancelled() and (error := done.exception()) is not None:
+                    _log.warning(
+                        "pal.resolution_failed",
+                        extra={"provider": "tavus", "error_class": type(error).__name__},
+                    )
+
+            task.add_done_callback(resolved)
+        pal_id = await asyncio.shield(task)
+        if verify is not None:
+            await verify(pal_id)
+        return pal_id
+
+    async def _resolve_runtime_pal(
+        self,
+        digest: str,
+        name: str,
+        body: dict[str, object],
+        verify: Callable[[str], Awaitable[None]] | None,
+    ) -> str:
+        async with asyncio.timeout(_RUNTIME_TIMEOUT_SECONDS):
             proven = self._proven_pals.get(digest)
-            pal_id = resolution.pal_id
-            if pal_id is None and proven and proven[1] > self._clock():
-                pal_id = proven[0]
+            pal_id = proven[0] if proven and proven[1] > self._clock() else None
             if pal_id is None:
                 try:
                     pals = await self._pal_store.load_tavus_pals()
@@ -369,16 +382,15 @@ class TavusAdapter:
                         raise
             if verify is not None:
                 await verify(pal_id)
-            resolution.pal_id = pal_id
+            try:
+                await self._pal_store.save_tavus_pal(digest, pal_id)
+            except (OSError, sqlite3.Error) as exc:
+                raise _pal_cache_error() from exc
             if proven is None or proven[1] <= self._clock() or proven[0] != pal_id:
                 self._proven_pals[digest] = (pal_id, self._clock() + timedelta(minutes=10))
             self._proven_pals.move_to_end(digest)
             if len(self._proven_pals) > 128:
                 self._proven_pals.popitem(last=False)
-            try:
-                await self._pal_store.save_tavus_pal(digest, pal_id)
-            except (OSError, sqlite3.Error) as exc:
-                raise _pal_cache_error() from exc
             return pal_id
 
     async def _verify_runtime_pal(self, pal_id: str, name: str) -> bool:

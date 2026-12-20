@@ -11,6 +11,7 @@ from pydantic import BaseModel, ModelWrapValidatorHandler, ValidationError, mode
 from ._errors import PersonaConfigError
 from .config import (
     AnamConfig,
+    BrainMode,
     Persona,
     ProviderName,
     TavusConfig,
@@ -46,6 +47,21 @@ class AnamSettings(AnamConfig, _PublicSettings):
 class TavusSettings(TavusConfig, _PublicSettings):
     """Tavus settings with SDK-typed validation errors, including nested voice settings."""
 
+    @model_validator(mode="after")
+    def _check_pal(self) -> Self:
+        _reject_pal_overrides(self)
+        return self
+
+
+def _reject_pal_overrides(config: TavusConfig) -> None:
+    if config.pal_id and config._has_runtime_settings():
+        raise PersonaConfigError(
+            "providers.tavus.pal_id",
+            "An explicit PAL already defines its voice, perception and turn-taking. "
+            "Remove pal_id or omit tts, perception and turn_taking_patience overrides.",
+            "tavus",
+        )
+
 
 class TavusVoice(TavusTTS, _PublicSettings):
     """Tavus voice settings with SDK-typed validation errors."""
@@ -53,7 +69,8 @@ class TavusVoice(TavusTTS, _PublicSettings):
 
 def build_persona(
     *,
-    prompt: str,
+    prompt: str | None = None,
+    brain: BrainMode | None = None,
     greeting: str | None = None,
     providers: Sequence[ProviderName] | None = None,
     anam: AnamConfig | None = None,
@@ -67,7 +84,9 @@ def build_persona(
     """Build a validated persona for a customer-owned session endpoint.
 
     Args:
-        prompt (str): Required system prompt for the server brain. Example: "Coach sales calls."
+        prompt (str | None): System prompt for an SDK brain or Anam LLM. Saved Anam personas
+            and hosted Tavus PALs supply their own prompts. Example: "Coach sales calls."
+        brain (BrainMode | None): "sdk" or "provider". None inherits the server default (SDK).
         greeting (str | None): First spoken line. Defaults to None (silent). Example: "Hi!"
         providers (Sequence[ProviderName] | None): Unique "anam"/"tavus" names in primary-first
             order, each with settings. Defaults to None (inherit the server order).
@@ -94,10 +113,11 @@ def build_persona(
         PersonaConfigError: A field or combination of settings is invalid.
     """
     try:
-        return Persona.model_validate(
+        persona = Persona.model_validate(
             {
                 "name": "persona-" + uuid.uuid4().hex if name is None else name,
-                "prompt": prompt,
+                "prompt": "" if prompt is None else prompt,
+                "brain_mode": brain,
                 "greeting": greeting,
                 "max_session_seconds": max_session_seconds,
                 "failover": {"order": providers},
@@ -118,3 +138,6 @@ def build_persona(
         )
     except ValidationError as exc:
         raise _persona_error(exc) from None
+    if persona.providers.tavus is not None:
+        _reject_pal_overrides(persona.providers.tavus)
+    return persona

@@ -49,6 +49,12 @@ npm run dev -w ixylor-persona-example-nextjs
 
 `npm run e2e` starts both servers this way by itself.
 
+## Documentation and demos
+
+The root README links to the three app integration guides. Keep those guides and the website’s API references aligned with exported signatures and types. For site work, run `npm run dev -w ixylor-persona-website` from the root and open localhost on port 3001. The pages live under `website/app/docs`, and navigation is in `website/lib/site.ts`.
+
+The FastAPI demo uses `examples/fastapi-server/personas/demo.json` as an optional static fixture. The Next.js demo proxies SDK routes to the FastAPI origin configured by `PERSONA_SERVER_URL`. Use the [runtime persona example](https://ixylor-persona.vercel.app/docs/runtime-personas) for changes to an application-owned Start endpoint.
+
 ## Checks
 
 Run these before opening a pull request. CI runs the same set.
@@ -59,6 +65,7 @@ uv run pytest -q --cov=ixylor_persona --cov-branch --cov-fail-under=95
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy
+uv run pytest -q ../../examples/fastapi-server/tests
 
 # JavaScript (from the repo root)
 npm run format:check

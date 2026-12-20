@@ -308,7 +308,7 @@ async def test_runtime_pal_and_conversation_share_start_timeout(active_request: 
             ),
         }
     )
-    persona.failover.start_timeout_ms = 0
+    persona.failover.start_timeout_ms = 50
 
     entered: list[str] = []
     respx.get(PALS).respond(json={"data": [], "total_count": 0})

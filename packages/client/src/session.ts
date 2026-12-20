@@ -175,6 +175,7 @@ export class PersonaSession {
     private readonly logger: Logger = createLogger(),
     devices: { mic?: string; camera?: string; speaker?: string } = {},
     inputMode?: InputMode,
+    heartbeatImmediately = false,
   ) {
     this.events = new Emitter<SessionEvents>(logger);
     this.mode = inputMode ?? grant.client_config.input_mode;
@@ -226,6 +227,7 @@ export class PersonaSession {
     );
     window.addEventListener('pagehide', this.pagehide);
     if (devices.speaker) void this.setSpeakerDevice(devices.speaker).catch(() => undefined);
+    if (heartbeatImmediately) void this.sendHeartbeat();
   }
   /** Send a committed turn to the live provider (the turn controller waits for one). */
   private async deliver(text: string): Promise<void> {

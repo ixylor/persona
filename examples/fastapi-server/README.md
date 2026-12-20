@@ -1,5 +1,14 @@
 # FastAPI persona example
 
+## How configuration works
+
+- **One-time setup per deployment uses env and the CLI.** This demo uses the SDK brain. Put provider keys, the public HTTPS URL and secrets in env, run `ixylor-persona setup`, and save the resulting `ANAM_LLM_ID` and `TAVUS_PAL_ID`. Verify with `ixylor-persona check` and repeat setup with `--replace` only if the public URL changes. Provider-hosted apps skip setup and pass their provider LLM, persona or PAL IDs in code.
+- **Everything else uses code at runtime.** Configure the server through `PersonaServer(...)` or `PersonaServer.from_env()` and choose a brain function or `brains=` and `brain_order`. In your Start endpoint, use `build_persona(...)` and `create_session(...)` with prompt, avatar, face, voice, provider order, greeting and limits from app data. The static persona file here is an optional demo preset.
+
+[How configuration works](https://ixylor-persona.vercel.app/docs/quick-start#how-configuration-works) · [Provider-hosted setup](https://ixylor-persona.vercel.app/docs/provider-setup#b-the-providers-own-llm)
+
+## Run the demo
+
 Copy this directory and run these commands from the copy with Python 3.11 or newer.
 
 ```sh
@@ -38,8 +47,7 @@ ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel
 ```
 
 Copy the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` into `.env`. If your pinned standalone CLI prints
-`demo PAL_ID`, save its value as `TAVUS_PAL_ID`. Run setup again with `--replace` if the URL or brain
-secret changes. Stop the fake server and start in real mode. With the current SDK, run
+`demo PAL_ID`, save its value as `TAVUS_PAL_ID`. Run setup again with `--replace` if the public URL changes. Stop the fake server and start in real mode. With the current SDK, run
 `ixylor-persona check` after restarting to verify health and brain authentication.
 
 ```sh
@@ -82,12 +90,6 @@ The requirements file includes all three SDK extras. For Azure, add `azure` to t
 order and set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`,
 `AZURE_OPENAI_API_VERSION` and `AZURE_OPENAI_API_KEY`.
 
-## Contributors (in this repo)
+## Local checkout
 
-From this directory, start the server with the local SDK.
-
-```sh
-uv run --project ../../packages/python uvicorn app:app --port 8000
-```
-
-`PERSONA_MODE=fake` is used by the repo's end-to-end tests.
+See [Contributing](../../CONTRIBUTING.md) for running the examples against local packages and tests.

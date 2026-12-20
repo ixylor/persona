@@ -1,396 +1,215 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ixylor/persona/main/.github/assets/logo-dark.svg">
-    <img src="https://raw.githubusercontent.com/ixylor/persona/main/.github/assets/logo-light.svg" alt="Ixylor Persona logo: a speaking human profile with a second profile behind it" width="112" height="112">
-  </picture>
-</p>
+# @ixylor/persona-react
 
-<h1 align="center">Ixylor Persona</h1>
-
-<p align="center"><a href="https://ixylor-persona.vercel.app"><strong>Website and guide</strong></a> · <a href="https://ixylor-persona.vercel.app/docs/quick-start">Quick start</a> · <a href="https://ixylor-persona.vercel.app/docs">Docs</a></p>
-
-[![CI](https://github.com/ixylor/persona/actions/workflows/ci.yml/badge.svg)](https://github.com/ixylor/persona/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/ixylor-persona?label=ixylor-persona)](https://pypi.org/project/ixylor-persona/)
-[![npm](https://img.shields.io/npm/v/@ixylor/persona?label=%40ixylor%2Fpersona)](https://www.npmjs.com/package/@ixylor/persona)
-[![npm](https://img.shields.io/npm/v/@ixylor/persona-react?label=%40ixylor%2Fpersona-react)](https://www.npmjs.com/package/@ixylor/persona-react)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-
-Real-time talking-avatar conversations on **Anam** and **Tavus**, driven by **your own LLM**, with automatic and
-manual failover between providers, real push to talk, and a ready-made React room UI.
-
-No media relay and no LiveKit: each provider streams over its own WebRTC (Anam JS SDK, Daily for Tavus). Your
-server keeps the provider keys, the system prompt and the conversation history; the browser only ever gets
-short-lived session credentials.
-
-## Packages
-
-| Package                                                                        | Install                             | What it is                                                                                       |
-| ------------------------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
-| [`ixylor-persona`](https://pypi.org/project/ixylor-persona/)                   | `pip install ixylor-persona`        | FastAPI server SDK: personas, sessions, provider credentials, brain endpoint, failover, webhooks |
-| [`@ixylor/persona`](https://www.npmjs.com/package/@ixylor/persona)             | `npm install @ixylor/persona`       | Framework-agnostic browser client: provider adapters, session, failover, devices, push to talk   |
-| [`@ixylor/persona-react`](https://www.npmjs.com/package/@ixylor/persona-react) | `npm install @ixylor/persona-react` | React hooks and the themable, accessible `<PersonaRoom/>` UI (React 18 and 19)                   |
-
-## Features
-
-- **Your own brain.** One OpenAI-compatible streaming endpoint on your server serves both providers. You write an
-  async generator; the SDK owns history, which survives failover.
-- **Failover.** Ordered provider list per persona. Start timeouts, media stalls and provider errors switch to the next
-  provider in the same room, keeping transcript, input mode and devices. `switchProvider()` switches manually.
-- **Real push to talk.** While the talk key is held the avatar stays silent, even if the provider detects a pause.
-  On release, everything said during the hold goes to your brain as one message and the avatar replies once.
-- **Cost safety.** Provider-side session caps, an explicit stop on every path (end, failover, error, page close),
-  a heartbeat watchdog, an orphan sweeper, a concurrency budget and a `kill-all` command. Cleanup only ever touches
-  sessions this SDK can prove it created, so it is safe on provider accounts shared with other apps.
-- **Security.** Provider keys and the brain secret never reach the browser; every session route requires a
-  per-session bearer token; Tavus webhooks are signature-checked on the raw body.
-- **Transcripts.** Live captions in the browser, and final turns delivered to your server through `on_transcript`.
-- **Accessible UI.** Semantic buttons, visible focus, full keyboard use, an `aria-live` transcript and CSS-variable
-  theming with a built-in dark theme.
-
-## How it works
-
-```text
- Browser                       Your server                    Provider
- @ixylor/persona               ixylor-persona                 Anam or Tavus
-    |                              |                              |
-    |  1. POST /sessions           |                              |
-    |----------------------------->|  2. start a capped session   |
-    |                              |     (server-side API key)    |
-    |                              |----------------------------->|
-    |  3. short-lived grant        |                              |
-    |     + per-session token      |                              |
-    |<-----------------------------|                              |
-    |  4. video, audio and mic over the provider's WebRTC         |
-    |<===========================================================>|
-    |                              |  5. POST /brain/...          |
-    |                              |     (brain secret)           |
-    |                              |<-----------------------------|
-    |                              |  6. your brain (or the       |
-    |                              |     built-in LLMs) streams   |
-    |                              |----------------------------->|
-    |  7. the avatar speaks the reply                             |
-    |<------------------------------------------------------------|
-    |  heartbeat every 10 s        |                              |
-    |----------------------------->|                              |
-    |  end, failover or tab close  |  stop the provider session   |
-    |----------------------------->|----------------------------->|
-```
-
-1. **The browser asks your server for a session.** Your server checks your `authorize` hook and the concurrency
-   budget, starts the provider session with its own API key and a hard length cap, and returns a short-lived
-   grant (an Anam session token or a Daily room URL for Tavus) plus a token that only works for this session.
-2. **The browser connects straight to the provider.** Video, audio and the microphone travel over the provider's
-   own WebRTC (Anam JS SDK, Daily for Tavus). Your server never relays media, so it stays small and cheap.
-3. **The provider asks your brain for each reply.** Both providers call one OpenAI-compatible endpoint on your
-   server, authenticated with the brain secret. The SDK adds the persona prompt and the conversation history,
-   calls your `brain(ctx)` async generator and streams the tokens back; the avatar speaks them as they arrive.
-4. **Failover.** If the provider does not start in time (`start_timeout_ms`, default 15 s), its media stalls
-   (`media_stall_ms`, default 8 s) or it reports an error, the browser asks your server for the next provider in
-   the persona's `failover.order`. The server stops the old session first, then starts the next one. The room,
-   transcript, conversation history, input mode and selected devices are kept. `switchProvider()` can also
-   switch on demand, including to an earlier provider.
-5. **Cleanup and cost safety.** Provider sessions are billed until they stop, so there are several independent
-   layers: a provider-side length cap on every session, an explicit stop on every path (end, failover, error,
-   page close), a heartbeat watchdog that ends sessions whose browser went away (no heartbeat for 30 s), an
-   orphan sweeper on startup and every 5 minutes for sessions a crashed server left behind, a concurrency budget,
-   and the `kill-all` command.
-
-**Why this is safe.** Provider API keys, the brain secret and your system prompt stay on your server; the browser
-only gets credentials that expire and that cover a single session. Every session route checks that session's
-token, and Tavus webhooks are signature-checked on the raw body. Cleanup only ever touches sessions this SDK can
-prove it created (two independent ownership marks must agree), so it is safe on provider accounts shared with
-other apps.
-
-## Quick start
-
-Build the persona in your authenticated FastAPI endpoint and send the resulting grant to the
-browser. The [Quick start guide](https://ixylor-persona.vercel.app/docs/quick-start) walks through
-deployment, setup and connecting `PersonaRoom` with `createSession`.
-
-## Optional static persona workflow
-
-### 1. Persona (`personas/coach.json`)
-
-```json
-{
-  "name": "coach",
-  "prompt": "You are a calm, concise sales coach.",
-  "greeting": "Hi, I'm your coach. What are we practising today?",
-  "failover": { "order": ["anam", "tavus"] },
-  "input": { "mode": "push_to_talk" },
-  "max_session_seconds": 900,
-  "providers": {
-    "anam": { "avatar_id": "<anam-avatar-id>", "voice_id": "<anam-voice-id>" },
-    "tavus": {
-      "face_id": "<tavus-face-id>",
-      "tts": { "engine": "cartesia", "external_voice_id": "<cartesia-voice-id>" }
-    }
-  }
-}
-```
-
-`input.mode` is `push_to_talk` or `hands_free`. `personas` accepts a folder or a single file (`.json`, or `.yaml` /
-`.yml`, still supported) holding one persona or a list of them.
-
-**Personas from code, an API or a database.** You can skip files entirely:
-
-```python
-server = PersonaServer(personas=[{"name": "coach", ...}], ...)  # plain dicts or Persona objects
-
-server.set_persona(persona_dict)  # add or replace at runtime; new sessions use it
-server.remove_persona("coach")
-
-
-async def load_persona(name: str) -> dict | None:  # called for names that are not registered
-    return await db.fetch_persona(name)
-
-
-server = PersonaServer(personas=[], persona_loader=load_persona, ...)
-```
-
-Every persona is validated with the same rules, wherever it comes from. Sessions that are already running keep
-the persona they started with.
-
-### 2. Register provider resources (once per deployment)
-
-Set `ANAM_API_KEY`, `TAVUS_API_KEY`, `PERSONA_PUBLIC_BASE_URL` and separate random values for
-`PERSONA_BRAIN_SECRET` and `PERSONA_TAVUS_CALLBACK_SECRET`. The CLI also reads these values from
-`.env` in the current directory. Start FastAPI with a public HTTPS tunnel before registering so the
-CLI can reach `/persona/health`. Use the same HTTPS URL as `PERSONA_PUBLIC_BASE_URL`.
-The [Quick start](https://ixylor-persona.vercel.app/docs/quick-start) shows how to mount health before
-you have provider IDs.
+`@ixylor/persona-react` provides a ready-made avatar room and session, transcript, device and push-to-talk hooks for React apps.
 
 ```sh
-ixylor-persona setup --personas ./personas --public-base-url https://your-public-url --dry-run
-ixylor-persona setup --personas ./personas --public-base-url https://your-public-url
+npm install @ixylor/persona @ixylor/persona-react
 ```
 
-Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` in your server environment. `--personas` is optional.
-Without it, set `TAVUS_DEFAULT_FACE_ID` when creating or replacing the deployment PAL. Explicit
-`providers.tavus.pal_id` values take precedence. Re-run `setup --replace` if the public URL or brain
-secret changes. Setup keeps retrying health readiness for up to `--wait-seconds` (60 by default) and
-reports provider registration failures with a masked error body. After restarting FastAPI, run
-`ixylor-persona check` to verify the deployment. Add `--brain` to make one test call to your primary
-built-in model.
+The room uses [`@ixylor/persona`](https://www.npmjs.com/package/@ixylor/persona) for browser media and talks to a FastAPI backend using [`ixylor-persona`](https://pypi.org/project/ixylor-persona/).
 
-### 3. Server
+## Backend setup
 
-Save this as `app.py` after adding the setup IDs. The sample brain returns a fixed reply you can
-replace with your LLM stream.
+Use the FastAPI SDK to create grants. Deployment setup uses environment variables and the CLI once for the SDK brain, or provider keys and hosted resource IDs for the provider's own LLM. Your FastAPI endpoint builds each persona at runtime from app data. Both modes return the same grant.
 
-```python
-import os
-from fastapi import FastAPI
-from ixylor_persona import BrainContext, PersonaServer
+[Python setup guide](https://github.com/ixylor/persona/tree/main/packages/python#how-configuration-works) · [Quick start](https://ixylor-persona.vercel.app/docs/quick-start#how-configuration-works)
 
+## Add the room
 
-async def brain(ctx: BrainContext):
-    yield "Hi, what would you like to practise today?"
-
-
-server = PersonaServer(
-    personas="./personas",
-    brain=brain,
-    public_base_url=os.environ["PERSONA_PUBLIC_BASE_URL"],
-    anam_api_key=os.environ["ANAM_API_KEY"],
-    tavus_api_key=os.environ["TAVUS_API_KEY"],
-    brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
-    tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
-    anam_llm_id=os.environ["ANAM_LLM_ID"],
-    tavus_pal_id=os.environ["TAVUS_PAL_ID"],
-)
-app = FastAPI(lifespan=server.lifespan)  # runs the watchdog, sweeper and shutdown drain
-app.include_router(server.router, prefix="/persona")
-```
-
-Start with `uvicorn app:app --port 8000` after exporting the server settings. If you saved the settings
-in `.env`, pass `--env-file .env` to Uvicorn instead.
-
-If your app already has a lifespan, enter the SDK lifespan inside it after your own startup code.
-`POST /sessions` returns `503 server_not_started` until the watchdog and sweeper are running.
-
-```python
-from contextlib import asynccontextmanager
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Start your application resources here.
-    async with server.lifespan(app):
-        yield
-    # Close your application resources here.
-
-
-app = FastAPI(lifespan=lifespan)
-app.include_router(server.router, prefix="/persona")
-```
-
-### 4. Browser
+Pass your application's access token as a prop after sign-in. The room requests microphone permission on Start before fetching the grant. The root `PersonaProvider` points at the SDK router. Your `createSession` callback calls your application's Start endpoint.
 
 ```tsx
+'use client';
+
 import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
 import '@ixylor/persona-react/styles.css';
 
-export function Coach() {
+export function AvatarRoom({ appToken }: { appToken: string }) {
   return (
     <PersonaProvider baseUrl="/persona">
       <PersonaRoom
-        persona="coach"
-        onTranscript={(turn) => {
-          if (turn.final) console.log(turn.role, turn.text);
-        }}
+        createSession={({ inputMode }) =>
+          fetch('/api/avatar/start', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${appToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input_mode: inputMode }),
+          })
+        }
       />
     </PersonaProvider>
   );
 }
 ```
 
-Not using React? `@ixylor/persona` exposes the same features through `PersonaClient` and `PersonaSession`; see the
-[browser client guide](https://ixylor-persona.vercel.app/docs/browser-client).
+## Build a custom room with hooks
 
-## Configuration
+Use this component below a `PersonaProvider` in place of `PersonaRoom`.
 
-`failover.order` is optional. If omitted, the persona inherits `PersonaServer(provider_order=...)`,
-or `PERSONA_PROVIDER_ORDER=tavus,anam` when using `PersonaServer.from_env`. The built-in default tries Anam
-before Tavus. Inherited orders keep only providers configured on both the server and the persona.
+```tsx
+import { useRef } from 'react';
+import { usePersonaSession, useTranscript } from '@ixylor/persona-react';
 
-Environment variables used by the server (see [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example)):
+export function AvatarControls({ appToken }: { appToken: string }) {
+  const container = useRef<HTMLDivElement>(null);
+  const { connect, end, state, error } = usePersonaSession();
+  const transcript = useTranscript();
 
-| Variable                        | Purpose                                                 |
-| ------------------------------- | ------------------------------------------------------- |
-| `ANAM_API_KEY`                  | Anam API key (server only)                              |
-| `TAVUS_API_KEY`                 | Tavus API key (server only)                             |
-| `PERSONA_BRAIN_SECRET`          | Bearer secret the providers send to your brain endpoint |
-| `PERSONA_TAVUS_CALLBACK_SECRET` | Secret used to verify Tavus webhook signatures          |
-| `PERSONA_PUBLIC_BASE_URL`       | Public HTTPS URL where providers can reach your server  |
-| `ANAM_LLM_ID`                   | Custom LLM id printed by `ixylor-persona setup`         |
-| `ANAM_API_KEY_ID`               | Optional: id of the Anam key above; narrows listings    |
-
-Useful `PersonaServer` options: `on_transcript`, `on_session_event`, `authorize` (your auth check for new sessions;
-set it whenever real provider keys are configured), `store` (a custom `SessionStore` for persistence; run exactly
-one worker process either way),
-`max_concurrent_sessions` (default 3), `heartbeat_timeout_seconds` (default 30) and `dev_mode` (Tavus test mode).
-`on_transcript` and `on_session_event` run in the background with a 10 s limit. `authorize` runs before
-session creation and returns `503 authorize_timeout` if it exceeds 10 s.
-
-Rate-limit session creation per user and/or IP in your application. Use your app's authentication and rate
-limiter in `authorize`, and return a stable `user_id` to enable `max_sessions_per_user`.
-
-```python
-from fastapi import HTTPException, Request
-
-
-async def authorize(request: Request):
-    user = await authenticate(request)
-    if user is None:
-        return None
-    user_id = str(user.id)
-    if not await rate_limiter.allow(user_id):
-        raise HTTPException(429, detail={"error": "rate_limited"})
-    return {"user_id": user_id}
+  return (
+    <section aria-label="Avatar">
+      <div ref={container} />
+      <button
+        disabled={!['idle', 'ended', 'error'].includes(state)}
+        onClick={() => {
+          void connect({
+            container: container.current ?? undefined,
+            createSession: ({ inputMode }) =>
+              fetch('/api/avatar/start', {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${appToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ input_mode: inputMode }),
+              }),
+          }).catch(() => undefined); // The hook exposes the error below.
+        }}
+      >
+        Start
+      </button>
+      <button onClick={() => void end()}>End</button>
+      <p role="status">{error?.message ?? state}</p>
+      <ol aria-live="polite">
+        {transcript.map((turn) => (
+          <li key={turn.id}>{turn.text}</li>
+        ))}
+      </ol>
+    </section>
+  );
+}
 ```
 
-Pass `authorize=authorize` to `PersonaServer`. Set `max_sessions_per_user` to a positive limit to cap concurrent
-sessions per authenticated user (default `None`). Exceeding it returns `429 user_session_limit`. Manual switches
-are capped at three per session by default (`max_switches_per_session`, `429 switch_limit_reached`). Automatic
-failover has its own existing deadline and attempt budget. Session metadata is limited to 8 KiB of compact
-UTF-8 JSON, and client transcript requests to 50 turns of up to 4,000 characters each. Oversized fields return 422. Tavus webhook bodies over 256 KiB return 413. The in-memory store retains the latest 500 turns per session.
+## API reference
 
-**Concurrency.** `max_concurrent_sessions` is this SDK's own budget; it counts every provider attempt that may still
-be billed. Provider plans have their own account-wide limits, shared with every other app on the same key: Anam
-publishes 1 / 1 / 3 / 5 / 10 concurrent sessions (Free / Starter / Explorer / Growth / Professional), Tavus 1 / 3 / 10
-(Free / Starter / Growth). Keep the SDK budget at or below what your plans leave free; a provider at its limit
-answers with a concurrency error and the SDK fails over.
+Mount these hooks inside `PersonaProvider`. `Provider` is `"anam" | "tavus"`; `Failover` and `Speaking` are the browser SDK's corresponding event payloads. `Listener<T>` takes one `T` value and returns void.
 
-**Data retention (Anam).** Every Anam session token sets `sessionOptions.dataRetention` explicitly. Video recording
-is off by default; transcripts are kept by default because the server fetches Anam's transcript after each stop
-to reconcile it. Change either per persona:
+<!-- BEGIN GENERATED TS API -->
 
-```json
-"providers": { "anam": { "data_retention": { "recording": false, "transcripts": true } } }
-```
+### `PersonaProvider` props
 
-**Voice parity on failover.** ElevenLabs and Cartesia voices can be the same voice on both providers: import the
-voice into Anam and give Tavus the vendor's voice id. Declare the source voice as
-`providers.anam.voice_source: { vendor: cartesia, voice_id: '...', model: sonic-3 }`; `ixylor-persona setup` then
-warns when Tavus would use a different voice. Fish Audio voices are Anam-only (Tavus has no Fish engine), so setup
-refuses a Fish source voice when Tavus is also in the failover order. For a private Tavus voice, put the name of a
-server environment variable holding the vendor key in `providers.tavus.tts.api_key_env`; setup reads it when it
-registers the PAL and never prints or logs it.
+| Name            | Type                            | Default      | Purpose                                  |
+| --------------- | ------------------------------- | ------------ | ---------------------------------------- |
+| `children`      | `ReactNode`                     | Required     | Room or custom hooks under the provider. |
+| `baseUrl`       | `string`                        | `'/persona'` | URL prefix of the FastAPI SDK router.    |
+| `clientOptions` | `Partial<PersonaClientOptions>` | undefined    | Override browser SDK options.            |
+| `client`        | `PersonaClient`                 | undefined    | Use an existing PersonaClient.           |
+| `debug`         | `boolean`                       | undefined    | Enable default client debug logging.     |
 
-Provider-facing URLs must be HTTPS: `setup` rejects any other `--public-base-url`.
+### `PersonaRoom` props
 
-## Cost safety commands
+| Name                 | Type                               | Default   | Purpose                                                                      |
+| -------------------- | ---------------------------------- | --------- | ---------------------------------------------------------------------------- |
+| `persona`            | `string`                           | undefined | Optional registered persona name for the SDK route.                          |
+| `createSession`      | `ConnectOptions['createSession']`  | undefined | Request an application grant after Start and microphone approval.            |
+| `metadata`           | `Record<string, unknown>`          | undefined | Application metadata for the SDK route.                                      |
+| `onEnd`              | `() => void`                       | undefined | Called when the room ends.                                                   |
+| `onError`            | `(error: PersonaError) => void`    | undefined | Receives a typed error.                                                      |
+| `onTranscript`       | `(event: TranscriptEvent) => void` | undefined | Receives new or updated transcript segments.                                 |
+| `onFailover`         | `(event: Failover) => void`        | undefined | Receives provider switch events.                                             |
+| `onStateChange`      | `(state: SessionState) => void`    | undefined | Receives session state changes.                                              |
+| `onSpeaking`         | `(event: Speaking) => void`        | undefined | Receives speech activity by role.                                            |
+| `onInterrupt`        | `() => void`                       | undefined | Called when the user presses Interrupt.                                      |
+| `className`          | `string`                           | `''`      | Additional CSS classes.                                                      |
+| `labels`             | `Record<string, string>`           | `{}`      | Overrides named room labels for localization.                                |
+| `showTranscript`     | `boolean`                          | `true`    | Shows the transcript pane.                                                   |
+| `showProviderSwitch` | `boolean`                          | `true`    | Shows manual provider switching when available.                              |
+| `showInterrupt`      | `boolean`                          | `true`    | Shows the interrupt control.                                                 |
+| `initialInputMode`   | `InputMode`                        | undefined | Starts in the given mode, or follows the session configuration when omitted. |
 
-After a hard crash (SIGKILL or OOM) with `InMemoryStore`, live sessions run until their provider-side
-`max_session_seconds` cap. Use a persistent `SessionStore` for faster recovery.
+### `usePersonaSession()`
 
-The CLI loads `.env` from the current directory. Use `--env-file PATH` to select another file. Existing
-shell variables take precedence. Each command below reports skipped providers and exits with code 2 if
-neither API key is set. `kill-all` stops every SDK-owned session on the configured keys across all deployments.
+| Name             | Type                                                                                                                                                  | Initial value | Purpose                                                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `session`        | `PersonaSession \| null`                                                                                                                              | null          | Connected or connecting PersonaSession.                                                                                            |
+| `sessionId`      | `string \| null`                                                                                                                                      | null          | SDK ID when a session exists.                                                                                                      |
+| `state`          | `SessionState`                                                                                                                                        | idle          | Current connection state.                                                                                                          |
+| `provider`       | `"anam" \| "tavus" \| null`                                                                                                                           | null          | Active provider.                                                                                                                   |
+| `error`          | `PersonaError \| null`                                                                                                                                | null          | Latest typed error.                                                                                                                |
+| `speaking`       | `boolean`                                                                                                                                             | false         | Whether the avatar is speaking.                                                                                                    |
+| `failover`       | `{ from: string; to: string; reason: string; manual: boolean; } \| null`                                                                              | null          | Latest provider switch event.                                                                                                      |
+| `startedAt`      | `number \| null`                                                                                                                                      | null          | Session start timestamp in milliseconds.                                                                                           |
+| `endedAt`        | `number \| null`                                                                                                                                      | null          | Session end timestamp in milliseconds.                                                                                             |
+| `usedProviders`  | `("anam" \| "tavus")[]`                                                                                                                               | []            | Providers used in the current session.                                                                                             |
+| `connect`        | `(persona?: string \| SessionConnectOptions, metadata?: Record<string, unknown>, container?: HTMLElement, options?: ConnectOptions) => Promise<void>` | —             | Connect with an options object or registered persona name. The remaining positional arguments support the registered-persona form. |
+| `end`            | `() => Promise<void>`                                                                                                                                 | —             | End the current session.                                                                                                           |
+| `switchProvider` | `(target?: Provider) => Promise<void>`                                                                                                                | —             | Request a manual provider switch.                                                                                                  |
+| `onStateChange`  | `(listener: Listener<SessionState>) => () => void`                                                                                                    | —             | Subscribe to state changes and return an unsubscribe function.                                                                     |
+| `onTranscript`   | `(listener: Listener<TranscriptEvent>) => () => void`                                                                                                 | —             | Subscribe to transcript segments and return an unsubscribe function.                                                               |
+| `onFailover`     | `(listener: Listener<Failover>) => () => void`                                                                                                        | —             | Subscribe to provider switches and return an unsubscribe function.                                                                 |
+| `onSpeaking`     | `(listener: Listener<Speaking>) => () => void`                                                                                                        | —             | Subscribe to speaking state and return an unsubscribe function.                                                                    |
+| `onError`        | `(listener: Listener<PersonaError>) => () => void`                                                                                                    | —             | Subscribe to typed errors and return an unsubscribe function.                                                                      |
 
-```sh
-ixylor-persona status            # count of open sessions created by this SDK, per provider
-ixylor-persona list              # list them
-ixylor-persona kill-all          # end them (asks for confirmation)
-ixylor-persona kill-all --yes    # end them without asking (scripts and CI)
-```
+### Hook connect options
 
-## Run the demo
+| Name            | Type                                                       | Default   | Purpose                                          |
+| --------------- | ---------------------------------------------------------- | --------- | ------------------------------------------------ |
+| `createSession` | `(options: { inputMode?: InputMode }) => Promise<unknown>` | undefined | Callback to obtain the grant from your endpoint. |
+| `inputMode`     | `InputMode`                                                | undefined | Initial interaction mode.                        |
+| `devices`       | `{ mic?: string; camera?: string; speaker?: string }`      | undefined | Selected mic, camera and speaker IDs.            |
+| `persona`       | `string`                                                   | undefined | Registered persona name.                         |
+| `metadata`      | `Record<string, unknown>`                                  | undefined | Application metadata for the SDK route.          |
+| `container`     | `HTMLElement`                                              | undefined | Host element for provider media.                 |
 
-[`examples/fastapi-server`](https://github.com/ixylor/persona/tree/main/examples/fastapi-server) and
-[`examples/nextjs-app`](https://github.com/ixylor/persona/tree/main/examples/nextjs-app) are standalone apps that
-install the published packages, so you can copy them out of the repo. The demo starts real provider sessions,
-which are billed, so it is capped: one session at a time, five session starts per minute per address and five
-minutes per session.
+### `useTranscript()`
 
-1. Copy the two example folders and install them: `pip install -r requirements.txt` in the server folder,
-   `npm install` in the web folder.
-2. Expose port 8000 with an HTTPS tunnel and fill in `.env` next to `app.py` from
-   [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example): the provider keys, the brain and
-   webhook secrets, `PERSONA_PUBLIC_BASE_URL` (the tunnel URL) and `PERSONA_DEMO_ACCESS_KEY` (the page asks for it).
-3. Start the server with `PERSONA_MODE=fake` for the first setup so the tunnel can reach health.
-   Register the provider resources and save the printed IDs (`ANAM_LLM_ID`, `TAVUS_PAL_ID`) in `.env`:
-   `ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel-url`.
-4. Restart the server in real mode with `uvicorn app:app --port 8000` and start the web app with `npm run dev`, then open
-   <http://localhost:3000>.
-5. Afterwards, `ixylor-persona list` should show no open sessions.
+Returns `TranscriptEvent[]`, initially empty, with ordered partial and final captions.
 
-Each example's README has the details.
+### `useMediaPermissions()`
 
-## Runtime personas
+| Name          | Type                                                                          | Initial value      | Purpose                                                                  |
+| ------------- | ----------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------ |
+| `permissions` | `MediaPermissions`                                                            | audio/video prompt | Current audio and video permission status.                               |
+| `request`     | `(options: { audio: boolean; video: boolean; }) => Promise<MediaPermissions>` | —                  | Ask the browser for audio and/or video permission and return the result. |
 
-In your authenticated endpoint, call `build_persona(prompt=..., anam=AnamSettings(...))`
-with settings from an allow-list or your database. Call
-`await server.create_session(persona, user_id=...)` and return `grant.model_dump(mode="json")`.
-Map `SessionStartError` with `HTTPException(e.http_status, e.to_dict())`. The SDK validates
-the provider order and brain before billable startup. Call
-`await server.validate_persona(persona, check="strict")` to validate a saved draft.
+### `useDevices()`
 
-Wire your endpoint to `PersonaRoom` with `createSession={() => fetch(...)}`, or pass a
-successful grant to `client.connect({ grant })`. Keep the SDK router and lifespan mounted.
-The SDK start route still accepts a registered persona name.
-[Runtime personas guide](https://ixylor-persona.vercel.app/docs/runtime-personas)
+| Name                 | Type                                                                          | Initial value      | Purpose                                                 |
+| -------------------- | ----------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------- |
+| `microphones`        | `MediaDeviceInfo[]`                                                           | []                 | Available audio input devices.                          |
+| `cameras`            | `MediaDeviceInfo[]`                                                           | []                 | Available video input devices.                          |
+| `speakers`           | `MediaDeviceInfo[]`                                                           | []                 | Available audio output devices.                         |
+| `selected`           | `{ mic: string; camera: string; speaker: string; }`                           | Empty IDs          | IDs for the chosen mic, camera and speaker.             |
+| `permission`         | `MediaPermissions`                                                            | audio/video prompt | Permission status from the last request.                |
+| `requestPermissions` | `(options: { audio: boolean; video: boolean; }) => Promise<MediaPermissions>` | —                  | Request audio and/or video and refresh the device list. |
+| `setMic`             | `(id: string) => Promise<void>`                                               | —                  | Choose the mic ID and update a live session.            |
+| `setCamera`          | `(id: string) => Promise<void>`                                               | —                  | Choose the camera ID and update a live session.         |
+| `setSpeaker`         | `(id: string) => Promise<void>`                                               | —                  | Choose the speaker ID and update a live session.        |
 
-## Development
+### `usePushToTalk(options = {})` options
 
-```sh
-# Python (from packages/python)
-uv run pytest -q --cov=ixylor_persona --cov-branch --cov-fail-under=95
-uv run ruff check . && uv run ruff format --check . && uv run mypy
+| Name      | Type      | Default   | Purpose                                     |
+| --------- | --------- | --------- | ------------------------------------------- |
+| `key`     | `string`  | `'Space'` | KeyboardEvent.code for a push-to-talk hold. |
+| `enabled` | `boolean` | true      | Enable the keyboard hold behavior.          |
 
-# JavaScript (from the repo root)
-npm run build && npm run lint && npm run typecheck && npm run test:coverage && npm run e2e
-```
+### `usePushToTalk()`
 
-Provider calls are mocked in every test; nothing in the test suites talks to Anam or Tavus. Inside the repo the
-examples run against the local packages (npm workspaces and `uv run --project ../../packages/python`); see
-[CONTRIBUTING.md](https://github.com/ixylor/persona/blob/main/CONTRIBUTING.md).
+| Name          | Type                                                                                                                                                                                                                                                                                                                                                                                                                     | Initial value         | Purpose                                                |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ------------------------------------------------------ |
+| `pressed`     | `boolean`                                                                                                                                                                                                                                                                                                                                                                                                                | false                 | Whether the talk button is held.                       |
+| `turn`        | `TurnEvent \| null`                                                                                                                                                                                                                                                                                                                                                                                                      | null                  | Most recent turn event.                                |
+| `missed`      | `boolean`                                                                                                                                                                                                                                                                                                                                                                                                                | false                 | Brief indication that the hold captured no speech.     |
+| `available`   | `boolean`                                                                                                                                                                                                                                                                                                                                                                                                                | true before a session | Whether a hold can start.                              |
+| `press`       | `() => void`                                                                                                                                                                                                                                                                                                                                                                                                             | —                     | Begin a manual hold.                                   |
+| `release`     | `() => void`                                                                                                                                                                                                                                                                                                                                                                                                             | —                     | Release a manual hold.                                 |
+| `cancel`      | `() => void`                                                                                                                                                                                                                                                                                                                                                                                                             | —                     | Discard the active hold.                               |
+| `buttonProps` | `{ 'aria-pressed': boolean; 'data-psdk-talk': string; onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void; onBlur: () => void; onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void; onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void; onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void; onKeyUp: (event: ReactKeyboardEvent<HTMLButtonElement>) => void; }` | —                     | Spread these ARIA and input event props onto a button. |
 
-## Releases
+<!-- END GENERATED TS API -->
 
-See [GitHub Releases](https://github.com/ixylor/persona/releases) for changes in each version.
+## Going to production
 
-## License
+- Serve over HTTPS and forward the authenticated Start request and SDK routes to the FastAPI backend. Run one worker with the default backend store.
+- Enforce limits on the server and keep the room's `createSession` callback tied to Start and microphone permission.
+- Keep End accessible in custom controls and display failures or pending cleanup. Use the SDK watchdog and provider caps for abandoned sessions.
 
-[MIT](LICENSE) © Vikas Patel
+[React guide](https://ixylor-persona.vercel.app/docs/react) · [Custom endpoints](https://ixylor-persona.vercel.app/docs/runtime-personas) · [Cost safety](https://ixylor-persona.vercel.app/docs/cost-safety)

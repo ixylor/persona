@@ -13,9 +13,9 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, SkipValidation
+from pydantic import BaseModel, Field, SkipValidation
 
-from ._errors import SessionStartError
+from ._errors import PersonaConfigError, SessionStartError
 from .brains import FallbackBrain
 from .brains.registry import _validate_brain_env_order
 from .config import Persona, ProviderName
@@ -29,6 +29,12 @@ _CacheKey = tuple[str, ...]
 _log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _ValidationWarning:
+    provider: ProviderName
+    code: Literal["preflight_unavailable"]
+
+
 class ValidationReport(BaseModel):
     """Successful pre-flight result or a report that checks were explicitly skipped."""
 
@@ -36,6 +42,7 @@ class ValidationReport(BaseModel):
     check: _Check
     providers: list[SkipValidation[ProviderName]]
     primary_llm: str | None = None
+    warnings: list[_ValidationWarning] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -44,10 +51,11 @@ class _Resource:
     kind: str
     identifier: str
     field: str
+    require_sdk_url: bool = False
 
     @property
     def key(self) -> _CacheKey:
-        return self.provider, self.kind, self.identifier
+        return self.provider, self.kind, self.identifier, str(self.require_sdk_url)
 
     def error(self, suffix: str, message: str) -> SessionStartError:
         return SessionStartError(
@@ -59,14 +67,21 @@ class _Resource:
 
 
 async def _parallel(*checks: Awaitable[None]) -> None:
-    tasks = [asyncio.ensure_future(check) for check in checks]
-    try:
-        await asyncio.gather(*tasks)
-    finally:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(*checks, return_exceptions=True)
+    failures = [result for result in results if isinstance(result, BaseException)]
+    if failures:
+        # A definitive error wins over a transient failure from a parallel GET.
+        for error in failures:
+            if isinstance(error, PersonaConfigError):
+                raise error
+        raise next(
+            (
+                error
+                for error in failures
+                if isinstance(error, SessionStartError) and error.http_status == 422
+            ),
+            failures[0],
+        )
 
 
 class _Preflight:
@@ -101,10 +116,21 @@ class _Preflight:
             http_status=503,
         )
 
-    async def _id(self, resource: _Resource, get: Callable[[], Awaitable[httpx.Response]]) -> None:
+    async def _id(
+        self,
+        resource: _Resource,
+        get: Callable[[], Awaitable[httpx.Response]],
+        *,
+        deadline: float | None = None,
+    ) -> None:
         if self._hit(resource.key):
             return
-        response = await get()
+        if deadline is None:
+            deadline = self._deadline()
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("Pre-flight deadline reached")
+        async with asyncio.timeout_at(deadline):
+            response = await get()
         if response.status_code == 404 or (
             resource.provider == "tavus" and response.status_code == 400
         ):
@@ -116,7 +142,7 @@ class _Preflight:
                 raise ValueError("Missing Tavus face status")
             if data["status"] != "completed":
                 raise resource.error("not_ready", "The Tavus face is still unavailable.")
-        elif resource.kind == "llm":
+        elif resource.kind == "llm" and resource.require_sdk_url:
             data = response.json()
             urls = data.get("urls") if isinstance(data, dict) else None
             if (
@@ -130,48 +156,78 @@ class _Preflight:
                 raise resource.error(
                     "foreign", "The Anam LLM does not use this deployment's brain."
                 )
-        elif resource.kind == "pal" and _pal_brain_url(response.json()) != self._base + "/brain/v1":
+        elif (
+            resource.kind == "pal"
+            and resource.require_sdk_url
+            and (_pal_brain_url(response.json()) != self._base + "/brain/v1")
+        ):
             raise resource.error("foreign", "The Tavus PAL does not use this deployment's brain.")
         self._remember(resource.key, 600)
+
+    def _deadline(self) -> float:
+        return asyncio.get_running_loop().time() + self._timeout
 
     async def _anam(self, adapter: AnamAdapter, persona: Persona) -> None:
         cfg = persona.providers.anam
         assert cfg is not None  # The effective order requires this provider block.
+        sdk = persona._brain_mode("anam") == "sdk"
+        deadline = self._deadline()
 
         async def check(kind: str, plural: str, identifier: str, field: str) -> None:
             await self._id(
-                _Resource("anam", kind, identifier, field),
+                _Resource("anam", kind, identifier, field, sdk and kind == "llm"),
                 lambda: adapter._check_id(plural, identifier),
+                deadline=deadline,
             )
 
+        if not sdk and cfg.persona_id:
+            checks = [check("persona", "personas", cfg.persona_id, "providers.anam.persona_id")]
+            if cfg.avatar_id:
+                checks.append(check("avatar", "avatars", cfg.avatar_id, "providers.anam.avatar_id"))
+            if cfg.voice_id:
+                checks.append(check("voice", "voices", cfg.voice_id, "providers.anam.voice_id"))
+            await _parallel(*checks)
+            return
+        assert cfg.avatar_id and cfg.voice_id  # Required for ephemeral personas.
+        llm_id = adapter._llm_id if sdk else cfg.llm_id
+        assert llm_id  # Server readiness requires the effective LLM ID.
         await _parallel(
             check("avatar", "avatars", cfg.avatar_id, "providers.anam.avatar_id"),
             check("voice", "voices", cfg.voice_id, "providers.anam.voice_id"),
-            check("llm", "llms", adapter._llm_id, "ANAM_LLM_ID"),
+            check("llm", "llms", llm_id, "ANAM_LLM_ID" if sdk else "providers.anam.llm_id"),
         )
 
     async def _tavus(self, adapter: TavusAdapter, persona: Persona, check: _Check) -> str | None:
         cfg = persona.providers.tavus
         assert cfg is not None  # The effective order requires this provider block.
         face = _Resource("tavus", "face", cfg.face_id, "providers.tavus.face_id")
-        await self._id(face, lambda: adapter._get_face(cfg.face_id))
+        sdk = persona._brain_mode("tavus") == "sdk"
         runtime = adapter._needs_runtime_pal(persona)
+        deadline = self._deadline()
         field = "providers.tavus.pal_id" if cfg.pal_id or runtime else "TAVUS_PAL_ID"
 
         async def verify(pal_id: str) -> None:
             await self._id(
-                _Resource("tavus", "pal", pal_id, field), lambda: adapter._get_pal(pal_id)
+                _Resource("tavus", "pal", pal_id, field, sdk),
+                lambda: adapter._get_pal(pal_id),
+                deadline=None if runtime else deadline,
             )
+
+        async def verify_face() -> None:
+            await self._id(face, lambda: adapter._get_face(cfg.face_id), deadline=deadline)
 
         pal_id: str | None
         if runtime:
-            pal_id = await adapter._runtime_pal(cfg, verify=verify)
+            await verify_face()
+            async with asyncio.timeout_at(deadline):
+                pal_id = await adapter._runtime_pal(cfg, verify=verify)
         else:
             pal_id = cfg.pal_id or adapter._default_pal_id
             assert pal_id is not None  # The deployment default or explicit PAL is required.
-            await verify(pal_id)
+            await _parallel(verify_face(), verify(pal_id))
         if check == "strict":
-            response = await adapter._test_conversation(cfg.face_id, pal_id)
+            async with asyncio.timeout_at(deadline):
+                response = await adapter._test_conversation(cfg.face_id, pal_id)
             if response.status_code in (400, 404, 422):
                 raise SessionStartError(
                     "tavus_combination_invalid",
@@ -181,22 +237,6 @@ class _Preflight:
                 )
             response.raise_for_status()
         return pal_id if runtime else None
-
-    async def _provider(
-        self, name: ProviderName, adapter: ProviderAdapter, persona: Persona, check: _Check
-    ) -> str | None:
-        try:
-            if isinstance(adapter, AnamAdapter):
-                await self._anam(adapter, persona)
-            elif isinstance(adapter, TavusAdapter):
-                return await self._tavus(adapter, persona, check)
-        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-            _log.warning(
-                "preflight.provider_failed",
-                extra={"provider": name, "error_class": type(exc).__name__},
-            )
-            raise self._unavailable(name) from None
-        return None
 
     async def run(
         self,
@@ -208,13 +248,19 @@ class _Preflight:
     ) -> tuple[ValidationReport, str | None]:
         order = persona.failover.order
         assert order is not None  # Persona preparation resolves the effective order.
-        llms = (persona.brain.order or brain._order) if isinstance(brain, FallbackBrain) else ()
+        llms = (
+            (persona.brain.order or brain._order)
+            if persona._uses_sdk_brain() and isinstance(brain, FallbackBrain)
+            else ()
+        )
         primary = llms[0] if llms else None
         report = ValidationReport(check=check, providers=order, primary_llm=primary)
         if check == "none":
             return report, None
 
         async def brain_ready() -> None:
+            if not persona._uses_sdk_brain():
+                return
             for llm in llms:
                 if env_brain:
                     try:
@@ -235,7 +281,7 @@ class _Preflight:
                 "preflight-" + uuid.uuid4().hex,
                 [],
                 {},
-                order[0],
+                next(name for name in order if persona._brain_mode(name) == "sdk"),
             )
             try:
                 async with asyncio.timeout(self._timeout * 0.9):
@@ -245,34 +291,47 @@ class _Preflight:
                     "preflight.brain_failed",
                     extra={"llm": primary, "error_class": type(exc).__name__},
                 )
-                raise _brain_error(primary) from None
+                raise _brain_error(primary, http_status=503) from None
             self._remember(key, 180)
 
         runtime_pal_id: str | None = None
 
         async def provider_ready(name: ProviderName) -> None:
             nonlocal runtime_pal_id
-            if pal_id := await self._provider(name, adapters[name], persona, check):
-                runtime_pal_id = pal_id
-
-        try:
-            async with asyncio.timeout(self._timeout):
-                await _parallel(
-                    brain_ready(),
-                    *(provider_ready(name) for name in order),
+            adapter = adapters[name]
+            try:
+                if isinstance(adapter, AnamAdapter):
+                    await self._anam(adapter, persona)
+                elif isinstance(adapter, TavusAdapter):
+                    runtime_pal_id = await self._tavus(adapter, persona, check)
+            except (httpx.HTTPError, ValueError, TimeoutError) as exc:
+                primary_provider = name == order[0]
+                event = (
+                    "preflight.provider_failed"
+                    if primary_provider
+                    else "preflight.fallback_skipped"
                 )
-        except TimeoutError:
-            raise self._unavailable() from None
+                _log.warning(
+                    event,
+                    extra={"event": event, "provider": name, "error_class": type(exc).__name__},
+                )
+                if primary_provider:
+                    raise self._unavailable(name) from None
+                report.warnings.append(_ValidationWarning(name, "preflight_unavailable"))
+
+        await _parallel(brain_ready(), *(provider_ready(name) for name in order))
+        skipped = {warning.provider for warning in report.warnings}
+        report.providers = [name for name in order if name not in skipped]
         return report, runtime_pal_id
 
 
-def _brain_error(name: str | None) -> SessionStartError:
+def _brain_error(name: str | None, *, http_status: int = 422) -> SessionStartError:
     name = name[:64] if name else None
     message = f"Brain {name!r} is unavailable." if name else "The custom brain is unavailable."
     return SessionStartError(
         "brain_unavailable",
         message,
         field="brain.order",
-        http_status=503,
+        http_status=http_status,
         details=[{"llm": name}] if name else None,
     )

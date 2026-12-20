@@ -45,24 +45,24 @@ export function useStartCoach(container: HTMLElement, mic: string) {
 
 ## PersonaRoom
 
-| Prop                 | Type                                         | Default  | Purpose                                                                |
-| -------------------- | -------------------------------------------- | -------- | ---------------------------------------------------------------------- |
-| `persona`            | `string`                                     | Unset    | Registered persona name for the SDK start route. |
-| `createSession`      | `(options: { inputMode?: InputMode }) => Promise<unknown>`                    | Unset    | Start callback returning the customer API Response or decoded JSON. [Runtime personas](/docs/runtime-personas) |
-| `metadata`           | `Record<string, unknown>`                    | Unset    | Application metadata sent to the SDK start route.                |
-| `initialInputMode`   | `InputMode`                                  | Unset    | Override the persona's initial mode.                                   |
-| `className`          | `string`                                     | `""`     | Extra class on the room root.                                          |
-| `labels`             | `Record<string, string>`                     | `{}`     | Override `title`, `waiting`, `missed`, `listening` and `sending` text. |
-| `showTranscript`     | `boolean`                                    | `true`   | Show the collapsible transcript.                                       |
-| `showProviderSwitch` | `boolean`                                    | `true`   | Show the provider switch control when applicable.                      |
-| `showInterrupt`      | `boolean`                                    | `true`   | Show the interrupt control.                                            |
-| `onEnd`              | `() => void`                                 | Unset    | Called after the room ends the session through its end control.        |
-| `onError`            | `(error: PersonaError) => void`              | Unset    | Receive a browser SDK error.                                           |
-| `onTranscript`       | `(event: TranscriptEvent) => void`           | Unset    | Receive captions and final turns.                                      |
-| `onFailover`         | `(event: SessionEvents['failover']) => void` | Unset    | Receive provider switch details.                                       |
-| `onStateChange`      | `(state: SessionState) => void`              | Unset    | Receive state changes.                                                 |
-| `onSpeaking`         | `(event: SessionEvents['speaking']) => void` | Unset    | Receive user and avatar speech activity.                               |
-| `onInterrupt`        | `() => void`                                 | Unset    | Called when the room's interrupt control is used.                      |
+| Prop                 | Type                                                       | Default | Purpose                                                                                                        |
+| -------------------- | ---------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `persona`            | `string`                                                   | Unset   | Registered persona name for the SDK start route.                                                               |
+| `createSession`      | `(options: { inputMode?: InputMode }) => Promise<unknown>` | Unset   | Start callback returning the customer API Response or decoded JSON. [Runtime personas](/docs/runtime-personas) |
+| `metadata`           | `Record<string, unknown>`                                  | Unset   | Application metadata sent to the SDK start route.                                                              |
+| `initialInputMode`   | `InputMode`                                                | Unset   | Override the persona's initial mode.                                                                           |
+| `className`          | `string`                                                   | `""`    | Extra class on the room root.                                                                                  |
+| `labels`             | `Record<string, string>`                                   | `{}`    | Override `title`, `waiting`, `missed`, `listening` and `sending` text.                                         |
+| `showTranscript`     | `boolean`                                                  | `true`  | Show the collapsible transcript.                                                                               |
+| `showProviderSwitch` | `boolean`                                                  | `true`  | Show the provider switch control when applicable.                                                              |
+| `showInterrupt`      | `boolean`                                                  | `true`  | Show the interrupt control.                                                                                    |
+| `onEnd`              | `() => void`                                               | Unset   | Called after the room ends the session through its end control.                                                |
+| `onError`            | `(error: PersonaError) => void`                            | Unset   | Receive a browser SDK error.                                                                                   |
+| `onTranscript`       | `(event: TranscriptEvent) => void`                         | Unset   | Receive captions and final turns.                                                                              |
+| `onFailover`         | `(event: SessionEvents['failover']) => void`               | Unset   | Receive provider switch details.                                                                               |
+| `onStateChange`      | `(state: SessionState) => void`                            | Unset   | Receive state changes.                                                                                         |
+| `onSpeaking`         | `(event: SessionEvents['speaking']) => void`               | Unset   | Receive user and avatar speech activity.                                                                       |
+| `onInterrupt`        | `() => void`                                               | Unset   | Called when the room's interrupt control is used.                                                              |
 
 ## Exported hooks
 
@@ -75,6 +75,8 @@ export function useStartCoach(container: HTMLElement, mic: string) {
 | `useMediaPermissions()`           | `permissions` with `audio` and `video` status, plus `request({ audio, video })`.                                                                                                                                                                                                                                     |
 | `useDevices()`                    | `microphones`, `cameras`, `speakers`, `selected` IDs, `permission`, `requestPermissions` and setters `setMic`, `setCamera` and `setSpeaker`. Pass prejoin IDs into `connect` when building your own room.                                                                                                            |
 | `usePushToTalk({ key, enabled })` | `pressed`, latest `turn`, `missed`, `available`, `press`, `release`, `cancel` and `buttonProps` for a semantic talk button. The options default to `key: 'Space'` and `enabled: true`.                                                                                                                               |
+
+[Complete React props and hook reference](https://github.com/ixylor/persona/tree/main/packages/react#api-reference)
 
 ## Theme and accessibility
 

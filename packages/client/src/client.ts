@@ -94,8 +94,8 @@ export class PersonaClient {
     };
   }
   /**
-   * Create and connect a new persona session. The microphone is acquired before the server
-   * creates a (billable) provider session, so an ignored or denied prompt creates nothing.
+   * Create and connect a persona session. With `createSession` or `persona`, the server creates
+   * the session after microphone permission. A supplied grant starts heartbeating immediately.
    * Aborting `signal` rejects with code `aborted` and ends any session already created.
    *
    * One connect at a time: a call made while another is in flight returns that same promise
@@ -126,52 +126,61 @@ export class PersonaClient {
         this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
       });
     };
+    const open = (grant: SessionGrant, heartbeatImmediately = false): PersonaSession =>
+      new PersonaSession(
+        grant,
+        this.api,
+        this.factories,
+        this.devices,
+        this.clock,
+        options.container,
+        this.logger,
+        options.devices,
+        options.inputMode,
+        heartbeatImmediately,
+      );
+    let session: PersonaSession | undefined;
     let acquired = false;
     try {
       if (signal?.aborted) throw aborted();
+      if (provided) session = open(provided, true);
       acquired = await this.acquireMicrophone(signal, options.devices?.mic);
       if (signal?.aborted) throw aborted();
     } catch (cause) {
       if (acquired) this.devices.stop();
-      if (provided) disposeGrant(provided);
+      if (session) {
+        void session.end().catch((cleanup: unknown) => {
+          this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+        });
+      } else if (provided) disposeGrant(provided);
       throw cause;
     }
     const createSession = options.createSession;
-    const creating = provided
-      ? Promise.resolve(provided)
-      : createSession
+    let grant = provided;
+    if (!grant) {
+      const creating = createSession
         ? Promise.resolve()
             .then(() => createSession({ inputMode: options.inputMode }))
             .then(customerGrant)
         : this.api.create(options.persona, options.metadata, options.inputMode);
-    let grant: SessionGrant;
-    try {
-      grant = await untilAborted(creating, signal);
-    } catch (cause) {
-      if (acquired) this.devices.stop();
-      if (signal?.aborted) {
-        // The server may still create the session: end it as soon as its id is known.
-        creating.then(disposeGrant).catch((cleanup: unknown) => {
-          this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
-        });
-        throw aborted();
+      try {
+        grant = await untilAborted(creating, signal);
+      } catch (cause) {
+        if (acquired) this.devices.stop();
+        if (signal?.aborted) {
+          // The server may still create the session: end it as soon as its id is known.
+          creating.then(disposeGrant).catch((cleanup: unknown) => {
+            this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+          });
+          throw aborted();
+        }
+        throw cause;
       }
-      throw cause;
     }
     this.logger.info('session.created', { session_id: grant.session_id, provider: grant.provider });
-    const session = new PersonaSession(
-      grant,
-      this.api,
-      this.factories,
-      this.devices,
-      this.clock,
-      options.container,
-      this.logger,
-      options.devices,
-      options.inputMode,
-    );
+    const active = session ?? open(grant);
     try {
-      options.onSession?.(session);
+      options.onSession?.(active);
     } catch (cause) {
       this.logger.error('session.observer_failed', {
         session_id: grant.session_id,
@@ -179,7 +188,7 @@ export class PersonaClient {
       });
     }
     const onAbort = (): void => {
-      void session.end().catch((cause: unknown) => {
+      void active.end().catch((cause: unknown) => {
         this.logger.warn('session.abort_cleanup_failed', {
           session_id: grant.session_id,
           code: errorCode(cause),
@@ -188,13 +197,13 @@ export class PersonaClient {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await session.connect();
+      await active.connect();
       if (signal?.aborted) throw aborted();
     } catch (cause) {
       // The microphone this call opened must not stay on after a failed connect.
       if (acquired) this.devices.stop();
       // The connect failure is the error to report; a cleanup failure is logged.
-      await session.end().catch((cleanup: unknown) => {
+      await active.end().catch((cleanup: unknown) => {
         this.logger.warn('session.connect_cleanup_failed', {
           session_id: grant.session_id,
           code: errorCode(cleanup),
@@ -206,7 +215,7 @@ export class PersonaClient {
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }
-    return session;
+    return active;
   }
   /** Request the microphone unless already held; returns whether this call acquired it. */
   private async acquireMicrophone(signal?: AbortSignal, micId?: string): Promise<boolean> {
