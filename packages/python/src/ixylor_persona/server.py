@@ -24,13 +24,16 @@ from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ._builder import _persona_error
+from ._errors import PersonaConfigError, SessionStartError, _DeadlineReachedError
 from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
 from ._logging import _install_json_handler
+from ._preflight import ValidationReport, _brain_error, _Check, _Preflight
 from .brain import Brain, BrainRuns, handle_brain
 from .brains import FallbackBrain, LLMAdapter, brains_from_env
-from .brains.registry import _BUILTINS
+from .brains.registry import _BUILTINS, _validate_builtin_order
 from .config import (
     _MAX_SESSION_SECONDS,
     Persona,
@@ -49,13 +52,14 @@ from .models import (
     SessionEvent,
     SessionGrant,
     TranscriptTurn,
+    _AttemptGrant,
     utcnow,
 )
 from .providers.anam import ANAM_TOKEN_SECONDS
 from .providers.base import AmbiguousStartError, ProviderAdapter
 from .providers.registry import _PROVIDERS, _AdapterSettings
-from .providers.tavus import transcript_turns
-from .store import InMemoryStore, SessionStore
+from .providers.tavus import TavusAdapter, _PalStartCancelled, transcript_turns
+from .store import InMemoryStore, SessionStore, _TavusPalStore
 from .webhooks import verify_signature
 
 if TYPE_CHECKING:
@@ -93,6 +97,15 @@ _MAX_WEBHOOK_BYTES = 256 * 1024
 _T = TypeVar("_T")
 
 
+def _validate_server_secrets(brain: str, callback: str, tavus_configured: bool) -> None:
+    if not brain or not brain.strip():
+        raise ValueError("brain_secret must be a non-empty secret")
+    if tavus_configured and not callback.strip():
+        raise ValueError("tavus_callback_secret is required when Tavus is configured")
+    if len(callback.encode("utf-8")) > _CALLBACK_SECRET_MAX_BYTES:
+        raise ValueError("tavus_callback_secret must be 1..256 UTF-8 bytes")
+
+
 def _hash_token(token: str) -> str:
     """Return the stored form of a client capability token (SHA-256 hex)."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -101,10 +114,6 @@ def _hash_token(token: str) -> str:
 def _bearer(request: Request) -> str:
     scheme, _, value = request.headers.get("authorization", "").partition(" ")
     return value.strip() if scheme.lower() == "bearer" else ""
-
-
-class _DeadlineReachedError(Exception):
-    """The session's absolute deadline leaves too little time for a provider attempt."""
 
 
 class _BudgetExceededError(Exception):
@@ -143,19 +152,60 @@ class _SessionLocks:
                 self._entries[sid] = (lock, users - 1)
 
 
+def _session_input(field: str, message: str) -> SessionStartError:
+    return SessionStartError("invalid_session_input", message, field=field)
+
+
+def _metadata(value: object) -> dict[str, object]:
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping) or any(not isinstance(key, str) for key in value):
+        raise _session_input("metadata", "Metadata must be a JSON object.")
+    try:
+        encoded = json.dumps(
+            dict(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+    except (TypeError, ValueError, RecursionError):
+        raise _session_input("metadata", "Metadata must contain valid JSON values.") from None
+    if len(encoded) > 8192:
+        raise _session_input("metadata", "Metadata must fit in 8192 bytes of UTF-8 JSON.")
+    data: dict[str, object] = json.loads(encoded)
+    data.pop("auth", None)
+    return data
+
+
 class _Create(BaseModel):
-    persona: str
+    persona: str | None = None
     metadata: dict[str, object] = Field(default_factory=dict)
     input_mode: InputMode | None = None
-    """Initial input mode; the persona's ``input.mode`` when omitted. Set before the provider
-    starts, so a push-to-talk session never admits an uncommitted brain call."""
 
-    @field_validator("metadata")
+    @model_validator(mode="before")
     @classmethod
-    def _limit_metadata(cls, metadata: dict[str, object]) -> dict[str, object]:
-        if len(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode()) > 8192:
-            raise ValueError("metadata must fit in 8192 bytes of compact UTF-8 JSON")
-        return metadata
+    def _safe_input(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            raise HTTPException(
+                422, detail=_session_input("body", "Expected a JSON object.").to_dict()
+            )
+        if value.keys() - {"persona", "metadata", "input_mode"}:
+            raise HTTPException(
+                422, detail=_session_input("body", "Unknown session field.").to_dict()
+            )
+        try:
+            data = dict(value)
+            data["metadata"] = _metadata(value.get("metadata"))
+            _validate_mode(value.get("input_mode"))
+            if (name := value.get("persona")) is not None and (
+                not isinstance(name, str) or re.fullmatch(r"[a-z0-9-]+", name) is None
+            ):
+                raise _session_input("persona", "Expected a registered persona name.")
+        except SessionStartError as exc:
+            raise HTTPException(exc.http_status, detail=exc.to_dict()) from None
+        return data
+
+
+def _validate_mode(mode: object) -> None:
+    if mode is not None and mode not in ("hands_free", "push_to_talk"):
+        raise _session_input("input_mode", "Unknown input mode.")
 
 
 class _Failover(BaseModel):
@@ -234,6 +284,7 @@ class PersonaServer:
         brain_secret: str,
         tavus_callback_secret: str = "",
         anam_llm_id: str | None = None,
+        tavus_pal_id: str | None = None,
         anam_api_key_id: str | None = None,
         store: SessionStore | None = None,
         on_transcript: TranscriptHook | None = None,
@@ -250,6 +301,7 @@ class PersonaServer:
         dev_mode: bool = False,
         log_json: bool = False,
         clock: Callable[[], datetime] = utcnow,
+        preflight_timeout_seconds: float = 8,
     ) -> None:
         """Configure personas, provider adapters and routes.
 
@@ -259,6 +311,7 @@ class PersonaServer:
 
         ``max_switches_per_session`` limits manual switches. ``max_sessions_per_user``
         optionally limits concurrent sessions for each string ``user_id`` from ``authorize``.
+        ``tavus_pal_id`` supplies a deployment default for personas without an explicit PAL.
         """
         tavus_callback_secret = tavus_callback_secret or ""  # from_env passes None when unset
         keys = {"anam_api_key": anam_api_key, "tavus_api_key": tavus_api_key}
@@ -270,12 +323,18 @@ class PersonaServer:
         )
         self._default_order = _validate_provider_order(provider_order, self._available_providers)
         self._real_providers = adapters is None
+        self.store = store or InMemoryStore(clock=clock)
         self._adapter_settings = _AdapterSettings(
             public_base_url=public_base_url,
             prefix=prefix,
             brain_secret=brain_secret,
             tavus_callback_secret=tavus_callback_secret,
             anam_llm_id=anam_llm_id,
+            tavus_pal_id=tavus_pal_id,
+            pal_store=(
+                self.store if isinstance(self.store, _TavusPalStore) else InMemoryStore(clock=clock)
+            ),
+            clock=clock,
             anam_api_key_id=anam_api_key_id,
             http_client=http_client,
             dev_mode=dev_mode,
@@ -304,15 +363,16 @@ class PersonaServer:
         self._brain_idle = brain_idle_timeout_seconds
         self._persona_loader = persona_loader
         loaded_personas = _read_personas(personas, self._prepare_persona)
-        if not loaded_personas and persona_loader is None:
-            raise ValueError("personas: at least one persona is required")
         self.personas = {p.name: p for p in loaded_personas}
-        if not brain_secret or not brain_secret.strip():
-            raise ValueError("brain_secret must be a non-empty secret")
-        if tavus_api_key and adapters is None and not tavus_callback_secret.strip():
-            raise ValueError("tavus_callback_secret is required when Tavus is configured")
-        if len(tavus_callback_secret.encode("utf-8")) > _CALLBACK_SECRET_MAX_BYTES:
-            raise ValueError("tavus_callback_secret must be 1..256 UTF-8 bytes")
+        _validate_server_secrets(
+            brain_secret, tavus_callback_secret, bool(tavus_api_key and adapters is None)
+        )
+        if not math.isfinite(preflight_timeout_seconds) or preflight_timeout_seconds <= 0:
+            raise ValueError("preflight_timeout_seconds must be positive and finite")
+        self._preflight = _Preflight(
+            clock, preflight_timeout_seconds, public_base_url.rstrip(":/") + prefix
+        )
+        self._env_brain = False
         if brain_keepalive_seconds <= 0:
             raise ValueError("brain_keepalive_seconds must be positive")
         if heartbeat_timeout_seconds <= 0:
@@ -323,7 +383,6 @@ class PersonaServer:
             raise ValueError("max_switches_per_session must be at least 1")
         if max_sessions_per_user is not None and max_sessions_per_user < 1:
             raise ValueError("max_sessions_per_user must be at least 1")
-        self.store = store or InMemoryStore()
         self._secret = brain_secret.encode("utf-8")
         self._brain_clients = (self._brain,) if brains is None else tuple(brains.values())
         self._callback_secret = tavus_callback_secret
@@ -414,6 +473,7 @@ class PersonaServer:
             key = "PERSONA_" + setting.upper()
             if setting not in kwargs and key in os.environ:
                 settings[setting] = float(os.environ[key])
+        env_brain = False
         if brain is None:
             raw = os.getenv("PERSONA_BRAIN_ORDER")
             if raw is not None and "brain_order" not in kwargs:
@@ -424,15 +484,9 @@ class PersonaServer:
             if brains is None and (raw is not None or settings.get("brain_order") is not None):
                 requested = settings.get("brain_order")
                 if isinstance(requested, Sequence) and not isinstance(requested, str):
-                    for name in requested:
-                        if (
-                            isinstance(name, str)
-                            and (spec := _BUILTINS.get(name))
-                            and not spec.configured(os.environ)
-                        ):
-                            missing = [k for k in spec.required(os.environ) if not os.getenv(k)]
-                            raise ValueError(f"brain_order: {name} requires {', '.join(missing)}")
+                    _validate_builtin_order(requested, os.environ)
                 brains = brains_from_env()
+                env_brain = True
             if "PERSONA_BRAIN_EXHAUSTED_LINE" in os.environ:
                 options = kwargs.get("brain_options")
                 if isinstance(options, Mapping) or "brain_options" not in kwargs:
@@ -440,7 +494,9 @@ class PersonaServer:
                         "exhausted_line": os.environ["PERSONA_BRAIN_EXHAUSTED_LINE"],
                         **(options if isinstance(options, Mapping) else {}),
                     }
-        return cls(personas=personas, brain=brain, brains=brains, **settings)  # type: ignore[arg-type]
+        server = cls(personas=personas, brain=brain, brains=brains, **settings)  # type: ignore[arg-type]
+        server._env_brain = env_brain
+        return server
 
     def _prepare_persona(self, persona: Persona) -> Persona:
         for llm in persona.brain.order or ():
@@ -457,9 +513,13 @@ class PersonaServer:
 
     def set_persona(self, persona: Persona | Mapping[str, object]) -> Persona:
         """Validate and register a persona for new sessions, replacing any with the same name."""
-        validated = self._prepare_persona(Persona.model_validate(persona))
+        validated = self._prepare_persona(
+            Persona.model_validate(persona.model_dump(warnings=False))
+            if isinstance(persona, Persona)
+            else Persona.model_validate(persona)
+        )
         self.personas[validated.name] = validated
-        return validated
+        return validated.model_copy(deep=True)
 
     def remove_persona(self, name: str) -> bool:
         """Remove a registered persona and return whether it existed."""
@@ -469,28 +529,192 @@ class PersonaServer:
         if self._persona_loader is None:
             return None
         loaded = await asyncio.wait_for(self._persona_loader(name), HOOK_TIMEOUT_SECONDS)
+        # Another request or explicit registration may have filled the cache while we waited.
+        if registered := self.personas.get(name):
+            return self._session_config(registered, "ids")
         if loaded is None:
-            return self.personas.get(name)
+            return None
         persona = Persona.model_validate(loaded)
         if persona.name != name:
             raise ValueError("persona loader returned a different name")
-        # Another request or explicit registration may have filled the cache while we waited.
-        return self.personas.get(name) or self.set_persona(persona)
+        prepared = self._session_config(persona, "ids")
+        self.personas[name] = prepared.model_copy(deep=True)
+        return prepared
+
+    def _session_config(self, persona: Persona, check: _Check) -> Persona:
+        if check not in ("none", "ids", "strict"):
+            raise _session_input("check", 'Check must be "none", "ids", or "strict".')
+        if not isinstance(persona, Persona):
+            raise PersonaConfigError("persona", "Expected a validated Persona.")
+        try:
+            snapshot = Persona.model_validate(
+                persona.model_dump(warnings=False),
+                context={"injected_providers": self._available_providers - _PROVIDERS.keys()},
+            )
+        except ValidationError as exc:
+            raise _persona_error(exc) from None
+        for name in snapshot.brain.order or ():
+            if name not in self._brain_names:
+                raise _brain_error(name)
+        try:
+            resolved = _resolve_order(snapshot, self._default_order, self._available_providers)
+        except ValueError as exc:
+            raise PersonaConfigError(str(exc).split()[0].rstrip(":"), str(exc)) from None
+        for provider in resolved.failover.order or ():
+            if provider not in self._adapters:
+                raise PersonaConfigError("ANAM_LLM_ID", "Configure ANAM_LLM_ID.", provider)
+            if self._real_providers:
+                try:
+                    _PROVIDERS[provider].check_readiness(resolved, self._adapter_settings)
+                except ValueError:
+                    raise PersonaConfigError(
+                        "providers.tavus.pal_id",
+                        "Set a Tavus PAL on the persona or via TAVUS_PAL_ID.",
+                        provider,
+                    ) from None
+        return resolved
+
+    async def validate_persona(self, persona: Persona, check: _Check = "ids") -> ValidationReport:
+        """Validate a persona and its providers without starting a billable session.
+
+        Use "ids" for resource lookups, "strict" for additional Tavus and brain probes,
+        or "none" to skip remote checks for a trusted persona. Failures raise SessionStartError.
+        """
+        prepared = self._session_config(persona, check)
+        report, _ = await self._preflight.run(
+            prepared, check, self._adapters, self._brain, self._env_brain
+        )
+        return report
+
+    def _require_lifespan(self) -> None:
+        if self._loop_tasks and all(not task.done() for task in self._loop_tasks):
+            return
+        message = (
+            "Pass lifespan=server.lifespan to FastAPI or enter "
+            "server.lifespan(app) from your app's lifespan."
+        )
+        if not self._logged_not_started:
+            self._logged_not_started = True
+            _log.error(message, extra={"event": "server.not_started"})
+        raise SessionStartError("server_not_started", message, http_status=503)
+
+    async def create_session(
+        self,
+        persona: Persona,
+        *,
+        metadata: Mapping[str, object] | None = None,
+        user_id: str | None = None,
+        input_mode: InputMode | None = None,
+        check: _Check = "ids",
+    ) -> SessionGrant:
+        """Admit, validate and start a session from a customer-owned endpoint.
+
+        Pass trusted ``user_id`` from application auth for per-user limits. Metadata is a
+        JSON object up to 8192 UTF-8 bytes. Input mode defaults to the persona's setting.
+        Use ``check="strict"`` for extra provider probes or ``"none"`` for trusted personas.
+        Return ``grant.model_dump(mode="json")`` to the browser. Failures raise SessionStartError.
+        The SDK lifespan must be running.
+        """
+        _validate_mode(input_mode)
+        if user_id is not None and (
+            not isinstance(user_id, str) or not user_id.strip() or len(user_id) > 256
+        ):
+            raise _session_input("user_id", "Expected a nonblank user ID up to 256 characters.")
+        auth: dict[str, object] | None = {"user_id": user_id} if user_id is not None else None
+        return await self._create_session(
+            self._session_config(persona, check), _metadata(metadata), auth, input_mode, check
+        )
+
+    async def _create_session(
+        self,
+        persona: Persona,
+        metadata: dict[str, object],
+        auth: dict[str, object] | None,
+        input_mode: InputMode | None,
+        check: _Check,
+    ) -> SessionGrant:
+        self._require_lifespan()
+        sid = "ps_" + uuid.uuid4().hex[:26]
+        token = secrets.token_urlsafe(32)
+        order = persona.failover.order
+        assert order is not None  # Persona preparation resolves inherited orders.
+        now = self._clock()
+        session = Session(
+            sid,
+            persona,
+            order[0],
+            metadata,
+            auth=auth,
+            status="starting",
+            client_token_hash=_hash_token(token),
+            input_mode=input_mode or persona.input.mode,
+            created_at=now,
+            last_heartbeat_at=now,
+        )
+        async with self._locks.hold(sid):
+            if error := await self._admit(session):
+                raise SessionStartError(error, "The session limit was reached.", http_status=429)
+            self._log("session.created", session)
+            try:
+                _, runtime_pal_id = await self._preflight.run(
+                    persona, check, self._adapters, self._brain, self._env_brain
+                )
+                if runtime_pal_id is not None and persona.providers.tavus is not None:
+                    # Pin the verified PAL in this session's private snapshot for failover.
+                    persona.providers.tavus.pal_id = runtime_pal_id
+                session.deadline_at = self._clock() + timedelta(seconds=persona.max_session_seconds)
+                grant = await self._start_first(session, order, token)
+                self._notify(sid, "started")
+                return grant
+            except BaseException:
+                # The caller never received a capability. Keep any ambiguous attempt
+                # tracked, and release the reservation on all definite failures.
+                await self._persist_ended_start(session)
+                raise
+
+    async def _start_first(
+        self, session: Session, order: list[ProviderName], token: str
+    ) -> SessionGrant:
+        failures: list[dict[str, str]] = []
+        for provider in order:
+            try:
+                return await self._start(session, provider, token)
+            except _BudgetExceededError:
+                raise SessionStartError(
+                    "budget_exceeded", "The session limit was reached.", http_status=429
+                ) from None
+            except SessionStartError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - classify provider failures
+                kind = self._adapters[provider].classify_error(exc)
+                failures.append({"provider": provider, "code": kind})
+                self._log(
+                    "provider.start.failed",
+                    session,
+                    provider=provider,
+                    level=logging.WARNING,
+                    error_class=type(exc).__name__,
+                )
+        raise SessionStartError(
+            "providers_failed",
+            "No provider could start the session.",
+            details=failures,
+            http_status=502,
+        )
 
     def _routes(self) -> None:
         router = self.router
 
+        @router.get("/health")
+        async def health() -> dict[str, bool]:
+            return {"ok": True}
+
         @router.post("/sessions", response_model=None)
         async def create(payload: _Create, request: Request) -> dict[str, object] | JSONResponse:
-            if not self._loop_tasks or any(task.done() for task in self._loop_tasks):
-                message = (
-                    "Pass lifespan=server.lifespan to FastAPI or enter "
-                    "server.lifespan(app) from your app's lifespan."
-                )
-                if not self._logged_not_started:
-                    self._logged_not_started = True
-                    _log.error(message, extra={"event": "server.not_started"})
-                return JSONResponse({"error": "server_not_started", "message": message}, 503)
+            try:
+                self._require_lifespan()
+            except SessionStartError as exc:
+                return JSONResponse(exc.to_dict(), exc.http_status)
             try:
                 auth = (
                     await asyncio.wait_for(self._authorize(request), HOOK_TIMEOUT_SECONDS)
@@ -502,70 +726,54 @@ class PersonaServer:
                 return JSONResponse({"error": "authorize_timeout"}, status_code=503)
             if auth is None:
                 raise HTTPException(401, detail={"error": "unauthorized"})
-            persona = self.personas.get(payload.persona)
+            if payload.persona is None:
+                return JSONResponse({"error": "persona_required"}, status_code=422)
+            try:
+                registered = self.personas.get(payload.persona)
+                persona = (
+                    self._session_config(registered, "ids")
+                    if registered is not None
+                    else await self._load_persona(payload.persona)
+                )
+            except SessionStartError as exc:
+                return JSONResponse(exc.to_dict(), exc.http_status)
+            except Exception as exc:  # noqa: BLE001 - isolate application hooks
+                self._log_failure("persona.loader.failed", exc)
+                return JSONResponse({"error": "persona_unavailable"}, status_code=503)
             if persona is None:
-                try:
-                    persona = await self._load_persona(payload.persona)
-                except Exception as exc:  # noqa: BLE001 - isolate application loaders
-                    self._log_failure("persona.loader.failed", exc)
-                    return JSONResponse({"error": "persona_unavailable"}, status_code=503)
-                if persona is None:
-                    raise HTTPException(404, detail={"error": "persona_not_found"})
-            sid = "ps_" + uuid.uuid4().hex[:26]
-            metadata = {k: v for k, v in payload.metadata.items() if k != "auth"}
-            token = secrets.token_urlsafe(32)
-            order = persona.failover.order
-            assert order is not None  # Registration resolves inherited orders.
-            session = Session(
-                sid,
-                persona,
-                order[0],
-                metadata,
-                auth=deepcopy(dict(auth)) if self._authorize else None,
-            )
-            session.client_token_hash = _hash_token(token)
-            session.input_mode = payload.input_mode or persona.input.mode
-            session.status = "starting"
-            now = self._clock()
-            session.created_at = session.last_heartbeat_at = now
-            session.deadline_at = now + timedelta(seconds=persona.max_session_seconds)
-            # Hold the session lock while the provider starts, so the watchdog and /end
-            # wait for the start and then act on the provider session it created.
-            async with self._locks.hold(sid):
-                if error := await self._admit(session):
-                    return JSONResponse({"error": error}, status_code=429)
-                self._log("session.created", session)
-                failures: list[dict[str, str]] = []
-                try:
-                    for provider in order:
-                        try:
-                            grant = await self._start(session, provider)
-                        except _BudgetExceededError:
-                            await self._end_unstarted(session)
-                            return JSONResponse({"error": "budget_exceeded"}, status_code=429)
-                        except Exception as exc:  # noqa: BLE001 - classify provider failures
-                            kind = self._adapters[provider].classify_error(exc)
-                            failures.append({"provider": provider, "code": kind})
-                            self._log(
-                                "provider.start.failed",
-                                session,
-                                provider=provider,
-                                level=logging.WARNING,
-                                error_class=type(exc).__name__,
-                            )
-                            continue
-                        session.status = "active"
-                        session.last_heartbeat_at = self._clock()
-                        await self.store.update(session)
-                        self._notify(sid, "started")
-                        return {**grant.__dict__, "client_token": token}
-                except asyncio.CancelledError:
-                    # The request was cancelled mid-start: the record must not stay "starting"
-                    # and any provider attempt it made stays tracked until it is stopped.
-                    await asyncio.shield(self._end_unstarted(session))
-                    raise
-                await self._end_unstarted(session)
-            raise HTTPException(502, detail={"error": "providers_failed", "details": failures})
+                raise HTTPException(404, detail={"error": "persona_not_found"})
+            current = asyncio.current_task()
+            assert current is not None  # FastAPI runs the route in an ASGI task.
+            disconnected = False
+
+            async def watch_disconnect() -> None:
+                nonlocal disconnected
+                while (await request.receive())["type"] != "http.disconnect":
+                    pass
+                disconnected = True
+                current.cancel()
+
+            watcher = asyncio.create_task(watch_disconnect())
+            try:
+                grant = await self._create_session(
+                    persona,
+                    payload.metadata,
+                    deepcopy(dict(auth)) if self._authorize else None,
+                    payload.input_mode,
+                    "ids",
+                )
+            except asyncio.CancelledError:
+                if disconnected:
+                    return JSONResponse({"error": "client_disconnected"}, status_code=499)
+                raise
+            except SessionStartError as exc:
+                if exc.code == "providers_failed":
+                    raise HTTPException(exc.http_status, detail=exc.to_dict()) from None
+                return JSONResponse(exc.to_dict(), exc.http_status)
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+            return grant.model_dump(mode="json")
 
         @router.post("/sessions/{sid}/heartbeat")
         async def heartbeat(sid: str, request: Request) -> dict[str, bool]:
@@ -587,7 +795,9 @@ class PersonaServer:
                     payload.from_provider in session.grants
                     and session.provider != payload.from_provider
                 ):
-                    return {**session.grants[payload.from_provider].__dict__, "client_token": token}
+                    return SessionGrant(
+                        **session.grants[payload.from_provider].model_dump(), client_token=token
+                    ).model_dump(mode="json")
                 if session.provider != payload.from_provider:
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
                 manual = payload.reason == "manual"
@@ -624,10 +834,19 @@ class PersonaServer:
                 await self._stop_current(session, payload.reason)
                 for provider in remaining:
                     try:
-                        grant = await self._start(session, provider)
+                        grant = await self._start(
+                            session, provider, token, from_provider=payload.from_provider
+                        )
                     except _BudgetExceededError as exc:
                         self._log("failover.budget_exceeded", session, level=logging.WARNING)
                         raise HTTPException(429, detail={"error": "budget_exceeded"}) from exc
+                    except SessionStartError as exc:
+                        if exc.code in ("providers_failed", "session_store_unavailable"):
+                            await self._persist_ended_start(session)
+                        raise HTTPException(exc.http_status, detail=exc.to_dict()) from None
+                    except asyncio.CancelledError:
+                        await self._persist_ended_start(session)
+                        raise
                     except Exception as exc:  # noqa: BLE001 - adapter classification handles provider failures
                         _log.warning(
                             "Failover credential creation failed for %s: %s",
@@ -635,12 +854,9 @@ class PersonaServer:
                             self._adapters[provider].classify_error(exc),
                         )
                         continue
-                    # Created: nothing after this point may classify the provider as failed.
-                    session.grants[payload.from_provider] = grant
-                    await self.store.update(session)
                     self._log("failover.completed", session)
                     self._notify(sid, "failover")
-                    return {**grant.__dict__, "client_token": token}
+                    return grant.model_dump(mode="json")
                 raise HTTPException(502, detail={"error": "providers_failed"})
 
         @router.post("/sessions/{sid}/provider-session")
@@ -1003,19 +1219,19 @@ class PersonaServer:
         return int((session.deadline_at - self._clock()).total_seconds())
 
     @staticmethod
-    def _outstanding(active: list[Session]) -> int:
+    def _outstanding(active: list[Session], *, starting_sid: str | None = None) -> int:
         """Provider attempts that may still cost money, across every tracked session.
 
         Counts each attempt that is live or whose stop is not confirmed (including attempts
         whose provider id is not known yet), not SDK sessions: a session that switched
         providers while an old attempt is still unstopped holds two units of budget.
         """
-        return sum(
-            1
-            for session in active
-            for attempt in session.attempts
-            if attempt.stop_state in _LIVE_STOP_STATES
-        )
+        count = 0
+        for session in active:
+            attempts = sum(attempt.stop_state in _LIVE_STOP_STATES for attempt in session.attempts)
+            reserved = session.status == "starting" and session.id != starting_sid
+            count += max(attempts, int(reserved))
+        return count
 
     async def _reserve(self, session: Session, provider: ProviderName) -> Attempt:
         """Record a new attempt before the provider is asked to create anything.
@@ -1025,17 +1241,33 @@ class PersonaServer:
         attempt is the recoverable intent; cleanup finds it even if the request dies.
         """
         async with self._budget_lock:
-            if self._outstanding(await self.store.list_active()) >= self._max_concurrent_sessions:
+            if (
+                self._outstanding(await self.store.list_active(), starting_sid=session.id)
+                >= self._max_concurrent_sessions
+            ):
                 raise _BudgetExceededError
             attempt = Attempt(provider, started_at=self._clock())
             session.attempts.append(attempt)
             await self.store.update(session)
             return attempt
 
-    async def _start(self, session: Session, provider: ProviderName) -> SessionGrant:
-        seconds = min(self._seconds_left(session), session.persona.max_session_seconds)
-        if seconds < _MIN_PROVIDER_SECONDS:
-            raise _DeadlineReachedError
+    async def _start(
+        self,
+        session: Session,
+        provider: ProviderName,
+        token: str,
+        *,
+        from_provider: ProviderName | None = None,
+    ) -> SessionGrant:
+        adapter = self._adapters[provider]
+        runtime_pal = isinstance(adapter, TavusAdapter) and adapter._needs_runtime_pal(
+            session.persona
+        )
+        seconds = session.persona.max_session_seconds
+        if not runtime_pal:
+            seconds = min(self._seconds_left(session), seconds)
+            if seconds < _MIN_PROVIDER_SECONDS:
+                raise _DeadlineReachedError()
         # Greet only until one attempt was created: a failover or switch continues the
         # conversation, and a replayed greeting would talk over the user (SPEC §4.3).
         greet = session.persona.greeting is not None and not any(
@@ -1050,47 +1282,99 @@ class PersonaServer:
         attempt = await self._reserve(session, provider)
         self._log("provider.start.requested", session, provider=provider)
         try:
-            credentials = await self._adapters[provider].start(session, persona)
+            if runtime_pal and isinstance(adapter, TavusAdapter):
+                credentials, seconds = await adapter._start_runtime(session, persona, self._clock)
+            else:
+                credentials = await adapter.start(session, persona)
         except AmbiguousStartError as exc:
-            await self._compensate_start(session, attempt, exc)
+            await self._compensate_start(session, attempt, exc.provider_session_id)
+            if attempt.stop_state in _LIVE_STOP_STATES:
+                raise SessionStartError(
+                    "providers_failed",
+                    "Provider startup could not be reconciled.",
+                    http_status=502,
+                ) from None
             raise
-        except asyncio.CancelledError:
-            await asyncio.shield(self._start_cancelled(session, attempt))
+        except asyncio.CancelledError as exc:
+            await asyncio.shield(
+                self._start_cancelled(
+                    session, attempt, before_conversation=isinstance(exc, _PalStartCancelled)
+                )
+            )
             raise
         except Exception:
             # A definite provider answer: nothing was created, so nothing stays reserved.
             session.attempts.remove(attempt)
             await self.store.update(session)
             raise
-        session.provider = provider
         attempt.created = True
-        attempt.provider_session_id = credentials.get("conversation_id")
-        attempt.started_at = self._clock()
-        order = session.persona.failover.order
-        assert order is not None
-        grant = SessionGrant(
-            session.id,
-            session.persona.name,
-            provider,
-            len(session.attempts),
-            order[order.index(provider) + 1 :],
-            credentials,
-            {
-                "start_timeout_ms": session.persona.failover.start_timeout_ms,
-                "media_stall_ms": session.persona.failover.media_stall_ms,
-                "input_mode": session.input_mode,
-                "camera_to_provider": session.persona.input.camera_to_provider,
-                "ptt": self._ptt_config(session.persona),
-                "greeting": greet,
-            },
-            max_session_seconds=seconds,
-            deadline_at=(session.deadline_at.isoformat() if session.deadline_at else ""),
-        )
-        await self.store.update(session)
+        try:
+            attempt.provider_session_id = credentials.get("conversation_id")
+            start_timeout_ms = persona.failover.start_timeout_ms
+            if runtime_pal:
+                elapsed = max(0, (self._clock() - attempt.started_at).total_seconds())
+                start_timeout_ms = max(1, start_timeout_ms - int(elapsed * 1000))
+            attempt.started_at = self._clock()
+            order = session.persona.failover.order
+            assert order is not None
+            grant = _AttemptGrant.model_validate(
+                {
+                    "session_id": session.id,
+                    "persona": session.persona.name,
+                    "provider": provider,
+                    "attempt": len(session.attempts),
+                    "remaining": order[order.index(provider) + 1 :],
+                    "credentials": credentials,
+                    "client_config": {
+                        "start_timeout_ms": start_timeout_ms,
+                        "media_stall_ms": session.persona.failover.media_stall_ms,
+                        "input_mode": session.input_mode,
+                        "camera_to_provider": session.persona.input.camera_to_provider,
+                        "ptt": self._ptt_config(session.persona),
+                        "greeting": greet,
+                    },
+                    "max_session_seconds": seconds,
+                    "deadline_at": session.deadline_at,
+                }
+            )
+            result = SessionGrant(**grant.model_dump(), client_token=token)
+            session.provider = provider
+            if from_provider is None:
+                session.status = "active"
+                session.last_heartbeat_at = self._clock()
+            else:
+                session.grants[from_provider] = grant
+            await self.store.update(session)
+        except (Exception, asyncio.CancelledError) as exc:
+            if from_provider is not None:
+                session.grants.pop(from_provider, None)
+            if provider == "anam" and attempt.provider_session_id is None:
+                # Anam only issued a token; the browser could not open a session.
+                attempt.stop_state = "abandoned"
+                attempt.ended_at = self._clock()
+                await self._save_start_cleanup(session)
+            else:
+                await self._compensate_start(session, attempt, attempt.provider_session_id)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            self._log_failure("session.grant_failed", exc, session_id=session.id)
+            raise SessionStartError(
+                "session_store_unavailable",
+                "The session could not be saved.",
+                http_status=503,
+            ) from None
         self._log("provider.start.ok", session)
-        return grant
+        return result
 
-    async def _start_cancelled(self, session: Session, attempt: Attempt) -> None:
+    async def _persist_ended_start(self, session: Session) -> None:
+        try:
+            await self._mark_ended(session, "start_failed")
+        except Exception as exc:  # noqa: BLE001 - preserve the original startup error
+            self._log_failure("session.start_cleanup_save_failed", exc, session_id=session.id)
+
+    async def _start_cancelled(
+        self, session: Session, attempt: Attempt, *, before_conversation: bool = False
+    ) -> None:
         """Keep a cancelled start's attempt tracked until it is proven stopped.
 
         An Anam attempt is only a session token that never reached a browser, so no Anam
@@ -1098,25 +1382,19 @@ class PersonaServer:
         ``pending`` until the sweeper finds it by its marks (or it can no longer exist).
         """
         attempt.end_reason = "start_cancelled"
-        if attempt.provider == "anam" and attempt.provider_session_id is None:
+        if before_conversation or (
+            attempt.provider == "anam" and attempt.provider_session_id is None
+        ):
             attempt.stop_state = "abandoned"
             attempt.ended_at = self._clock()
         else:
-            attempt.stop_state = "pending"
+            await self._compensate_start(session, attempt, attempt.provider_session_id)
         self._log("provider.start.cancelled", session, provider=attempt.provider)
         self._refresh_cleanup(session)
-        await self.store.update(session)
-
-    async def _end_unstarted(self, session: Session) -> None:
-        """End a session whose start never succeeded; unconfirmed attempts keep it tracked."""
-        if session.status != "starting":
-            return
-        session.status = "ended"
-        self._refresh_cleanup(session)
-        await self.store.update(session)
+        await self._save_start_cleanup(session)
 
     async def _compensate_start(
-        self, session: Session, attempt: Attempt, exc: AmbiguousStartError
+        self, session: Session, attempt: Attempt, provider_session_id: str | None
     ) -> None:
         """Stop a provider session that a failed start may have created.
 
@@ -1125,13 +1403,16 @@ class PersonaServer:
         Until one is found and stopped the attempt stays ``pending``: it keeps the session
         tracked and counted against the budget, and the sweeper keeps looking for it.
         """
-        attempt.end_reason = "start_failed"
+        attempt.end_reason = attempt.end_reason or "start_failed"
         attempt.stop_state = "pending"
-        if exc.provider_session_id is not None:
-            attempt.provider_session_id = exc.provider_session_id
+        self._refresh_cleanup(session)
+        await self._save_start_cleanup(session)
+        if provider_session_id is not None:
+            attempt.provider_session_id = provider_session_id
         else:
             try:
-                listed = await self._adapters[attempt.provider].list_active()
+                async with asyncio.timeout(self._cleanup_deadline_seconds):
+                    listed = await self._adapters[attempt.provider].list_active()
             except Exception as list_exc:  # noqa: BLE001 - the sweeper retries discovery
                 self._log(
                     "provider.start.unreconciled",
@@ -1151,8 +1432,8 @@ class PersonaServer:
                 ),
                 None,
             )
-        await self.store.update(session)  # persist the intent before the stop call
         if attempt.provider_session_id is not None:
+            attempt.created = True
             self._log(
                 "provider.start.compensated",
                 session,
@@ -1168,7 +1449,13 @@ class PersonaServer:
                 level=logging.ERROR,
             )
         self._refresh_cleanup(session)
-        await self.store.update(session)
+        await self._save_start_cleanup(session)
+
+    async def _save_start_cleanup(self, session: Session) -> None:
+        try:
+            await self.store.update(session)
+        except Exception as exc:  # noqa: BLE001 - still attempt the provider stop
+            self._log_failure("session.start_cleanup_save_failed", exc, session_id=session.id)
 
     async def _stop_stray(self, sid: str, provider: ProviderName, provider_session_id: str) -> None:
         """Stop a provider session proven ours that matches no attempt of its session.

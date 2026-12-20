@@ -32,6 +32,8 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 
 `connect` also accepts `metadata`, `inputMode` and preselected `devices`. Only one connect runs at a time: calling it again while one is in progress returns the same promise. The page must be served over HTTPS or from localhost, or `connect` rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
 
+For runtime personas, call `client.connect({ grant, container })` with the grant from your endpoint. Or pass a `createSession({ inputMode })` callback to fetch after microphone permission. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
+
 ## Session controls and devices
 
 - `switchProvider(target?)` starts a manual switch to the next available provider or to a named target. A rejected target leaves the current connection running. `getRemainingProviders()` gives the forward order.
@@ -42,6 +44,8 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 - `setMicDevice(id)`, `setCameraDevice(id)` and `setSpeakerDevice(id)` set live selections. Output selection depends on browser support. `getMediaStreams()` exposes the SDK-owned microphone, avatar audio and avatar video streams when present.
 
 Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and `getStopState()` to read snapshots. `end()` resolves with an `EndResult` whose `stop` is `confirmed`, `pending` or `unknown`.
+
+The read-only `session.id` is available whenever you have a `PersonaSession`, including in `onSession`. It stays the same through provider switches.
 
 ## Session events
 

@@ -10,7 +10,7 @@ import type { TranscriptEvent } from './transcript';
 import { createLogger } from './logger';
 import type { Logger } from './logger';
 import { TurnController } from './turn';
-import type { TurnEvent } from './turn';
+import type { InputMode, TurnEvent } from './turn';
 import type { ProviderName } from './providers';
 
 /** Upper bound for applying controls (mode, mute, devices) to a freshly started provider. */
@@ -174,9 +174,10 @@ export class PersonaSession {
     container?: HTMLElement,
     private readonly logger: Logger = createLogger(),
     devices: { mic?: string; camera?: string; speaker?: string } = {},
+    inputMode?: InputMode,
   ) {
     this.events = new Emitter<SessionEvents>(logger);
-    this.mode = grant.client_config.input_mode;
+    this.mode = inputMode ?? grant.client_config.input_mode;
     this.devices = { ...devices };
     this.clientToken = grant.client_token;
     this.usedProviders.add(grant.provider);
@@ -1046,6 +1047,10 @@ export class PersonaSession {
   /** Whether the server confirmed the provider stop (`unknown` until `/end` is answered). */
   getStopState(): StopState {
     return this.stopState;
+  }
+  /** Server session id, shared by every provider attempt in this call. */
+  get id(): string {
+    return this.grant.session_id;
   }
   /** Providers the server may still fail over to (the grant's `remaining`, in order). */
   getRemainingProviders(): ProviderName[] {

@@ -11,7 +11,7 @@ export const site = {
   npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
   npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
   author: 'Vikas Patel',
-  version: '0.3.1',
+  version: '0.4.0',
 } as const;
 
 /** One page in the docs sidebar. */
@@ -45,6 +45,7 @@ export const docsNav: DocGroup[] = [
     items: [
       { href: '/docs/server', title: 'PersonaServer' },
       { href: '/docs/personas', title: 'Personas' },
+      { href: '/docs/runtime-personas', title: 'Runtime personas' },
       { href: '/docs/brain', title: 'Your brain' },
       { href: '/docs/llm-fallback', title: 'Built-in LLMs and fallback' },
       { href: '/docs/provider-setup', title: 'Provider setup' },

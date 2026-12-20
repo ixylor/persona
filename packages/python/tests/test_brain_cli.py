@@ -20,6 +20,8 @@ from ixylor_persona.store import InMemoryStore
 FIXTURES = Path(__file__).parent / "personas"
 ANAM_LLMS = "https://api.anam.ai/v1/llms"
 TAVUS_PALS = "https://tavusapi.com/v2/pals"
+HEALTH = "https://host/persona/health"
+pytestmark = pytest.mark.usefixtures("setup_dns")
 
 
 def unset_pal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,6 +102,7 @@ async def test_setup_calls_provider_endpoints(
     monkeypatch.setenv("ANAM_API_KEY", "ak")
     monkeypatch.setenv("TAVUS_API_KEY", "tk")
     monkeypatch.delenv("ANAM_LLM_ID", raising=False)
+    monkeypatch.delenv("TAVUS_PAL_ID", raising=False)
     unset_pal(monkeypatch)
     args = argparse.Namespace(
         personas=FIXTURES,
@@ -109,6 +112,7 @@ async def test_setup_calls_provider_endpoints(
         replace=replace,
     )
     with respx.mock:
+        respx.get(HEALTH).respond(json={"ok": True})
         anam = respx.post("https://api.anam.ai/v1/llms").mock(
             return_value=httpx.Response(200, json={"id": "llm"})
         )
@@ -127,6 +131,7 @@ def replace_args(monkeypatch: pytest.MonkeyPatch) -> argparse.Namespace:
     monkeypatch.setenv("ANAM_API_KEY", "anam-key")
     monkeypatch.setenv("TAVUS_API_KEY", "tavus-key")
     monkeypatch.setenv("ANAM_LLM_ID", "llm-old")
+    monkeypatch.setenv("TAVUS_PAL_ID", "deployment-old")
     return argparse.Namespace(
         personas=FIXTURES,
         public_base_url="https://host",
@@ -136,17 +141,37 @@ def replace_args(monkeypatch: pytest.MonkeyPatch) -> argparse.Namespace:
     )
 
 
+def mock_owned_resources() -> None:
+    respx.get(f"{ANAM_LLMS}/llm-old").respond(
+        json={"modelName": "ixylor-persona-brain", "urls": [{"url": "https://host/persona/brain"}]}
+    )
+    for pal_id in ("p1", "deployment-old"):
+        respx.get(f"{TAVUS_PALS}/{pal_id}").respond(
+            json={
+                "layers": {
+                    "llm": {
+                        "model": "ixylor-persona-brain",
+                        "base_url": "https://host/persona/brain/v1",
+                    }
+                }
+            }
+        )
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_setup_replace_updates_existing_ids(
     replace_args: argparse.Namespace, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    respx.get(HEALTH).respond(json={"ok": True})
+    mock_owned_resources()
     anam = respx.put(f"{ANAM_LLMS}/llm-old").respond(204)
     tavus = respx.patch(f"{TAVUS_PALS}/p1").respond(204)
+    deployment = respx.patch(f"{TAVUS_PALS}/deployment-old").respond(204)
 
     await setup(replace_args)
 
-    assert anam.call_count == tavus.call_count == 1
+    assert anam.call_count == tavus.call_count == deployment.call_count == 1
     assert json.loads(anam.calls.last.request.content) == {
         "displayName": "Ixylor Persona Brain",
         "llmFormat": "openai",
@@ -194,17 +219,26 @@ async def test_setup_replace_updates_existing_ids(
 async def test_setup_replace_creates_after_update_404(
     replace_args: argparse.Namespace, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    respx.get(HEALTH).respond(json={"ok": True})
+    mock_owned_resources()
     respx.put(f"{ANAM_LLMS}/llm-old").respond(404)
     respx.post(ANAM_LLMS).respond(201, json={"id": "llm-new"})
     respx.patch(f"{TAVUS_PALS}/p1").respond(404)
+    respx.patch(f"{TAVUS_PALS}/deployment-old").respond(404)
     respx.post(TAVUS_PALS).respond(201, json={"pal_id": "pal-new"})
 
     await setup(replace_args)
 
     assert [(call.request.method, str(call.request.url)) for call in respx.calls] == [
+        ("GET", HEALTH),
+        ("GET", f"{ANAM_LLMS}/llm-old"),
         ("PUT", f"{ANAM_LLMS}/llm-old"),
         ("POST", ANAM_LLMS),
+        ("GET", f"{TAVUS_PALS}/p1"),
         ("PATCH", f"{TAVUS_PALS}/p1"),
+        ("POST", TAVUS_PALS),
+        ("GET", f"{TAVUS_PALS}/deployment-old"),
+        ("PATCH", f"{TAVUS_PALS}/deployment-old"),
         ("POST", TAVUS_PALS),
     ]
     output = capsys.readouterr().out
@@ -219,6 +253,8 @@ async def test_setup_replace_creates_after_update_404(
 async def test_setup_replace_surfaces_other_errors_without_leaking_secrets(
     replace_args: argparse.Namespace, capsys: pytest.CaptureFixture[str], provider: str, status: int
 ) -> None:
+    respx.get(HEALTH).respond(json={"ok": True})
+    mock_owned_resources()
     error = httpx.Response(
         status,
         headers={"Location": "https://provider.example/brain-secret"},
@@ -244,6 +280,8 @@ async def test_setup_replace_surfaces_other_errors_without_leaking_secrets(
 async def test_setup_replace_omits_credentials_from_request_errors(
     replace_args: argparse.Namespace,
 ) -> None:
+    respx.get(HEALTH).respond(json={"ok": True})
+    mock_owned_resources()
     respx.put(f"{ANAM_LLMS}/llm-old").mock(
         side_effect=httpx.LocalProtocolError("Illegal header value: Bearer anam-key")
     )

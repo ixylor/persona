@@ -2,20 +2,79 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
 import os
-from collections.abc import Mapping
+import re
+import sqlite3
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 import httpx
 
+from .._diagnostics import _https_base
+from .._errors import PersonaConfigError, SessionStartError, _DeadlineReachedError
 from .._ownership import owned_tavus, owned_tavus_mark, parse_time
-from ..config import Persona
+from ..config import Persona, TavusConfig
 from ..marker import placeholder
-from ..models import Session, TranscriptTurn
-from .base import AmbiguousStartError, _write_resource
+from ..models import Session, TranscriptTurn, utcnow
+from ..store import InMemoryStore, _TavusPalStore
+from .base import AmbiguousStartError, _read_resource, _write_resource
 
 _PALS_URL = "https://tavusapi.com/v2/pals"
+_CONVERSATIONS_URL = "https://tavusapi.com/v2/conversations"
+_MIN_PROVIDER_SECONDS = 15
+_RUNTIME_PREFIX = "ixylor-persona-runtime-"
+_MAX_LIST_PAGES = 50
+_log = logging.getLogger(__name__)
+
+
+@dataclass
+class _RuntimePalResolution:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pal_id: str | None = None
+
+
+class _PalStartCancelled(asyncio.CancelledError):
+    """A runtime PAL lookup was cancelled before any conversation POST."""
+
+
+def _pal_brain_url(data: object) -> object:
+    layers = data.get("layers") if isinstance(data, dict) else None
+    llm = layers.get("llm") if isinstance(layers, dict) else None
+    return llm.get("base_url") if isinstance(llm, dict) else None
+
+
+def _valid_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+
+
+def _pal_cache_error() -> SessionStartError:
+    return SessionStartError(
+        "tavus_pal_cache_unavailable",
+        "The Tavus PAL cache is temporarily unavailable.",
+        provider="tavus",
+        http_status=503,
+    )
+
+
+def _owned_pal(data: object) -> bool:
+    if not isinstance(data, dict) or not isinstance(layers := data.get("layers"), dict):
+        return False
+    llm = layers.get("llm")
+    return (
+        isinstance(llm, dict)
+        and llm.get("model") == "ixylor-persona-brain"
+        and isinstance(base := llm.get("base_url"), str)
+        and base.endswith("/brain/v1")
+    )
 
 
 def _pal_patch(body: dict[str, object]) -> list[dict[str, object]]:
@@ -38,15 +97,27 @@ class TavusAdapter:
         dev_mode: bool = False,
         *,
         env: Mapping[str, str] | None = None,
+        default_pal_id: str | None = None,
+        pal_store: _TavusPalStore | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._key = api_key
         self._brain_secret = brain_secret
         self._callback_secret = callback_secret
+        self._public_base_url = public_base_url
+        self._prefix = prefix
         self._base = public_base_url.rstrip(":/") + prefix
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(base_url="https://tavusapi.com/v2", timeout=10)
         self._dev_mode = dev_mode
         self._env: Mapping[str, str] = os.environ if env is None else env
+        self._default_pal_id = default_pal_id
+        self._pal_store = pal_store if pal_store is not None else InMemoryStore()
+        self._pal_resolutions: WeakValueDictionary[str, _RuntimePalResolution] = (
+            WeakValueDictionary()
+        )
+        self._proven_pals: OrderedDict[str, tuple[str, datetime]] = OrderedDict()
+        self._clock = clock or utcnow
 
     async def aclose(self) -> None:
         """Close the HTTP client if this adapter created it; a caller-owned client is kept."""
@@ -57,55 +128,92 @@ class TavusAdapter:
     def _headers(self) -> dict[str, str]:
         return {"x-api-key": self._key}
 
+    async def _get_pal(self, pal_id: str) -> httpx.Response:
+        return await _read_resource(self._client, _PALS_URL, pal_id, self._headers)
+
+    async def _get_face(self, face_id: str) -> httpx.Response:
+        return await _read_resource(
+            self._client, "https://tavusapi.com/v2/replicas", face_id, self._headers
+        )
+
+    async def _test_conversation(self, face_id: str, pal_id: str) -> httpx.Response:
+        return await self._client.post(
+            _CONVERSATIONS_URL,
+            headers=self._headers,
+            json={"face_id": face_id, "pal_id": pal_id, "test_mode": True},
+            follow_redirects=False,
+        )
+
     def pal_body(self, persona: Persona) -> dict[str, object]:
         """Build the full-mode PAL with external LLM."""
         cfg = persona.providers.tavus
         if cfg is None:
             raise ValueError("providers.tavus missing")
-        tts: dict[str, str] = {
-            "tts_engine": cfg.tts.engine,
-            "external_voice_id": cfg.tts.external_voice_id,
+        return self._pal_body(cfg, persona.name)
+
+    def _pal_body(self, cfg: TavusConfig, name: str) -> dict[str, object]:
+        layers: dict[str, object] = {
+            "llm": {
+                "model": "ixylor-persona-brain",
+                "base_url": self._base + "/brain/v1",
+                "api_key": self._brain_secret,
+                "speculative_inference": False,
+            },
+            "perception": {"perception_model": cfg.perception},
+            "conversational_flow": {"turn_taking_patience": cfg.turn_taking_patience},
         }
-        if cfg.tts.model:
-            tts["tts_model_name"] = cfg.tts.model
-        if cfg.tts.api_key_env:
-            # A private voice: the vendor key comes from the server environment only.
-            key = self._env.get(cfg.tts.api_key_env, "")
-            if not key.strip():
-                raise ValueError(f"{cfg.tts.api_key_env} is not set (providers.tavus.tts)")
-            tts["api_key"] = key
+        if voice := cfg.tts:
+            tts = {"tts_engine": voice.engine, "external_voice_id": voice.external_voice_id}
+            if voice.model:
+                tts["tts_model_name"] = voice.model
+            if voice.api_key_env:
+                key = self._env.get(voice.api_key_env, "")
+                if not key.strip():
+                    raise ValueError(f"{voice.api_key_env} is not set (providers.tavus.tts)")
+                tts["api_key"] = key
+            layers["tts"] = tts
         return {
-            "pal_name": persona.name,
+            "pal_name": name,
             "pipeline_mode": "full",
             "system_prompt": "You are a voice avatar. Replies are generated externally.",
             "default_face_id": cfg.face_id,
-            "layers": {
-                "llm": {
-                    "model": "ixylor-persona-brain",
-                    "base_url": self._base + "/brain/v1",
-                    "api_key": self._brain_secret,
-                    "speculative_inference": False,
-                },
-                "tts": tts,
-                "perception": {"perception_model": cfg.perception},
-                "conversational_flow": {"turn_taking_patience": cfg.turn_taking_patience},
-            },
+            "layers": layers,
         }
 
     async def create_pal(self, persona: Persona) -> str:
         """Register a PAL and return its id."""
-        response = await _write_resource(
-            self._client, "POST", _PALS_URL, self.pal_body(persona), self._headers
-        )
-        return str(response.json()["pal_id"])
+        return await self._create_pal(self.pal_body(persona))
+
+    async def _create_pal(self, body: dict[str, object]) -> str:
+        response = await _write_resource(self._client, "POST", _PALS_URL, body, self._headers)
+        data = response.json()
+        pal_id = data.get("pal_id") if isinstance(data, dict) else None
+        if not isinstance(pal_id, str) or not _valid_id(pal_id):
+            raise ValueError("Tavus create PAL returned no pal_id")
+        return pal_id
 
     async def update_pal(self, pal_id: str, persona: Persona) -> bool:
         """Update the PAL in place and return False if it no longer exists."""
+        return await self._update_pal(pal_id, self.pal_body(persona))
+
+    async def _update_pal(self, pal_id: str, body: dict[str, object]) -> bool:
+        existing = await self._get_pal(pal_id)
+        if existing.status_code == 404:
+            return False
+        existing.raise_for_status()
+        try:
+            owned = _owned_pal(existing.json())
+        except ValueError:
+            owned = False
+        if not owned:
+            raise ValueError(
+                f"Cannot replace Tavus PAL {pal_id!r}: SDK ownership could not be verified"
+            )
         response = await _write_resource(
             self._client,
             "PATCH",
             f"{_PALS_URL}/{quote(pal_id, safe='')}",
-            _pal_patch(self.pal_body(persona)),
+            _pal_patch(body),
             self._headers,
             allow_missing=True,
         )
@@ -143,25 +251,218 @@ class TavusAdapter:
     async def start(self, session: Session, persona: Persona) -> dict[str, str]:
         """Create a browser-joinable conversation."""
         cfg = persona.providers.tavus
-        if cfg is None or not cfg.pal_id:
+        if cfg is None or not (cfg.pal_id or self._default_pal_id):
             raise ValueError("providers.tavus.pal_id missing; run ixylor-persona setup")
+        if cfg.pal_id:
+            return await self._start_conversation(session, persona, cfg.pal_id)
+        assert self._default_pal_id is not None
+        if not self._needs_runtime_pal(persona):
+            return await self._start_conversation(session, persona, self._default_pal_id)
+        credentials, _ = await self._start_runtime(session, persona, self._clock)
+        return credentials
+
+    async def _start_runtime(
+        self, session: Session, persona: Persona, clock: Callable[[], datetime]
+    ) -> tuple[dict[str, str], int]:
+        cfg = persona.providers.tavus
+        assert cfg is not None  # Only called for a Tavus persona needing a runtime PAL.
+
+        conversation_started = False
+        try:
+            async with asyncio.timeout(persona.failover.start_timeout_ms / 1000):
+                pal_id = await self._runtime_pal(cfg)
+                seconds = persona.max_session_seconds
+                if session.deadline_at is not None:
+                    seconds = min(seconds, int((session.deadline_at - clock()).total_seconds()))
+                if seconds < _MIN_PROVIDER_SECONDS:
+                    raise _DeadlineReachedError()
+                conversation_started = True
+                adjusted = persona.model_copy(update={"max_session_seconds": seconds})
+                return await self._start_conversation(session, adjusted, pal_id), seconds
+        except TimeoutError as exc:
+            if conversation_started:
+                raise AmbiguousStartError("Tavus create exceeded the start timeout") from exc
+            raise
+        except asyncio.CancelledError as exc:
+            if not conversation_started:
+                raise _PalStartCancelled() from exc
+            raise
+
+    def _needs_runtime_pal(self, persona: Persona) -> bool:
+        cfg = persona.providers.tavus
+        return bool(
+            cfg
+            and not cfg.pal_id
+            and (
+                cfg.tts is not None
+                or cfg.perception != "off"
+                or cfg.turn_taking_patience != "medium"
+            )
+        )
+
+    def _runtime_body(self, cfg: TavusConfig) -> tuple[str, str, dict[str, object]]:
+        try:
+            _https_base(self._public_base_url, self._prefix)
+        except ValueError:
+            raise PersonaConfigError(
+                "public_base_url", "Runtime PALs require a public HTTPS URL.", "tavus"
+            ) from None
+        if (
+            not self._brain_secret.strip()
+            or not self._callback_secret.strip()
+            or len(self._callback_secret.encode()) > 256
+        ):
+            raise PersonaConfigError(
+                "providers.tavus",
+                "Runtime PALs require a brain secret and a 1..256-byte callback secret.",
+                "tavus",
+            )
+        try:
+            body = self._pal_body(cfg, "")
+        except ValueError:
+            raise PersonaConfigError(
+                "providers.tavus.tts.api_key_env",
+                "The configured Tavus voice key is missing.",
+                "tavus",
+            ) from None
+        # Request-time faces and greetings live on the conversation. Tavus requires a
+        # default face on create, but that field does not affect the reused PAL's layers.
+        content = json.dumps([self._default_pal_id, self._key, body["layers"]], sort_keys=True)
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        name = f"{_RUNTIME_PREFIX}{digest[:20]}"
+        body["pal_name"] = name
+        return digest, name, body
+
+    async def _runtime_pal(
+        self, cfg: TavusConfig, *, verify: Callable[[str], Awaitable[None]] | None = None
+    ) -> str:
+        digest, name, body = self._runtime_body(cfg)
+        # Keep the result for overlapping callers even if another digest evicts it.
+        resolution = self._pal_resolutions.get(digest)
+        if resolution is None:
+            resolution = self._pal_resolutions[digest] = _RuntimePalResolution()
+        async with resolution.lock:
+            proven = self._proven_pals.get(digest)
+            pal_id = resolution.pal_id
+            if pal_id is None and proven and proven[1] > self._clock():
+                pal_id = proven[0]
+            if pal_id is None:
+                try:
+                    pals = await self._pal_store.load_tavus_pals()
+                except (OSError, sqlite3.Error) as exc:
+                    raise _pal_cache_error() from exc
+                if cached := pals.get(digest):
+                    pal_id = cached if await self._verify_runtime_pal(cached, name) else None
+                if pal_id is None:
+                    pal_id = await self._find_runtime_pal(name)
+                if pal_id is None:
+                    try:
+                        pal_id = await self._create_pal(body)
+                    except httpx.HTTPStatusError as exc:
+                        if verify is not None and exc.response.status_code in (400, 422):
+                            raise SessionStartError(
+                                "tavus_pal_invalid",
+                                "Tavus rejected the runtime PAL settings.",
+                                provider="tavus",
+                                field="providers.tavus",
+                            ) from None
+                        raise
+            if verify is not None:
+                await verify(pal_id)
+            resolution.pal_id = pal_id
+            if proven is None or proven[1] <= self._clock() or proven[0] != pal_id:
+                self._proven_pals[digest] = (pal_id, self._clock() + timedelta(minutes=10))
+            self._proven_pals.move_to_end(digest)
+            if len(self._proven_pals) > 128:
+                self._proven_pals.popitem(last=False)
+            try:
+                await self._pal_store.save_tavus_pal(digest, pal_id)
+            except (OSError, sqlite3.Error) as exc:
+                raise _pal_cache_error() from exc
+            return pal_id
+
+    async def _verify_runtime_pal(self, pal_id: str, name: str) -> bool:
+        if not _valid_id(pal_id):
+            raise ValueError("Invalid cached Tavus PAL ID")
+        response = await self._get_pal(pal_id)
+        if response.status_code in (400, 404):
+            return False
+        response.raise_for_status()
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if _pal_brain_url(data) != self._base + "/brain/v1":
+            raise SessionStartError(
+                "tavus_pal_foreign",
+                "The Tavus PAL does not use this deployment's brain.",
+                provider="tavus",
+                field="providers.tavus.pal_id",
+            )
+        if not isinstance(data, dict) or data.get("pal_name") != name or not _owned_pal(data):
+            raise SessionStartError(
+                "tavus_pal_unowned",
+                "Cannot reuse Tavus PAL: SDK ownership could not be verified.",
+                provider="tavus",
+                field="providers.tavus.pal_id",
+            )
+        return True
+
+    async def _find_runtime_pal(self, name: str) -> str | None:
+        seen = 0
+        try:
+            for page in range(1, _MAX_LIST_PAGES + 1):
+                response = await self._client.get(
+                    _PALS_URL,
+                    params={"limit": 100, "page": page},
+                    headers=self._headers,
+                    follow_redirects=False,
+                )
+                response.raise_for_status()
+                data = response.json()
+                entries = data.get("data") if isinstance(data, dict) else None
+                if not isinstance(entries, list):
+                    raise TypeError("Invalid Tavus PAL list")
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("pal_name") == name:
+                        pal_id = entry.get("pal_id")
+                        if (
+                            isinstance(pal_id, str)
+                            and _valid_id(pal_id)
+                            and await self._verify_runtime_pal(pal_id, name)
+                        ):
+                            return pal_id
+                seen += len(entries)
+                total = data.get("total_count")
+                if not entries or not isinstance(total, int) or seen >= total:
+                    break
+        except (httpx.HTTPError, TypeError, ValueError):
+            _log.warning("Could not list Tavus PALs for runtime reuse")
+        return None
+
+    async def _start_conversation(
+        self, session: Session, persona: Persona, pal_id: str
+    ) -> dict[str, str]:
+        body = self.conversation_body(session, persona, pal_id)
         try:
             response = await self._client.post(
-                "https://tavusapi.com/v2/conversations",
-                json=self.conversation_body(session, persona, cfg.pal_id),
-                headers=self._headers,
+                _CONVERSATIONS_URL, json=body, headers=self._headers, follow_redirects=False
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout):
-            raise  # the request never reached Tavus, so nothing was created
-        except (httpx.TimeoutException, httpx.ReadError, httpx.RemoteProtocolError) as exc:
+            response.raise_for_status()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise  # no request was dispatched
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (400, 401, 403, 404, 422, 429):
+                raise  # Tavus explicitly refused the create
             raise AmbiguousStartError("Tavus create outcome unknown") from exc
-        response.raise_for_status()
+        except Exception as exc:  # an unexpected failure may follow dispatch
+            raise AmbiguousStartError("Tavus create outcome unknown") from exc
         try:
             data = response.json()
         except ValueError as exc:
             raise AmbiguousStartError("Tavus create returned invalid JSON") from exc
         conversation_id = data.get("conversation_id") if isinstance(data, dict) else None
-        if not isinstance(conversation_id, str) or not conversation_id:
+        if not isinstance(conversation_id, str) or not _valid_id(conversation_id):
             raise AmbiguousStartError("Tavus create returned no conversation_id")
         # The id is known from here on: report it with any later failure so it gets stopped.
         room_url = data.get("conversation_url")
@@ -234,7 +535,9 @@ class TavusAdapter:
 
     def classify_error(self, exc: Exception) -> Literal["failover", "config", "fatal"]:
         """Classify Tavus REST failures."""
-        if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, AmbiguousStartError)):
+        if isinstance(
+            exc, (TimeoutError, httpx.TimeoutException, httpx.NetworkError, AmbiguousStartError)
+        ):
             return "failover"
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
@@ -248,7 +551,7 @@ class TavusAdapter:
                 return "config"
         return "fatal"
 
-    async def list_active(self, *, max_pages: int = 50) -> list[dict[str, object]]:
+    async def list_active(self, *, max_pages: int = _MAX_LIST_PAGES) -> list[dict[str, object]]:
         """List active Tavus conversations that this SDK provably created.
 
         Conversations of other apps on the same account are never returned.
@@ -272,7 +575,7 @@ class TavusAdapter:
                     continue
                 mark = owned_tavus_mark(entry)
                 identifier = entry.get("conversation_id")
-                if mark and isinstance(identifier, str) and entry.get("status") != "ended":
+                if mark and _valid_id(identifier) and entry.get("status") != "ended":
                     owned.append(
                         {
                             "provider_session_id": identifier,

@@ -153,12 +153,14 @@ async def test_per_user_admission_reserves_before_provider_start() -> None:
     async def authorize(request: Request) -> Mapping[str, object]:
         return MappingProxyType({"user_id": request.headers.get("X-User", 42)})
 
+    clock = Clock()
     app, server, _, tavus, _ = build(
+        clock=clock,
         order=["tavus"],
         authorize=authorize,
         max_sessions_per_user=1,
         max_concurrent_sessions=5,
-        store=YieldingStore(),
+        store=YieldingStore(clock=clock),
     )
     tavus.start_gate = start_gate = asyncio.Event()
     async with server.lifespan(app), _http(app) as client:

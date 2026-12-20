@@ -99,9 +99,9 @@ def test_duplicate_names_across_json_and_yaml(
 def test_set_replace_and_remove_persona(persona_data: dict[str, object]) -> None:
     _, server, _, _ = server_fixture()
     added = server.set_persona({**persona_data, "name": "demo"})
-    assert server.personas["demo"] is added
+    assert server.personas["demo"] == added and server.personas["demo"] is not added
     replacement = server.set_persona({**persona_data, "name": "demo", "prompt": "New"})
-    assert server.personas["demo"] is replacement
+    assert server.personas["demo"] == replacement and server.personas["demo"] is not replacement
     assert replacement.prompt == "New"
     assert server.remove_persona("demo")
     assert not server.remove_persona("demo")
@@ -337,6 +337,7 @@ def test_inherited_order_skips_voice_parity_for_excluded_provider(
 
 
 @pytest.mark.parametrize("env_order", [None, "tavus,anam"])
+@pytest.mark.usefixtures("setup_dns")
 async def test_setup_filters_inherited_order_by_api_keys(
     tmp_path: Path,
     inherited_order: dict[str, object],
@@ -362,6 +363,7 @@ async def test_setup_filters_inherited_order_by_api_keys(
         monkeypatch.setenv("PERSONA_PROVIDER_ORDER", env_order)
 
     with respx.mock as router:
+        router.get("https://host/persona/health").respond(json={"ok": True})
         anam = router.post("https://api.anam.ai/v1/llms").mock(
             return_value=httpx.Response(200, json={"id": "llm"})
         )
@@ -389,9 +391,9 @@ async def test_setup_uses_environment_order(
     await setup(
         Namespace(personas=file, public_base_url="https://host", prefix="/persona", dry_run=True)
     )
-    assert capsys.readouterr().out == (
-        "coach PAL_ID=p1 kept (in the persona file; pass --replace to update it)\n"
-    )
+    output = capsys.readouterr().out
+    assert "coach PAL_ID=p1 kept (in the persona file; pass --replace to update it)\n" in output
+    assert '"pal_name": "ixylor-persona-deployment"' in output
 
 
 @pytest.mark.parametrize(
@@ -431,9 +433,9 @@ async def test_set_persona_rejects_missing_provider_configuration(
         await server._shutdown()
 
 
-def test_constructor_requires_persona_without_loader() -> None:
-    with pytest.raises(ValueError, match="at least one persona"):
-        PersonaServer(brain=_brain, public_base_url="https://host", brain_secret="secret")
+def test_constructor_allows_an_empty_persona_registry() -> None:
+    server = PersonaServer(brain=_brain, public_base_url="https://host", brain_secret="secret")
+    assert not server.personas
 
 
 async def test_persona_loader_caches_valid_result(persona_data: dict[str, object]) -> None:
@@ -521,4 +523,4 @@ async def test_live_session_keeps_persona_after_replace_and_remove() -> None:
         for grant, expected in ((first, original), (second, replaced)):
             session = await server.store.get(str(grant["session_id"]))
             assert session is not None
-            assert session.persona is expected
+            assert session.persona == expected and session.persona is not expected

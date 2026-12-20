@@ -35,7 +35,7 @@ Pass a JSON or YAML file, a directory, or a sequence of `Persona` models and map
 }
 ```
 
-Run [Provider setup](/docs/provider-setup) on the file and add `providers.tavus.pal_id` before serving it with real providers.
+Run [Provider setup](/docs/provider-setup) once for your deployment. With Tavus, save `TAVUS_PAL_ID` in the server environment. An existing `providers.tavus.pal_id` remains an optional override. For choices made at session start, use [Runtime personas](/docs/runtime-personas).
 
 ```yaml title="personas/guide.yaml"
 - name: guide
@@ -97,6 +97,7 @@ server.set_persona(Persona.model_validate(config))
 | `avatar_id`                                            | String                             | Required                       | Anam avatar ID.                                                                                      |
 | `voice_id`                                             | String                             | Required                       | Anam voice ID, including an imported voice.                                                          |
 | `avatar_model`                                         | String or null                     | `null`                         | Override the avatar model.                                                                           |
+| `language` | String or null | `null` | Optional Anam language code, such as `en`. |
 | `voice_source`                                         | Object or null                     | `null`                         | Describe the original vendor voice for parity checks.                                                |
 | `voice_source.vendor`                                  | `elevenlabs`, `cartesia` or `fish` | Required within `voice_source` | Also accepts the older key `provider`.                                                               |
 | `voice_source.voice_id`                                | String                             | Required within `voice_source` | Original vendor voice ID, at least one character.                                                    |
@@ -116,8 +117,8 @@ server.set_persona(Persona.model_validate(config))
 | ----------------------- | ----------------------------- | -------- | -------------------------------------------------------------------------------------- |
 | `providers.tavus`       | Object or null                | `null`   | Required when Tavus is in the order.                                                   |
 | `face_id`               | String                        | Required | Tavus face ID.                                                                         |
-| `pal_id`                | String or null                | `null`   | Save the ID printed by setup here. A real Tavus session requires it.                   |
-| `tts`                   | Object                        | Required | Voice settings used when registering the PAL.                                          |
+| `pal_id`                | String or null                | `null`   | Optional existing PAL. The SDK uses the deployment PAL or provisions a variant when omitted. |
+| `tts`                   | Object or null                | `null`   | Custom voice settings. With the deployment defaults, omit this to use Tavus-managed TTS. |
 | `tts.engine`            | `cartesia` or `elevenlabs`    | Required | Vendor used for speech synthesis.                                                      |
 | `tts.external_voice_id` | String                        | Required | Voice ID at that vendor.                                                               |
 | `tts.model`             | String or null                | `null`   | Optional TTS model name.                                                               |

@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from ixylor_persona import PersonaServer
-from ixylor_persona.config import Persona, load_personas
+from ixylor_persona.config import Persona, env_settings, load_personas
 from ixylor_persona.marker import placeholder
 from ixylor_persona.testing import FakeProviderAdapter
 
@@ -71,12 +71,12 @@ class _RateLimit:
 
 
 def _personas(mode: str) -> list[Persona]:
-    """Load the example personas; in real mode the Tavus PAL id comes from the environment."""
+    """Load the demo persona and support the SDK version in standalone requirements."""
     personas = load_personas(PERSONAS)
-    pal_id = os.getenv("TAVUS_PAL_ID")
-    if mode == "real" and pal_id:
+    if mode == "real" and "tavus_pal_id" not in env_settings():
+        pal_id = os.getenv("TAVUS_PAL_ID")
         for persona in personas:
-            if persona.providers.tavus is not None:
+            if pal_id and persona.providers.tavus is not None and not persona.providers.tavus.pal_id:
                 persona.providers.tavus.pal_id = pal_id
     return personas
 

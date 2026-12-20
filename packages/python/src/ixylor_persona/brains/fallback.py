@@ -117,6 +117,35 @@ class FallbackBrain:
             return None
         return state
 
+    def _entry_ready(self, name: str) -> bool:
+        entry = self._llms.get(name)
+        return callable(entry.stream) if isinstance(entry, LLMAdapter) else callable(entry)
+
+    async def _probe_primary(self, name: str, ctx: BrainContext) -> None:
+        """Read one spoken delta from the selected model and close its stream."""
+        llm = self._llms[name]
+        probe: Message = {"role": "user", "content": "Reply only with OK."}
+        ctx = replace(ctx, messages=[{"role": probe["role"], "content": probe["content"]}])
+        request = LLMRequest(
+            ctx.persona.prompt,
+            (probe,),
+            ctx.session_id,
+            ctx.generation_id,
+        )
+        stream = (
+            llm.stream(request)
+            if isinstance(llm, LLMAdapter)
+            else _plain(llm, ctx, ctx.persona.prompt)
+        )
+        try:
+            async for event in stream:
+                if isinstance(event, TextDelta) and event.text.strip():
+                    return
+        finally:
+            if close := getattr(stream, "aclose", None):
+                await close()
+        raise BrainExhaustedError("The primary brain returned no spoken text.")
+
     def active_llm(self, session_id: str) -> str | None:
         """Return the current or most recently attempted model."""
         state = self._lookup(session_id)
@@ -225,7 +254,7 @@ class FallbackBrain:
                 await asyncio.gather(cancelled, return_exceptions=True)
                 await close_stream()
 
-    async def __call__(self, ctx: BrainContext) -> AsyncIterator[str]:
+    async def __call__(self, ctx: BrainContext) -> AsyncGenerator[str, None]:
         """Try each eligible model once, continuing after any already spoken text."""
         order = self._order if ctx.brain_order is None else _order(ctx.brain_order, self._llms)
         sid = ctx.session_id

@@ -13,6 +13,11 @@ pip install ixylor-persona
 
 ## Quickstart
 
+Use `build_persona` and `await server.create_session` inside your own authenticated endpoint.
+[Quick start](https://ixylor-persona.vercel.app/docs/quick-start) shows the complete flow.
+The example below uses the optional SDK route with a static persona.
+
+
 ```python
 import os
 from fastapi import FastAPI
@@ -33,6 +38,7 @@ server = PersonaServer(
     brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
     tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
     anam_llm_id=os.environ["ANAM_LLM_ID"],
+    tavus_pal_id=os.environ.get("TAVUS_PAL_ID"),
 )
 # The lifespan runs the heartbeat watchdog and orphan sweeper, and on graceful shutdown
 # drains active sessions and confirms provider stops within a 10 s drain budget.
@@ -77,12 +83,35 @@ Rate-limit creation per user or IP inside your `authorize` hook. It has a 10-sec
 
 ## Setup
 
-Run `ixylor-persona setup --personas ./personas --public-base-url https://example.com --dry-run`
-to inspect masked provider requests. Remove `--dry-run` to register resources, then save the
-printed Anam LLM ID as `ANAM_LLM_ID` and each Tavus PAL ID in its persona file. Existing
-resources (`ANAM_LLM_ID` set, a persona with `pal_id`) are kept and reported; they point at
-the URL and secret they were created with, so pass `--replace` after the public URL or the
-brain secret changes.
+Start the app behind its public HTTPS URL so `/persona/health` can answer. Use the setup bootstrap
+in [Quick start](https://ixylor-persona.vercel.app/docs/quick-start) before you have provider IDs.
+Run `ixylor-persona setup --public-base-url https://example.com --dry-run` to inspect masked requests.
+Remove `--dry-run` to register the deployment resources. Save the printed `ANAM_LLM_ID` and
+`TAVUS_PAL_ID`, restart your app and run `ixylor-persona check`. Add `--brain` to make a single
+test call to the primary built-in model. With Azure, use `AZURE_OPENAI_API_VERSION`.
+
+For Tavus setup, supply `TAVUS_DEFAULT_FACE_ID` or pass `--personas` to use a face from the files.
+`--personas` also enables voice parity checking and management of explicit PAL IDs. Pass `--replace`
+after the public URL or brain secret changes. Live setup waits for DNS and HTTPS health up to
+`--wait-seconds` (60 by default) and prints masked provider HTTP diagnostics on failure.
+
+## Runtime personas
+
+In your authenticated endpoint, call `build_persona(prompt=..., anam=AnamSettings(...))`
+with settings from an allow-list or your database. Call
+`await server.create_session(persona, user_id=...)` and return `grant.model_dump(mode="json")`.
+Map `SessionStartError` with `HTTPException(e.http_status, e.to_dict())`. The SDK validates
+the provider order and brain before billable startup. Call
+`await server.validate_persona(persona, check="strict")` to validate a saved draft.
+
+Wire your endpoint to `PersonaRoom` with `createSession={() => fetch(...)}`, or pass a
+successful grant to `client.connect({ grant })`. Keep the SDK router and lifespan mounted.
+The SDK start route still accepts a registered persona name.
+[Runtime personas guide](https://ixylor-persona.vercel.app/docs/runtime-personas)
+
+Tavus uses `TAVUS_PAL_ID` for deployment defaults. Explicit persona PALs take precedence.
+The SDK creates custom PAL variants on demand and reuses PALs with verified ownership.
+Use `InMemoryStore(tavus_pal_cache_path="tavus-pals.sqlite")` for a persistent bounded PAL cache.
 
 ## Cost safety commands
 
@@ -101,6 +130,7 @@ it. The token stays the same across failover. `GET /sessions/{sid}` never return
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/health` | Public HTTPS readiness response `{"ok":true}` |
 | POST | `/sessions` | Create session and provider grant |
 | POST | `/sessions/{sid}/failover` | Switch provider |
 | POST | `/sessions/{sid}/provider-session` | Record Anam session ID |

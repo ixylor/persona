@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Literal, cast
 
 import yaml
-from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    Field,
+    ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
 
 from .providers.registry import _PROVIDERS, _ProviderName
 
@@ -35,6 +43,25 @@ class Failover(BaseModel):
     media_stall_ms: int = Field(default=8000, ge=1000, le=60_000)
     return_to_primary: Literal[False] = False
 
+    @field_validator("order", mode="wrap")
+    @classmethod
+    def _validate_injected_order(
+        cls, value: object, handler: ValidatorFunctionWrapHandler, info: ValidationInfo
+    ) -> list[ProviderName] | None:
+        # The server can revalidate a previously resolved order with injected adapters.
+        injected = (
+            info.context.get("injected_providers") if isinstance(info.context, dict) else None
+        )
+        if (
+            injected
+            and isinstance(value, list)
+            and all(
+                isinstance(name, str) and (name in _PROVIDERS or name in injected) for name in value
+            )
+        ):
+            return cast(list[ProviderName], value)
+        return cast(list[ProviderName] | None, handler(value))
+
 
 class InputConfig(BaseModel):
     """Initial media settings."""
@@ -52,9 +79,10 @@ class _BrainConfig(BaseModel):
     @classmethod
     def _validate_names(cls, value: list[str] | None) -> list[str] | None:
         if value is not None and (
-            len(set(value)) != len(value) or any(not re.fullmatch("[a-z0-9_-]+", n) for n in value)
+            len(set(value)) != len(value)
+            or any(not re.fullmatch("[a-z0-9_-]{1,64}", n) for n in value)
         ):
-            raise ValueError("brain.order requires unique names matching [a-z0-9_-]+")
+            raise ValueError("brain.order requires unique names matching [a-z0-9_-]{1,64}")
         return value
 
 
@@ -65,7 +93,7 @@ class VoiceSource(BaseModel):
     """
 
     vendor: VoiceVendor = Field(validation_alias=AliasChoices("vendor", "provider"))
-    voice_id: str = Field(min_length=1)
+    voice_id: str = Field(min_length=1, max_length=128)
     model: str | None = None
 
 
@@ -93,9 +121,11 @@ class AnamDataRetention(BaseModel):
 class AnamConfig(BaseModel):
     """Anam persona settings."""
 
-    avatar_id: str
-    voice_id: str
+    avatar_id: str = Field(min_length=1, max_length=128)
+    voice_id: str = Field(min_length=1, max_length=128)
     avatar_model: str | None = None
+    language: str | None = Field(default=None, min_length=1)
+    """Provider language code, for example `en`. None leaves the provider default."""
     voice_source: VoiceSource | None = None
     voice_detection: VoiceDetection | None = None
     data_retention: AnamDataRetention = Field(default_factory=AnamDataRetention)
@@ -105,20 +135,20 @@ class TavusTTS(BaseModel):
     """Tavus voice settings."""
 
     engine: Literal["cartesia", "elevenlabs"]
-    external_voice_id: str
+    external_voice_id: str = Field(min_length=1, max_length=128)
     model: str | None = None
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Z_][A-Z0-9_]*$")
     """Name of a server environment variable holding the TTS vendor key for a private voice.
-    Read only by ``ixylor-persona setup`` when it registers the PAL; never logged or sent to
+    Read when the SDK registers a PAL; never logged or sent to
     the browser."""
 
 
 class TavusConfig(BaseModel):
     """Tavus PAL settings."""
 
-    face_id: str
-    pal_id: str | None = None
-    tts: TavusTTS
+    face_id: str = Field(min_length=1, max_length=128)
+    pal_id: str | None = Field(default=None, min_length=1, max_length=128)
+    tts: TavusTTS | None = None
     perception: Literal["off", "raven-1", "raven-2"] = "off"
     turn_taking_patience: Literal["low", "medium", "high"] = "medium"
 
@@ -164,10 +194,10 @@ class Persona(BaseModel):
         if not 1 <= len(order) <= 3 or len(set(order)) != len(order):
             raise ValueError("failover.order must contain 1..3 unique providers")
         for name in order:
-            if getattr(self.providers, name) is None:
+            if name in _PROVIDERS and getattr(self.providers, name) is None:
                 raise ValueError(f"providers.{name} required by failover.order")
         for name in order:
-            if check := _PROVIDERS[name].check_policy:
+            if name in _PROVIDERS and (check := _PROVIDERS[name].check_policy):
                 check(self)
 
 
@@ -312,6 +342,8 @@ def voice_parity_issues(persona: Persona) -> list[ParityIssue]:
     if source.vendor not in _TAVUS_VENDORS:
         impossible = "voice parity impossible: Fish voices are Anam-only; Tavus supports "
         return [("error", impossible + "cartesia or elevenlabs")]
+    if tavus.tts is None:
+        return [("warning", "voice parity unverified: set providers.tavus.tts")]
     if (source.vendor, source.voice_id) != (tavus.tts.engine, tavus.tts.external_voice_id):
         return [("warning", "voice will change on failover")]
     if source.model and tavus.tts.model and source.model != tavus.tts.model:
@@ -330,6 +362,7 @@ def env_settings() -> dict[str, str | None]:
             "brain_secret": "PERSONA_BRAIN_SECRET",
             "tavus_callback_secret": "PERSONA_TAVUS_CALLBACK_SECRET",
             "anam_llm_id": "ANAM_LLM_ID",
+            "tavus_pal_id": "TAVUS_PAL_ID",
             "anam_api_key_id": "ANAM_API_KEY_ID",
         }.items()
     }

@@ -5,17 +5,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
+import secrets
 import sys
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, quote_plus, unquote
 
 import httpx
 
+from ._diagnostics import _check_brain, _health, _https_base, _resolve, _Resolver, _wait_for_health
+from .brains.registry import _validate_builtin_order
 from .config import (
     Persona,
+    TavusConfig,
     _parse_provider_order,
     _read_personas,
     _resolve_order,
@@ -24,9 +30,10 @@ from .config import (
     voice_parity_issues,
 )
 from .providers.anam import AnamAdapter
-from .providers.base import _write_resource
+from .providers.base import _read_resource, _write_resource
 from .providers.registry import _PROVIDERS
 from .providers.tavus import _PALS_URL, TavusAdapter, _pal_patch
+from .server import _validate_server_secrets
 
 _OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
 _ANAM_LLMS_URL = "https://api.anam.ai/v1/llms"
@@ -52,13 +59,6 @@ def _load_env(path: Path) -> None:
         os.environ.setdefault(key, value)
 
 
-def _require_https(url: str) -> None:
-    """Providers call these URLs: Anam requires HTTPS for new LLM URLs, Tavus for callbacks."""
-    parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
-        raise SystemExit(f"--public-base-url must be an HTTPS URL with a host, got {url!r}")
-
-
 def _check_voices(personas: list[Persona]) -> None:
     """Print voice-parity warnings; refuse to register anything when parity is impossible."""
     errors: list[str] = []
@@ -74,20 +74,32 @@ def _check_voices(personas: list[Persona]) -> None:
         raise SystemExit("Setup stopped: " + "; ".join(errors))
 
 
-async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = None) -> None:
+async def setup(
+    args: argparse.Namespace,
+    client: httpx.AsyncClient | None = None,
+    *,
+    resolve_host: _Resolver | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> None:
     """Register custom LLM and PAL resources, or print masked requests.
 
     Refuses non-HTTPS public URLs, impossible voice parity (Fish on Tavus) and private Tavus
     voices whose key variable is unset, before any provider call.
     Live setup filters inherited orders to providers with API keys.
     """
-    _require_https(args.public_base_url)
+    try:
+        base = _https_base(args.public_base_url, args.prefix)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    wait_seconds = getattr(args, "wait_seconds", 60.0)
+    if not math.isfinite(wait_seconds) or wait_seconds <= 0:
+        raise SystemExit("--wait-seconds must be a positive finite number")
     env = env_settings()
     env_order = env["provider_order"]
     default_order = _validate_provider_order(
         _parse_provider_order(env_order) if env_order is not None else None, None
     )
-    base = args.public_base_url.rstrip("/") + args.prefix
     secret = os.environ.get("PERSONA_BRAIN_SECRET", "")
     keys = {name: (env[spec.key_setting] or "").strip() for name, spec in _PROVIDERS.items()}
     configured = tuple(name for name in default_order if keys[name])
@@ -113,10 +125,38 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
         )
         return _resolve_order(persona, configured, None)
 
-    personas = _read_personas(args.personas, resolve_for_setup)
+    personas = _read_personas(args.personas, resolve_for_setup) if args.personas else []
     replace = bool(getattr(args, "replace", False))
+    targets = {name for persona in personas for name in persona.failover.order or ()}
+    targets.update(configured)
+    if args.dry_run and not args.personas and not configured:
+        targets.update(default_order)
+    if not args.dry_run and not targets and not missing:
+        missing.update(_PROVIDERS[name].key_env for name in default_order)
     if not args.dry_run and not secret.strip():
         missing.add("PERSONA_BRAIN_SECRET")
+    existing_pal = os.getenv("TAVUS_PAL_ID") or None
+    assignments: dict[str, TavusConfig] = {}
+    if replace:
+        for persona in personas:
+            cfg = persona.providers.tavus
+            if cfg is None or cfg.pal_id is None or "tavus" not in (persona.failover.order or ()):
+                continue
+            if cfg.pal_id == existing_pal or (
+                cfg.pal_id in assignments and cfg != assignments[cfg.pal_id]
+            ):
+                raise SystemExit(f"Conflicting setup settings for Tavus PAL {cfg.pal_id!r}.")
+            assignments[cfg.pal_id] = cfg
+    face = os.getenv("TAVUS_DEFAULT_FACE_ID", "").strip() or next(
+        (
+            p.providers.tavus.face_id
+            for p in personas
+            if p.providers.tavus and "tavus" in (p.failover.order or ())
+        ),
+        "",
+    )
+    if "tavus" in targets and (not existing_pal or replace) and not face:
+        missing.add("TAVUS_DEFAULT_FACE_ID")
     if missing:
         raise SystemExit(
             "Setup requires these environment variables: " + ", ".join(sorted(missing))
@@ -125,12 +165,13 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
+        if not args.dry_run:
+            await _wait_for_health(http, base, wait_seconds, resolve_host or _resolve, clock, sleep)
         existing_llm = os.environ.get("ANAM_LLM_ID")
-        uses_anam = any("anam" in (p.failover.order or ()) for p in personas)
-        if uses_anam and existing_llm and not replace:
+        if "anam" in targets and existing_llm and not replace:
             # Reused as-is: it still calls the URL and secret it was registered with.
             print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to update it)")
-        elif uses_anam:
+        elif "anam" in targets:
             await _setup_anam(http, base, secret, keys["anam"], existing_llm, dry_run=args.dry_run)
         tavus = TavusAdapter(
             keys["tavus"],
@@ -142,20 +183,38 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
         )
         for persona in personas:
             cfg = persona.providers.tavus
-            if cfg is None or "tavus" not in (persona.failover.order or ()):
+            if (
+                cfg is None
+                or not cfg.pal_id
+                or cfg.pal_id == existing_pal
+                or "tavus" not in (persona.failover.order or ())
+            ):
                 continue
-            if cfg.pal_id and not replace:
+            if not replace:
                 print(
                     f"{persona.name} PAL_ID={cfg.pal_id} kept "
                     "(in the persona file; pass --replace to update it)"
                 )
                 continue
-            if args.dry_run:
-                _preview_pal(tavus, persona, cfg.pal_id)
-            elif cfg.pal_id and await tavus.update_pal(cfg.pal_id, persona):
-                print(f"{persona.name} PAL_ID={cfg.pal_id} updated")
+            await _setup_pal(
+                tavus, tavus.pal_body(persona), cfg.pal_id, f"{persona.name} PAL_ID", args.dry_run
+            )
+        if "tavus" in targets:
+            if existing_pal and not replace:
+                print(f"TAVUS_PAL_ID={existing_pal} kept (set; pass --replace to update it)")
             else:
-                print(f"{persona.name} PAL_ID=" + await tavus.create_pal(persona))
+                body = tavus._pal_body(TavusConfig(face_id=face), "ixylor-persona-deployment")
+                await _setup_pal(tavus, body, existing_pal, "TAVUS_PAL_ID", args.dry_run)
+    except httpx.HTTPStatusError as exc:
+        voice_keys = [
+            os.getenv(tts.api_key_env, "")
+            for persona in personas
+            if (tavus_cfg := persona.providers.tavus) and (tts := tavus_cfg.tts) and tts.api_key_env
+        ]
+        _registration_error(
+            exc, [secret, *keys.values(), *voice_keys, env["tavus_callback_secret"] or ""]
+        )
+        raise
     finally:
         if owns_client:
             await http.aclose()
@@ -183,6 +242,31 @@ async def _setup_anam(
         print(f"{method} {url} " + json.dumps({**body, "secret": "***"}))
         return
     headers = {"Authorization": f"Bearer {api_key}"}
+    if llm_id:
+        current = await _read_resource(http, _ANAM_LLMS_URL, llm_id, headers)
+        if current.status_code == 404:
+            llm_id, method, url = None, "POST", _ANAM_LLMS_URL
+        else:
+            current.raise_for_status()
+            try:
+                data = current.json()
+                urls = data.get("urls") if isinstance(data, dict) else None
+                owned = (
+                    isinstance(urls, list)
+                    and data.get("modelName") == "ixylor-persona-brain"
+                    and any(
+                        isinstance(item, dict)
+                        and isinstance(endpoint := item.get("url"), str)
+                        and endpoint.endswith("/brain")
+                        for item in urls
+                    )
+                )
+            except ValueError:
+                owned = False
+            if not owned:
+                raise SystemExit(
+                    f"Cannot replace Anam LLM {llm_id!r}: SDK ownership could not be verified"
+                )
     response = await _write_resource(http, method, url, body, headers, allow_missing=bool(llm_id))
     if llm_id and response.status_code != 404:
         print(f"ANAM_LLM_ID={llm_id} updated")
@@ -192,8 +276,19 @@ async def _setup_anam(
     print("ANAM_LLM_ID=" + str(response.json()["id"]))
 
 
-def _preview_pal(tavus: TavusAdapter, persona: Persona, pal_id: str | None) -> None:
-    body = tavus.pal_body(persona)
+async def _setup_pal(
+    tavus: TavusAdapter, body: dict[str, object], pal_id: str | None, label: str, dry_run: bool
+) -> None:
+    if not dry_run:
+        try:
+            updated = pal_id is not None and await tavus._update_pal(pal_id, body)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
+        if updated:
+            print(f"{label}={pal_id} updated")
+        else:
+            print(f"{label}=" + await tavus._create_pal(body))
+        return
     layers = body["layers"]
     if isinstance(layers, dict) and isinstance(layers.get("llm"), dict):
         layers["llm"]["api_key"] = "***"
@@ -203,6 +298,162 @@ def _preview_pal(tavus: TavusAdapter, persona: Persona, pal_id: str | None) -> N
         print(f"PATCH {_PALS_URL}/{quote(pal_id, safe='')} " + json.dumps(_pal_patch(body)))
     else:
         print(f"POST {_PALS_URL} " + json.dumps(body))
+
+
+def _mask_text(text: str, values: list[str]) -> str:
+    for value in values:
+        text = text.replace(value, "***")
+    return text
+
+
+def _redact_json(value: object, variants: list[str]) -> object:
+    if isinstance(value, str):
+        return _mask_text(value, variants)
+    if isinstance(value, list):
+        return [_redact_json(item, variants) for item in value]
+    if isinstance(value, dict):
+        return {
+            _mask_text(key, variants): (
+                "***"
+                if re.search(
+                    r"authorization|apikey|secret|token|password|credential",
+                    re.sub(r"[^a-z]", "", key.lower()),
+                )
+                else _redact_json(item, variants)
+            )
+            for key, item in value.items()
+        }
+    return value
+
+
+def _registration_error(exc: httpx.HTTPStatusError, secret_values: list[str]) -> None:
+    request = exc.request
+    provider = "Anam LLM" if request.url.host == "api.anam.ai" else "Tavus PAL"
+    operation = {"POST": "create", "GET": "ownership lookup"}.get(request.method, "update")
+    identifier = (
+        "" if operation == "create" else unquote(request.url.raw_path.decode().rsplit("/", 1)[-1])
+    )
+    variants = sorted(
+        {
+            form
+            for value in secret_values
+            if value
+            for encoded in (
+                value,
+                quote(value, safe=""),
+                quote_plus(value),
+                json.dumps(value)[1:-1],
+                json.dumps(value, ensure_ascii=False)[1:-1],
+            )
+            for form in (encoded, encoded.replace("/", r"\/"))
+        },
+        key=len,
+        reverse=True,
+    )
+    identifier = _mask_text(identifier, variants)
+    try:
+        body = json.dumps(_redact_json(exc.response.json(), variants), ensure_ascii=False)
+    except (ValueError, RecursionError):
+        body = _mask_text(exc.response.text, variants)
+    resource = f" {identifier!r}" if identifier else ""
+    message = f"{provider} {operation}{resource} failed with HTTP {exc.response.status_code}"
+    body = "".join(char if char.isprintable() else " " for char in body).strip()
+    encoded = body.encode("utf-8", errors="replace")
+    preview = encoded[:1024].decode("utf-8", errors="ignore")
+    print(f"{message}. {preview}{'…' if len(encoded) > 1024 else ''}".rstrip(), file=sys.stderr)
+
+
+async def _check(
+    args: argparse.Namespace,
+    http: httpx.AsyncClient,
+    *,
+    resolve_host: _Resolver = _resolve,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    env = env_settings()
+    problems: list[str] = []
+    keys: set[str] = {
+        name for name, spec in _PROVIDERS.items() if (env[spec.key_setting] or "").strip()
+    }
+    raw_order = env["provider_order"]
+    try:
+        providers = (
+            _validate_provider_order(_parse_provider_order(raw_order), None)
+            if raw_order is not None
+            else keys
+        )
+    except ValueError as exc:
+        problems.append(str(exc))
+        providers = keys
+    if not providers:
+        problems.append("Set ANAM_API_KEY or TAVUS_API_KEY for the deployment.")
+    try:
+        _validate_provider_order(list(providers), keys)
+    except ValueError as exc:
+        problems.append(str(exc))
+    try:
+        _validate_server_secrets(
+            env["brain_secret"] or "", env["tavus_callback_secret"] or "", "tavus" in keys
+        )
+        if (raw_brain := os.getenv("PERSONA_BRAIN_ORDER")) is not None:
+            _validate_builtin_order((name.strip() for name in raw_brain.split(",")), os.environ)
+    except ValueError as exc:
+        problems.append(str(exc))
+    required = {"PERSONA_BRAIN_SECRET": env["brain_secret"]}
+    if "anam" in providers:
+        required.update(ANAM_API_KEY=env["anam_api_key"], ANAM_LLM_ID=env["anam_llm_id"])
+    if "tavus" in providers:
+        required.update(
+            TAVUS_API_KEY=env["tavus_api_key"],
+            TAVUS_PAL_ID=env["tavus_pal_id"],
+            PERSONA_TAVUS_CALLBACK_SECRET=env["tavus_callback_secret"],
+        )
+    problems.extend(
+        f"{key} is required." for key, value in required.items() if not (value or "").strip()
+    )
+    url = args.public_base_url or env["public_base_url"]
+    if not url:
+        problems.append("Set PERSONA_PUBLIC_BASE_URL or pass --public-base-url.")
+    else:
+        try:
+            base = _https_base(url, args.prefix)
+        except ValueError as exc:
+            problems.append(str(exc))
+        else:
+            try:
+                async with asyncio.timeout(10):
+                    await _health(http, base, resolve_host)
+                print(f"HTTPS health OK at {base}/health")
+            except (OSError, httpx.HTTPError, ValueError):
+                problems.append(f"Could not reach {base}/health over HTTPS or verify its response.")
+            try:
+                async with asyncio.timeout(10):
+                    response = await http.post(
+                        base + "/brain/v1/chat/completions",
+                        headers={
+                            "Authorization": "Bearer ixylor-check-" + secrets.token_urlsafe(18)
+                        },
+                        json={},
+                        follow_redirects=False,
+                    )
+                if response.status_code == 401 and response.json() == {
+                    "detail": {"error": "unauthorized"}
+                }:
+                    print("Brain route rejected the invalid secret.")
+                else:
+                    problems.append(
+                        f"Brain route did not return the SDK's 401 (HTTP {response.status_code})."
+                    )
+            except (OSError, httpx.HTTPError, ValueError):
+                problems.append(
+                    f"Could not verify the brain route at {base}/brain/v1/chat/completions."
+                )
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems or (args.brain and not await _check_brain(clock)):
+        return 2
+    print("Deployment check passed.")
+    return 0
 
 
 async def _owned_sessions(
@@ -368,16 +619,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     env_help = "Load environment variables from PATH (default: .env in the current directory)"
     parser.add_argument("--env-file", type=Path, metavar="PATH", help=env_help)
     commands = parser.add_subparsers(dest="command", required=True)
-    command = commands.add_parser("setup", help="Register Anam LLM and Tavus PALs")
-    command.add_argument("--personas", required=True)
+    command = commands.add_parser("setup", help="Register deployment resources for Anam and Tavus")
+    command.add_argument("--personas")
     command.add_argument("--public-base-url", required=True)
     command.add_argument("--prefix", default="/persona")
     command.add_argument("--dry-run", action="store_true")
+    command.add_argument("--wait-seconds", type=float, default=60)
     command.add_argument(
         "--replace",
         action="store_true",
         help="Update the registered Anam LLM and Tavus PALs in place (new ones only if missing)",
     )
+    check = commands.add_parser("check", help="Check the deployment without starting a session")
+    check.add_argument("--public-base-url")
+    check.add_argument("--prefix", default="/persona")
+    check.add_argument("--brain", action="store_true")
     list_help = "List this SDK's open sessions"
     kill_help = "End this SDK's open sessions (asks first; --yes to skip)"
     listing = commands.add_parser("list", help=list_help, description=list_help)
@@ -386,7 +642,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     status_command = commands.add_parser("status", help="Show this SDK's open sessions")
     export = commands.add_parser("export-contracts", help="Write JSON schemas")
     export.add_argument("directory")
-    for subcommand in (command, listing, kill, status_command, export):
+    for subcommand in (command, check, listing, kill, status_command, export):
         subcommand.add_argument(
             "--env-file", type=Path, metavar="PATH", default=argparse.SUPPRESS, help=env_help
         )
@@ -399,7 +655,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     if args.command == "setup":
-        asyncio.run(setup(args))
+        try:
+            asyncio.run(setup(args))
+        except httpx.HTTPStatusError:
+            raise SystemExit(2) from None
+        except httpx.RequestError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(2) from None
+    elif args.command == "check":
+
+        async def check_deployment() -> int:
+            async with httpx.AsyncClient(timeout=10) as http:
+                return await _check(args, http)
+
+        raise SystemExit(asyncio.run(check_deployment()))
     elif args.command == "status":
         code = asyncio.run(status())
         if code:

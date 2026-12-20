@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
+from pydantic import BaseModel, Field, SkipValidation, field_serializer
+
 from .config import Persona, ProviderName
 
 
@@ -85,7 +87,7 @@ class Session:
     history: list[TranscriptTurn] = field(default_factory=list)
     created_at: datetime = field(default_factory=utcnow)
     last_heartbeat_at: datetime = field(default_factory=utcnow)
-    grants: dict[str, SessionGrant] = field(default_factory=dict)
+    grants: dict[str, _AttemptGrant] = field(default_factory=dict)
     deadline_at: datetime | None = None
     """Absolute end of the whole session, fixed at create and unchanged across failover."""
     needs_cleanup: bool = False
@@ -107,21 +109,72 @@ class Session:
         return self.attempts[-1].key if self.attempts else None
 
 
-@dataclass
-class SessionGrant:
-    """Browser-safe credentials and connection settings."""
+class _AnamCredentials(BaseModel):
+    type: Literal["anam"]
+    session_token: str = Field(min_length=1)
 
-    session_id: str
+
+class _TavusCredentials(BaseModel):
+    type: Literal["tavus"]
+    conversation_id: str = Field(min_length=1)
+    room_url: str = Field(min_length=1)
+    meeting_token: str = Field(min_length=1)
+
+
+class _ClientConfig(BaseModel):
+    start_timeout_ms: int
+    media_stall_ms: int
+    input_mode: Literal["hands_free", "push_to_talk"]
+    camera_to_provider: bool
+    ptt: dict[str, object] = Field(
+        description=(
+            "Provider push-to-talk tuning. 'anam': {push_to_talk, hands_free}, each a camelCase "
+            "Anam voiceDetectionOptions object (endOfSpeechSensitivity?, "
+            "silenceBeforeAutoEndTurnSeconds, silenceBeforeSkipTurnSeconds) to send via the "
+            "persona_config data message when that mode becomes effective. 'tavus': "
+            "{participant_pause_sensitivity}. Unknown or missing entries mean no tuning."
+        )
+    )
+    greeting: bool = Field(
+        default=False,
+        description=(
+            "True only when this attempt speaks the persona greeting (no earlier attempt of the "
+            "session was created). Missing means false."
+        ),
+    )
+
+
+class _AttemptGrant(BaseModel):
+    """An attempt grant cached internally without the browser capability."""
+
+    session_id: str = Field(pattern=r"^ps_[a-f0-9]{26}$")
     persona: str
-    provider: ProviderName
+    # These names come from the server's resolved registry, never a provider response.
+    provider: SkipValidation[ProviderName]
     attempt: int
-    remaining: list[ProviderName]
-    credentials: dict[str, str]
-    client_config: dict[str, object]
-    max_session_seconds: int = 0
-    """Seconds left before ``deadline_at``; the provider session is capped to this."""
-    deadline_at: str = ""
-    """ISO-8601 UTC absolute session deadline."""
+    remaining: list[SkipValidation[ProviderName]]
+    credentials: _AnamCredentials | _TavusCredentials = Field(repr=False)
+    client_config: _ClientConfig
+    max_session_seconds: int = Field(ge=0)
+    deadline_at: datetime
+
+    @field_serializer("deadline_at", when_used="json")
+    def _deadline_json(self, deadline: datetime) -> str:
+        return deadline.isoformat()
+
+
+class SessionGrant(_AttemptGrant):
+    """Browser-safe credentials and connection settings for one validated attempt."""
+
+    client_token: str = Field(
+        repr=False,
+        min_length=32,
+        description=(
+            "Per-session capability token. Send as 'Authorization: Bearer <token>' on every "
+            'later session route; /end also accepts it as {"client_token": ...} in the body. '
+            "Unchanged across failover."
+        ),
+    )
 
 
 @dataclass(frozen=True)

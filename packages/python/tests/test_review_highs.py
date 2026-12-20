@@ -368,7 +368,7 @@ async def test_listing_failure_during_compensation_is_logged_not_raised(
     with caplog.at_level(logging.ERROR, logger="ixylor_persona"):
         async with http(app) as c:
             created = await c.post("/persona/sessions", json={"persona": "coach"})
-    assert created.status_code == 200 and created.json()["provider"] == "anam"
+    assert created.status_code == 502
     assert "provider.start.unreconciled" in events(caplog)
 
 
@@ -851,13 +851,14 @@ async def test_real_asgi_disconnect_with_async_store_keeps_interrupted_partial()
                 await asyncio.sleep(0)
             await super().append_turn(session_id, turn)
 
-    store = YieldingStore()
+    clock = Clock()
+    store = YieldingStore(clock=clock)
 
     async def stuck(ctx: BrainContext) -> AsyncIterator[str]:
         yield "partial"
         await asyncio.Event().wait()
 
-    app, server, _, _ = build(order=["tavus"], brain=stuck, store=store)
+    app, server, _, _ = build(clock, order=["tavus"], brain=stuck, store=store)
     async with http(app) as c:
         sid, _ = await create(c)
         body = json.dumps(brain_body(sid)).encode()
@@ -937,8 +938,8 @@ async def test_custom_async_iterator_brain_is_closed() -> None:
 class DetachedStore(InMemoryStore):
     """Returns copies, like a database-backed store; ``gate`` pauses the next read."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, clock: Clock) -> None:
+        super().__init__(clock=clock)
         self.gate: asyncio.Event | None = None
 
     async def get(self, session_id: str) -> Session | None:
@@ -955,8 +956,9 @@ class DetachedStore(InMemoryStore):
 
 @pytest.mark.asyncio
 async def test_delayed_heartbeat_never_revives_an_ended_session() -> None:
-    store = DetachedStore()
-    app, _server, _, tavus = build(order=["tavus"], store=store)
+    clock = Clock()
+    store = DetachedStore(clock=clock)
+    app, _server, _, tavus = build(clock, order=["tavus"], store=store)
     async with http(app) as c:
         sid, token = await create(c)
         gate = asyncio.Event()
@@ -1012,8 +1014,9 @@ class FlakyStore(InMemoryStore):
 
 @pytest.mark.asyncio
 async def test_failed_webhook_processing_is_not_deduplicated() -> None:
-    store = FlakyStore()
-    app, server, _, _ = build(order=["tavus"], store=store)
+    clock = Clock()
+    store = FlakyStore(clock=clock)
+    app, server, _, _ = build(clock, order=["tavus"], store=store)
     event = {"conversation_id": "c1", "event_type": "system.shutdown", "timestamp": "t1"}
     raw = json.dumps(event).encode()
     import hashlib as _h

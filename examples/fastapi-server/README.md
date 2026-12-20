@@ -26,21 +26,29 @@ ANAM_LLM_ID=
 TAVUS_PAL_ID=
 ```
 
-The demo persona lives in `personas/demo.json`. Register its provider resources using the same public
-URL as in `.env`.
+The demo uses the static persona in `personas/demo.json`. With the SDK from this checkout, start the
+app in fake mode so the tunnel can reach `/persona/health` before provider registration. Use
+`PERSONA_MODE=fake uv run --project ../../packages/python uvicorn app:app --port 8000` from this folder.
+In PowerShell, set `$env:PERSONA_MODE = 'fake'` before running `uv run`. Keep that server running while
+you register resources with the same HTTPS URL in a second terminal. The published SDK in
+`requirements.txt` uses its original setup workflow, which can register before the app starts.
 
 ```sh
 ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel.example.com
 ```
 
-Copy the printed `ANAM_LLM_ID` and Tavus `PAL_ID` into `.env` as `ANAM_LLM_ID` and `TAVUS_PAL_ID`.
-Run setup again with `--replace` if the URL or brain secret changes.
+Copy the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` into `.env`. If your pinned standalone CLI prints
+`demo PAL_ID`, save its value as `TAVUS_PAL_ID`. Run setup again with `--replace` if the URL or brain
+secret changes. Stop the fake server and start in real mode. With the current SDK, run
+`ixylor-persona check` after restarting to verify health and brain authentication.
 
 ```sh
 uvicorn app:app --port 8000
 ```
 
 The example defaults to real mode. Start the Next.js example and enter your `PERSONA_DEMO_ACCESS_KEY` in the room.
+
+For browser-selected settings, see [Runtime personas](https://ixylor-persona.vercel.app/docs/runtime-personas).
 
 The example allows one active session, up to five session starts per minute per address, and caps
 each session at 300 seconds. After a session, check the active counts or list individual sessions.
@@ -49,6 +57,10 @@ each session at 300 seconds. After a session, check the active counts or list in
 ixylor-persona status
 ixylor-persona list
 ```
+
+This example starts a named persona through the SDK route. Both start paths run ID pre-flight
+before creating provider credentials. For an application-owned endpoint, use the
+[runtime persona flow](https://ixylor-persona.vercel.app/docs/runtime-personas).
 
 ## Choose a brain
 

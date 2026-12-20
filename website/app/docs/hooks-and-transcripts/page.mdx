@@ -11,13 +11,15 @@ Use server hooks to decide who can open a session and to receive conversation ev
 
 ## Authorise session creation
 
-`authorize(request)` is async and receives the FastAPI `Request` for `POST /sessions`. Return `None` to deny the request with `401 unauthorized`, or a dictionary to allow it. An empty dictionary allows the request. The result is available under `ctx.metadata["auth"]`, and the SDK excludes it from the browser's session response.
+`authorize(request)` is async and receives the FastAPI `Request` for `POST /sessions`. Return `None` to deny the request with `401 unauthorized`, or a dictionary to allow it. An empty dictionary allows the request. The result is available server-side as `ctx.auth` in the brain. The SDK drops the reserved `auth` key from metadata and excludes the authorization result from browser responses.
 
 <Callout kind="security">
   Protect new sessions with your application's authentication and access policy. Authorisation runs
-  inline before a session starts and is outside the background hook timeout. Later browser calls use
-  the per-session bearer token.
+  inline before persona resolution and has a 10-second timeout. Later browser calls use the
+  per-session bearer token.
 </Callout>
+
+To choose a persona after authorization, see [Runtime personas](/docs/runtime-personas).
 
 ## Receive lifecycle events
 

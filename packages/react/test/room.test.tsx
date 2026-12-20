@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
 import { StrictMode, useEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
@@ -101,6 +103,67 @@ it('renders idle device controls and moves from Start to live', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'End' }));
   expect(screen.getByText('Session ended')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Start again' })).toBeVisible();
+});
+
+function customerGrant(): SessionGrant {
+  return {
+    ...anam,
+    session_id: 'ps_' + 'a'.repeat(26),
+    client_token: 'a'.repeat(43),
+    max_session_seconds: 900,
+    deadline_at: new Date(Date.now() + 900_000).toISOString(),
+    client_config: { ...anam.client_config, ptt: {} },
+  };
+}
+
+it('calls the customer endpoint on Start and connects with its grant', async () => {
+  const createSession = vi.fn(async () => new Response(JSON.stringify(customerGrant())));
+  mount({ persona: undefined, createSession, initialInputMode: 'push_to_talk' });
+  expect(createSession).not.toHaveBeenCalled();
+
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const end = await screen.findByRole('button', { name: 'End' });
+
+  expect(createSession).toHaveBeenCalledTimes(1);
+  expect(createSession).toHaveBeenCalledWith({ inputMode: 'push_to_talk' });
+  expect(fetcher).not.toHaveBeenCalledWith('/persona/sessions', expect.anything());
+  await userEvent.click(end);
+});
+
+it('clears the previous session id and reports a typed customer API error on reconnect', async () => {
+  const grant = customerGrant();
+  const createSession = vi
+    .fn()
+    .mockResolvedValueOnce(grant)
+    .mockResolvedValueOnce({ detail: { error: 'tavus_face_not_found' } });
+  function Controls() {
+    const room = usePersonaSession();
+    const { connect } = room;
+    const inputMode = 'push_to_talk';
+    const devices = { mic: '' };
+    const container = document.body;
+    const start = () => connect({ createSession, inputMode, devices, container });
+    return (
+      <>
+        <button onClick={() => void start()}>Connect</button>
+        <output>{room.sessionId ?? 'No session'}</output>
+        <output>{room.error?.code}</output>
+        <button onClick={() => void room.end()}>Disconnect</button>
+      </>
+    );
+  }
+
+  render(
+    <PersonaProvider client={client}>
+      <Controls />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect(await screen.findByText(grant.session_id)).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect(await screen.findByText('tavus_face_not_found')).toBeVisible();
+  expect(screen.getByText('No session')).toBeVisible();
 });
 
 it('keeps focus in the room as Start and End are replaced', async () => {
@@ -754,4 +817,10 @@ it('shows Could not connect when every provider fails during startup', async () 
   await waitFor(() => expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible());
   expect(screen.getAllByText(/Could not connect/).length).toBeGreaterThan(0);
   expect(screen.queryByText(/Allow microphone access/)).toBeNull();
+});
+
+it('documents supported hook connection fields', () => {
+  const docs = readFileSync('../../website/app/docs/react/page.mdx', 'utf8');
+  expect(docs).not.toMatch(/connect\([^\n]*\boptions\b/);
+  expect(docs).toContain('connect({ createSession, inputMode, devices, container })');
 });

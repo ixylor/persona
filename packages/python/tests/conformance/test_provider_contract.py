@@ -162,6 +162,17 @@ async def test_server_flow_pairs_start_with_stop(
     provider: tuple[str, ProviderAdapter, Persona],
 ) -> None:
     kind, adapter, persona = provider
+    if kind == "anam":
+        for resource in ("avatars/a1", "voices/v1"):
+            respx.get(f"https://api.anam.ai/v1/{resource}").respond(json={})
+        respx.get("https://api.anam.ai/v1/llms/llm").respond(
+            json={"urls": [{"url": "https://host/persona/brain"}]}
+        )
+    if kind == "tavus":
+        respx.get("https://tavusapi.com/v2/replicas/f1").respond(json={"status": "completed"})
+        respx.get("https://tavusapi.com/v2/pals/p1").respond(
+            json={"layers": {"llm": {"base_url": "https://host/persona/brain/v1"}}}
+        )
 
     async def brain(ctx: BrainContext) -> AsyncIterator[str]:
         yield "ok"
