@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, cleanup } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { answer } from './turn-answer';
 import {
@@ -101,6 +101,143 @@ it('renders idle device controls and moves from Start to live', async () => {
   await userEvent.click(screen.getByRole('button', { name: 'End' }));
   expect(screen.getByText('Session ended')).toBeVisible();
   expect(screen.getByRole('button', { name: 'Start again' })).toBeVisible();
+});
+
+it('keeps focus in the room as Start and End are replaced', async () => {
+  mount();
+  screen.getByRole('button', { name: 'Start' }).focus();
+  await userEvent.keyboard('{Enter}');
+
+  const end = await screen.findByRole('button', { name: 'End' });
+  expect(end).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  expect(await screen.findByRole('button', { name: 'Start again' })).toHaveFocus();
+});
+
+it('exposes the avatar video container as a named region', () => {
+  mount();
+  expect(screen.getByRole('region', { name: 'Avatar video' })).toBeVisible();
+});
+
+it('keeps partial captions visible and exposes the finalized turn to the live region', async () => {
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  const turn: TranscriptEvent = {
+    id: 'turn1',
+    role: 'assistant',
+    text: 'First words',
+    final: false,
+    interrupted: false,
+    provider: 'anam',
+  };
+  const log = screen.getByRole('log', { name: 'Transcript' });
+
+  act(() => first.emit('transcript', turn));
+  const partial = screen.getByText('First words');
+  expect(partial).toBeVisible();
+  expect(partial).toHaveAttribute('aria-hidden', 'true');
+  act(() => first.emit('transcript', { ...turn, text: 'Final words', final: true }));
+
+  const final = screen.getByText('Final words');
+  expect(log).toContainElement(final);
+  expect(final).not.toHaveAttribute('aria-hidden', 'true');
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('shows actionable guidance when browser media is unsupported', async () => {
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(/HTTPS or localhost/);
+  expect(alert).toHaveAttribute('data-code', 'media_unsupported');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('refreshes devices when devicechange fires after StrictMode replays effects', async () => {
+  const devices = Object.assign(new EventTarget(), {
+    enumerateDevices: vi.fn<() => Promise<MediaDeviceInfo[]>>().mockResolvedValue([]),
+  });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: devices });
+  render(
+    <StrictMode>
+      <PersonaProvider client={client}>
+        <PersonaRoom persona="demo" />
+      </PersonaProvider>
+    </StrictMode>,
+  );
+  await act(async () => {});
+  devices.enumerateDevices.mockResolvedValue([
+    {
+      deviceId: 'plugged-in',
+      label: 'New microphone',
+      kind: 'audioinput',
+      groupId: 'group',
+      toJSON: () => ({}),
+    },
+  ]);
+
+  devices.dispatchEvent(new Event('devicechange'));
+
+  expect(await screen.findByRole('option', { name: 'New microphone' })).toBeVisible();
+});
+
+it('keeps a live owned client when inline options change and uses the latest headers', async () => {
+  const room = (key: string) => (
+    <PersonaProvider
+      clientOptions={{
+        fetch: fetcher as unknown as typeof fetch,
+        headers: () => ({ 'X-App-Key': key }),
+        adapterFactories: { anam: () => first },
+      }}
+    >
+      <PersonaRoom persona="demo" />
+    </PersonaProvider>
+  );
+  const view = render(room('first'));
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+
+  view.rerender(room('second'));
+  await act(async () => {});
+
+  expect(screen.getByRole('button', { name: 'End' })).toBeVisible();
+  expect(first.calls).not.toContain('stop');
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+  const ends = fetcher.mock.calls.filter(([url]) => String(url).endsWith('/end'));
+  expect(ends).toHaveLength(1);
+  const [, init] = ends[0] as [string, RequestInit];
+  expect(new Headers(init.headers).get('X-App-Key')).toBe('second');
+});
+
+it('starts the connecting timer at zero for the next session', async () => {
+  vi.useFakeTimers();
+  try {
+    // Anam stalls (start timeout 5 s), so the first connect counts up, then fails over.
+    first = new FakeAdapter({ start: 'stall' });
+    mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await act(() => vi.advanceTimersByTimeAsync(3000));
+    expect(screen.getByRole('status').textContent).toContain('3s elapsed');
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    fireEvent.click(screen.getByRole('button', { name: 'End' }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    first = new FakeAdapter({ start: 'stall' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const status = screen.getByRole('status').textContent;
+    await act(async () => {
+      await first.stop();
+      await vi.advanceTimersByTimeAsync(10000);
+    });
+
+    expect(status).toContain('0s elapsed');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('enables Interrupt only while assistant speaks and retains captions through failover', async () => {
@@ -427,7 +564,10 @@ it('converts an unexpected client failure into a visible connect error', async (
     </PersonaProvider>,
   );
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('connect_error'));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Could not connect');
+  expect(alert).not.toHaveTextContent('connect_error');
+  expect(alert).toHaveAttribute('data-code', 'connect_error');
 });
 
 it('shows a neutral connection status before the server chooses Tavus', async () => {

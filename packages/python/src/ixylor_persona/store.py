@@ -26,7 +26,7 @@ class SessionStore(Protocol):
 
 
 class InMemoryStore:
-    """Process-local store with lazy TTL cleanup.
+    """Process-local store with lazy TTL cleanup and up to 500 turns per session.
 
     Single process, single worker only: each worker would have its own sessions, budget and
     watchdog. A custom store adds persistence, not multi-worker support: the budget lock,
@@ -52,7 +52,7 @@ class InMemoryStore:
     async def update(self, session: Session) -> None:
         """Replace a session record, keeping the stored history.
 
-        History is append-only and owned by :meth:`append_turn`, so a caller holding an
+        History is owned by :meth:`append_turn`, so a caller holding an
         older copy can never drop turns that were appended after it read the record.
         """
         async with self._lock:
@@ -62,9 +62,11 @@ class InMemoryStore:
             self._sessions[session.id] = session
 
     async def append_turn(self, session_id: str, turn: TranscriptTurn) -> None:
-        """Append one conversation turn."""
+        """Append one conversation turn, keeping the latest 500."""
         async with self._lock:
-            self._sessions[session_id].history.append(turn)
+            history = self._sessions[session_id].history
+            history.append(turn)
+            del history[:-500]
 
     async def find_by_provider_session(self, provider_session_id: str) -> Session | None:
         """Find a session by provider conversation id."""

@@ -35,11 +35,13 @@ server = PersonaServer(
     anam_llm_id=os.environ["ANAM_LLM_ID"],
 )
 # The lifespan runs the heartbeat watchdog and orphan sweeper, and on graceful shutdown
-# ends every active session and confirms provider stops (bounded to 10 s). Without it,
-# nothing stops sessions whose browser disappeared.
+# drains active sessions and confirms provider stops within a 10 s drain budget.
 app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
+
+`POST /sessions` returns `503 server_not_started` until the SDK lifespan is running. If your app
+already has a lifespan, wrap its `yield` in `async with server.lifespan(app):`.
 
 ### Built-in LLMs
 
@@ -60,13 +62,18 @@ registered (from your API or database). Running sessions keep the persona they s
 
 Run a single worker process (`uvicorn app:app --workers 1`). The concurrency budget, brain runs,
 push-to-talk commits and the watchdog live in the process, so several workers would each
-admit their own sessions and answers, even with a shared store. The default `InMemoryStore`
-forgets active sessions on restart (the orphan sweeper then ends them once they are older
-than the longest session cap + 120 s); a custom `SessionStore` adds persistence. A store's
-`update()` must not overwrite `history` (only `append_turn()` changes it).
+admit their own sessions and answers, even with a shared store. After a hard crash (SIGKILL
+or OOM) with `InMemoryStore`, live sessions run until their provider-side `max_session_seconds`
+cap. Use a persistent `SessionStore` for faster recovery. `InMemoryStore` retains the latest
+500 turns per session. A custom store's `update()` must preserve `history`, which is managed
+through `append_turn()`.
 
 Without an `authorize` hook anyone who can reach `POST /sessions` can start paid provider
-sessions; the server logs `security.authorize_missing` at startup when real keys are set.
+sessions. The server logs `security.authorize_missing` at startup when real keys are set.
+Rate-limit creation per user or IP inside your `authorize` hook. It has a 10-second timeout
+(`503 authorize_timeout`). If the hook returns a string `user_id`, you can set
+`max_sessions_per_user` to cap simultaneous sessions for that user. Set
+`max_switches_per_session` to change the default limit of three manual provider switches.
 
 ## Setup
 
@@ -80,7 +87,9 @@ brain secret changes.
 ## Cost safety commands
 
 `ixylor-persona status` counts this SDK's open sessions, `ixylor-persona list` lists them and
-`ixylor-persona kill-all` ends them after asking (`--yes` skips the question for scripts and CI).
+`ixylor-persona kill-all` ends every SDK-owned session on the configured keys across all deployments
+(`--yes` skips confirmation). The CLI loads `.env` automatically and accepts `--env-file PATH`.
+Status, list and kill-all report skipped providers and return exit code 2 when no keys are set.
 
 ## Routes
 

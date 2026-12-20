@@ -397,6 +397,56 @@ describe('Daily event paths', () => {
     });
     media.context.videoEl.remove();
   });
+  it.each(['audio', 'video'] as const)(
+    'logs a non-autoplay %s failure and waits for a video frame',
+    async (type) => {
+      const sdk = createDailySdkMock();
+      const media = conformanceContext();
+      // Frames arrive through timeupdate in this test.
+      Reflect.deleteProperty(media.context.videoEl, 'requestVideoFrameCallback');
+      const element = type === 'audio' ? media.context.audioEl : media.context.videoEl;
+      element.play = () => Promise.reject(new DOMException('source changed', 'AbortError'));
+      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      const adapter = new TavusAdapter(
+        () =>
+          Promise.resolve({
+            default: sdk.factory,
+          } as unknown as typeof import('@daily-co/daily-js')),
+        logger,
+      );
+      adapters.push(adapter);
+      const blocked = vi.fn();
+      const started = vi.fn();
+      adapter.events.on('autoplayBlocked', blocked);
+      const starting = adapter.start(tavusCredentials, media.context).then(started);
+      await listenersReady(sdk.listenerCount);
+      const replica = { user_id: 'tavus-replica-1', tracks: { audio: {}, video: {} } };
+      sdk.emit('track-started', {
+        participant: replica,
+        type,
+        track: {},
+      } as DailyEventObject<'track-started'>);
+      await vi.advanceTimersByTimeAsync(0);
+      const beforeFrame = started.mock.calls.length;
+      if (type === 'audio')
+        sdk.emit('track-started', {
+          participant: replica,
+          type: 'video',
+          track: {},
+        } as DailyEventObject<'track-started'>);
+      media.context.videoEl.dispatchEvent(new Event('timeupdate'));
+      await starting;
+      media.context.videoEl.remove();
+
+      expect(blocked).not.toHaveBeenCalled();
+      expect(beforeFrame).toBe(0);
+      expect(logger.warn).toHaveBeenCalledWith('tavus.playback_failed', {
+        media: type,
+        error_class: 'AbortError',
+      });
+    },
+  );
+
   it('attaches audio and emits autoplay blocked for rejected playback', async () => {
     const sdk = createDailySdkMock();
     const media = conformanceContext();

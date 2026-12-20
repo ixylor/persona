@@ -95,8 +95,8 @@ ANAM_LLM_ID=
 ```
 
 ```sh title="Backend · preview and register the Anam custom LLM" {1}
-dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example --dry-run
-dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example
+ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example --dry-run
+ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example
 ```
 
 Copy the printed `ANAM_LLM_ID` into `.env` before starting FastAPI. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
@@ -151,7 +151,7 @@ dotenv run -- uvicorn app:app --port 8000 --workers 1
 In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for it to be repeated. Select **End** when finished.
 
 ```sh title="Backend · check open provider sessions"
-dotenv run -- ixylor-persona list
+ixylor-persona list
 ```
 
 <Callout kind="cost">

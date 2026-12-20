@@ -17,6 +17,7 @@ from typing import Literal, cast
 
 import httpx
 import pytest
+from _asgi import asgi_client as http
 from _live_keys import live_marker
 from fastapi import FastAPI
 
@@ -137,13 +138,9 @@ def build(
     options.update(kwargs)
     server = PersonaServer(**options)  # type: ignore[arg-type]
     server._stop_retry_delays = (0.0,)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, anam, tavus, recorder
-
-
-def http(app: FastAPI) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
 
 
 async def create(c: httpx.AsyncClient, **body: object) -> dict[str, object]:
@@ -209,7 +206,8 @@ async def test_markers_name_each_attempt_with_a_distinct_key() -> None:
 @pytest.mark.asyncio
 async def test_late_registration_of_an_old_attempt_never_takes_the_newer_slot() -> None:
     # Anam A -> Tavus -> Anam B; A's id arrives late, after B's.
-    app, server, anam, tavus, _ = build()
+    clock = Clock()
+    app, server, anam, tavus, _ = build(clock=clock)
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
         await switch(c, sid, "anam", "tavus")
@@ -218,13 +216,14 @@ async def test_late_registration_of_an_old_attempt_never_takes_the_newer_slot() 
         anam.owner[ID_A] = (sid, key_a)
         anam.owner[ID_B] = (sid, key_b)
         assert (await register(c, sid, ID_B)).status_code == 200
+        clock.now += timedelta(seconds=2)
         assert (await register(c, sid, ID_A)).status_code == 200
-    session = await stored(server, sid)
-    a, _, b = session.attempts
-    assert (a.provider_session_id, b.provider_session_id) == (ID_A, ID_B)
-    assert anam.stopped == [ID_A]  # the live attempt B keeps running
-    assert b.stop_state == "none" and a.stop_state == "confirmed"
-    assert tavus.stopped == ["c1"]
+        session = await stored(server, sid)
+        a, _, b = session.attempts
+        assert (a.provider_session_id, b.provider_session_id) == (ID_A, ID_B)
+        assert anam.stopped == [ID_A]  # the live attempt B keeps running
+        assert b.stop_state == "none" and a.stop_state == "confirmed"
+        assert tavus.stopped == ["c1"]
 
 
 @pytest.mark.asyncio
@@ -252,7 +251,8 @@ async def test_registration_without_an_attempt_key_is_rejected() -> None:
 
 @pytest.mark.asyncio
 async def test_a_second_id_for_an_already_bound_attempt_conflicts() -> None:
-    app, server, anam, _, _ = build()
+    clock = Clock()
+    app, server, anam, _, _ = build(clock=clock)
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
         await switch(c, sid, "anam", "tavus")
@@ -261,6 +261,7 @@ async def test_a_second_id_for_an_already_bound_attempt_conflicts() -> None:
         anam.owner[ID_A] = (sid, key_a)
         anam.owner[ID_B] = (sid, key_a)
         assert (await register(c, sid, ID_A)).status_code == 200
+        clock.now += timedelta(seconds=2)
         response = await register(c, sid, ID_B)
     assert response.status_code == 409
     assert (await stored(server, sid)).attempts[0].provider_session_id == ID_A
@@ -327,12 +328,12 @@ async def test_sweeper_keeps_the_live_attempt_and_binds_it() -> None:
     app, server, anam, _, _ = build()
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
-    anam.listed = [
-        {"provider_session_id": ID_A, "session_id": sid, "attempt_key": anam.keys[0]},
-    ]
-    await server.sweep()
-    assert anam.stopped == []
-    assert (await stored(server, sid)).attempts[0].provider_session_id == ID_A
+        anam.listed = [
+            {"provider_session_id": ID_A, "session_id": sid, "attempt_key": anam.keys[0]},
+        ]
+        await server.sweep()
+        assert anam.stopped == []
+        assert (await stored(server, sid)).attempts[0].provider_session_id == ID_A
 
 
 @pytest.mark.asyncio
@@ -342,16 +343,16 @@ async def test_sweeper_stops_a_sibling_attempt_of_an_active_session() -> None:
         sid = str((await create(c))["session_id"])
         await switch(c, sid, "anam", "tavus")
         await switch(c, sid, "tavus", "anam")
-    key_a, key_b = anam.keys
-    anam.listed = [
-        {"provider_session_id": ID_A, "session_id": sid, "attempt_key": key_a},
-        {"provider_session_id": ID_B, "session_id": sid, "attempt_key": key_b},
-        {"provider_session_id": "stray", "session_id": sid, "attempt_key": "f" * 12},
-    ]
-    await server.sweep()
-    # The fake listing never drops stopped ids, so a later pass may stop "stray" again.
-    assert set(anam.stopped) == {ID_A, "stray"}
-    assert ID_B not in anam.stopped
+        key_a, key_b = anam.keys
+        anam.listed = [
+            {"provider_session_id": ID_A, "session_id": sid, "attempt_key": key_a},
+            {"provider_session_id": ID_B, "session_id": sid, "attempt_key": key_b},
+            {"provider_session_id": "stray", "session_id": sid, "attempt_key": "f" * 12},
+        ]
+        await server.sweep()
+        # The fake listing never drops stopped ids, so a later pass may stop "stray" again.
+        assert set(anam.stopped) == {ID_A, "stray"}
+        assert ID_B not in anam.stopped
 
 
 @pytest.mark.asyncio
@@ -359,9 +360,9 @@ async def test_sweeper_leaves_an_unkeyed_session_of_an_active_session_alone() ->
     app, server, anam, _, _ = build()
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
-    anam.listed = [{"provider_session_id": ID_A, "session_id": sid, "attempt_key": None}]
-    await server.sweep()
-    assert anam.stopped == []
+        anam.listed = [{"provider_session_id": ID_A, "session_id": sid, "attempt_key": None}]
+        await server.sweep()
+        assert anam.stopped == []
 
 
 @pytest.mark.asyncio
@@ -790,6 +791,8 @@ async def test_setup_reports_resources_it_keeps(
 
     monkeypatch.setenv("PERSONA_BRAIN_SECRET", "secret")
     monkeypatch.setenv("ANAM_LLM_ID", "llm-old")
+    monkeypatch.setenv("ANAM_API_KEY", "ak")
+    monkeypatch.setenv("TAVUS_API_KEY", "tk")
     with respx.mock:  # any provider request would fail: nothing is registered
         await setup(_setup_args())  # type: ignore[arg-type]
     output = capsys.readouterr().out

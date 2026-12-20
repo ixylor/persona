@@ -30,7 +30,7 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 }
 ```
 
-`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
+`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Only one connect runs at a time: calling it again while one is in progress returns the same promise. The page must be served over HTTPS or from localhost, or `connect` rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
 
 ## Session controls and devices
 
@@ -66,6 +66,6 @@ Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | Connection and response | `aborted`, `connect_error`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`                                        |
 | Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`          |
-| Media                   | `mic_permission_denied`, `camera_permission_denied`, `media_error`, `autoplay_blocked`                                                  |
+| Media                   | `mic_permission_denied`, `camera_permission_denied`, `media_error`, `media_unsupported`, `autoplay_blocked`                             |
 | Lifecycle and timeouts  | `ended`, `permission_timeout`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout` |
 | Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                     |

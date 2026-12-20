@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from _asgi import asgi_client
 from fastapi import FastAPI
 
 from ixylor_persona import BrainContext, PersonaServer
@@ -172,11 +173,9 @@ async def test_server_flow_pairs_start_with_stop(
         brain_secret="secret",
         adapters={adapter.name: adapter},
     )
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    async with asgi_client(app) as client:
         created = await client.post("/persona/sessions", json={"persona": persona.name})
         assert created.status_code == 200
         sid = created.json()["session_id"]

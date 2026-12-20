@@ -99,6 +99,8 @@ class Session:
     """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
 
     auth: dict[str, object] | None = field(default=None, repr=False)
+    manual_switches: int = 0
+    """Manual switch requests admitted after validation, including failed provider starts."""
 
     def attempt_key(self) -> str | None:
         """Key of the newest attempt (the one being started), for its provider marker."""

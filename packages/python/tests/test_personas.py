@@ -270,7 +270,7 @@ async def test_live_session_keeps_original_persona_after_reregistration(
         persona.failover.order = None
     server.set_persona(persona)
 
-    async with server.lifespan(app), client(app) as http:
+    async with server.lifespan(app), client(app, lifespan=False) as http:
         grant = await create(http)
         assert grant["remaining"] == ["tavus"]
 
@@ -307,7 +307,7 @@ async def test_loader_grant_uses_effective_order(inherited_order: dict[str, obje
     )
     app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
-    async with server.lifespan(app), client(app) as http:
+    async with server.lifespan(app), client(app, lifespan=False) as http:
         grant = await create(http)
         assert grant["provider"] == "tavus"
         assert grant["remaining"] == ["anam"]
@@ -450,9 +450,9 @@ async def test_persona_loader_caches_valid_result(persona_data: dict[str, object
         persona_loader=loader,
         adapters={"anam": FakeProviderAdapter("anam"), "tavus": FakeProviderAdapter("tavus")},
     )
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
-    async with server.lifespan(app), client(app) as http:
+    async with server.lifespan(app), client(app, lifespan=False) as http:
         first, second = await create(http), await create(http)
         assert first["persona"] == second["persona"] == "coach"
         assert calls == ["coach"]
@@ -487,17 +487,18 @@ async def test_persona_loader_failure_is_logged_and_unavailable(
             return {"name": secret}
         return persona_data
 
-    if failure == "timeout":
-        wait_for = asyncio.wait_for
+    wait_for = asyncio.wait_for
 
-        async def expire(awaitable: Awaitable[object], timeout: float) -> object:
-            assert timeout == 10
-            return await wait_for(awaitable, 0)
+    async def expire(awaitable: Awaitable[object], timeout: float) -> object:
+        assert timeout == 10
+        return await wait_for(awaitable, 0)
 
-        monkeypatch.setattr("ixylor_persona.server.asyncio.wait_for", expire)
     app, server, _, _ = server_fixture(persona_loader=loader)
     async with client(app) as http:
-        response = await http.post("/persona/sessions", json={"persona": "missing"})
+        with monkeypatch.context() as patch:
+            if failure == "timeout":
+                patch.setattr(asyncio, "wait_for", expire)
+            response = await http.post("/persona/sessions", json={"persona": "missing"})
     assert response.status_code == 503
     assert response.json() == {"error": "persona_unavailable"}
     assert "persona.loader.failed" in caplog.text
@@ -509,7 +510,7 @@ async def test_persona_loader_failure_is_logged_and_unavailable(
 async def test_live_session_keeps_persona_after_replace_and_remove() -> None:
     app, server, _, _ = server_fixture()
     original = server.personas["coach"]
-    async with server.lifespan(app), client(app) as http:
+    async with server.lifespan(app), client(app, lifespan=False) as http:
         first = await create(http)
         replaced = server.set_persona(original.model_copy(update={"prompt": "New prompt"}))
         second = await create(http)

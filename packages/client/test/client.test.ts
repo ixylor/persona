@@ -76,6 +76,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
@@ -101,6 +102,88 @@ function directSession(a: FakeAdapter, t = new FakeAdapter(), grant = anam): Per
 }
 
 describe('PersonaClient', () => {
+  it('uses the current global fetch with its browser receiver for create, heartbeat and end', async () => {
+    const checkReceiver = function (this: unknown, url: string) {
+      if (this !== globalThis && this !== undefined) throw new TypeError('Illegal invocation');
+      return Promise.resolve(
+        response(
+          url.endsWith('/sessions')
+            ? { ...anam, client_config: { ...anam.client_config, media_stall_ms: 60000 } }
+            : undefined,
+        ),
+      );
+    };
+    const initial = vi.fn(checkReceiver);
+    vi.stubGlobal('fetch', initial);
+    const instance = new PersonaClient({
+      baseUrl: '/persona',
+      adapterFactories: { anam: () => new FakeAdapter() },
+    });
+    const request = vi.fn(checkReceiver);
+    vi.stubGlobal('fetch', request);
+
+    const session = await instance.connect({ persona: 'coach' });
+    try {
+      await vi.advanceTimersByTimeAsync(10000);
+    } finally {
+      await session.end();
+    }
+
+    expect(initial).not.toHaveBeenCalled();
+    // Turn-mode posts (/turn) also flow through it; the session lifecycle calls are checked here.
+    expect(request.mock.calls.map(([url]) => url).filter((url) => !url.endsWith('/turn'))).toEqual([
+      '/persona/sessions',
+      '/persona/sessions/ps_1/heartbeat',
+      '/persona/sessions/ps_1/end',
+    ]);
+  });
+
+  it('reports unsupported media before creating a server session', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
+    const instance = client().client;
+    const failure: unknown = await instance.connect({ persona: 'coach' }).catch((e: unknown) => e);
+    expect(failure).toMatchObject({ code: 'media_unsupported' });
+    expect((failure as Error).message).toMatch(/HTTPS or localhost/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('shares the in-flight connection while waiting for microphone permission', async () => {
+    let allow: (stream: MediaStream) => void = () => undefined;
+    const permission = new Promise<MediaStream>((resolve) => {
+      allow = resolve;
+    });
+    const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+    getUserMedia.mockReturnValue(permission);
+    const instance = client().client;
+
+    const first = instance.connect({ persona: 'coach' });
+    const second = instance.connect({ persona: 'coach' });
+    allow(stream);
+    const sessions = await Promise.all([first, second]);
+    await Promise.all(sessions.map((session) => session.end()));
+
+    // The fake stream has no audio tracks, so the session itself asks again on connect;
+    // the shared promise and the single server session are what this test guards.
+    expect(second).toBe(first);
+    expect(sessions[1]).toBe(sessions[0]);
+    expect(fetcher.mock.calls.filter(([url]) => url === '/persona/sessions')).toHaveLength(1);
+  });
+
+  it('starts a fresh connect once the in-flight one is aborted', async () => {
+    const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+    getUserMedia.mockReturnValueOnce(new Promise<MediaStream>(() => undefined));
+    const instance = client().client;
+    const controller = new AbortController();
+    const first = instance.connect({ persona: 'coach', signal: controller.signal });
+
+    controller.abort();
+    const second = instance.connect({ persona: 'coach' });
+
+    expect(second).not.toBe(first);
+    await expect(first).rejects.toMatchObject({ code: 'aborted' });
+    await (await second).end();
+  });
+
   it('fails over and stops the server session when a provider module fails to load', async () => {
     const fallback = new FakeAdapter();
     const instance = new PersonaClient({

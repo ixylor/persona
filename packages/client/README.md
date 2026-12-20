@@ -87,8 +87,8 @@ short-lived session credentials.
 4. **Failover.** If the provider does not start in time (`start_timeout_ms`, default 15 s), its media stalls
    (`media_stall_ms`, default 8 s) or it reports an error, the browser asks your server for the next provider in
    the persona's `failover.order`. The server stops the old session first, then starts the next one. The room,
-   transcript, conversation history, input mode and selected devices are kept. `switchProvider()` does the same
-   on demand. A call never switches back to an earlier provider.
+   transcript, conversation history, input mode and selected devices are kept. `switchProvider()` can also
+   switch on demand, including to an earlier provider.
 5. **Cleanup and cost safety.** Provider sessions are billed until they stop, so there are several independent
    layers: a provider-side length cap on every session, an explicit stop on every path (end, failover, error,
    page close), a heartbeat watchdog that ends sessions whose browser went away (no heartbeat for 30 s), an
@@ -103,37 +103,7 @@ other apps.
 
 ## Quick start
 
-### 1. Server
-
-```python
-import os
-from fastapi import FastAPI
-from ixylor_persona import BrainContext, PersonaServer
-
-
-async def brain(ctx: BrainContext):
-    # ctx.messages is the SDK-owned history including the new user turn.
-    async for token in my_llm.stream(system=ctx.persona.prompt, messages=ctx.messages):
-        if ctx.cancelled.is_set():
-            break
-        yield token
-
-
-server = PersonaServer(
-    personas="./personas",
-    brain=brain,
-    public_base_url=os.environ["PERSONA_PUBLIC_BASE_URL"],
-    anam_api_key=os.environ["ANAM_API_KEY"],
-    tavus_api_key=os.environ["TAVUS_API_KEY"],
-    brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
-    tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
-    anam_llm_id=os.environ["ANAM_LLM_ID"],
-)
-app = FastAPI(lifespan=server.lifespan)  # runs the watchdog, sweeper and shutdown drain
-app.include_router(server.router, prefix="/persona")
-```
-
-### 2. Persona (`personas/coach.json`)
+### 1. Persona (`personas/coach.json`)
 
 ```json
 {
@@ -175,17 +145,73 @@ server = PersonaServer(personas=[], persona_loader=load_persona, ...)
 Every persona is validated with the same rules, wherever it comes from. Sessions that are already running keep
 the persona they started with.
 
-### 3. Register provider resources (once per public URL)
+### 2. Register provider resources (once per public URL)
+
+Set `ANAM_API_KEY`, `TAVUS_API_KEY`, `PERSONA_PUBLIC_BASE_URL` and separate random values for
+`PERSONA_BRAIN_SECRET` and `PERSONA_TAVUS_CALLBACK_SECRET`. The CLI also reads these values from
+`.env` in the current directory. Use the same HTTPS URL as `PERSONA_PUBLIC_BASE_URL` below.
 
 ```sh
 ixylor-persona setup --personas ./personas --public-base-url https://your-public-url --dry-run
 ixylor-persona setup --personas ./personas --public-base-url https://your-public-url
 ```
 
-Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona (`providers.tavus.pal_id`). Providers call your
+Save the printed `ANAM_LLM_ID` in your server environment and each printed Tavus `PAL_ID` as
+`providers.tavus.pal_id` in its persona. Providers call your
 brain endpoint over the internet, so in development expose the server with a tunnel and re-run
 `setup --replace` whenever the URL or the brain secret changes to update registered resources in place.
 Setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any new IDs it prints.
+
+### 3. Server
+
+Save this as `app.py` after adding the setup IDs. The sample brain returns a fixed reply you can
+replace with your LLM stream.
+
+```python
+import os
+from fastapi import FastAPI
+from ixylor_persona import BrainContext, PersonaServer
+
+
+async def brain(ctx: BrainContext):
+    yield "Hi, what would you like to practise today?"
+
+
+server = PersonaServer(
+    personas="./personas",
+    brain=brain,
+    public_base_url=os.environ["PERSONA_PUBLIC_BASE_URL"],
+    anam_api_key=os.environ["ANAM_API_KEY"],
+    tavus_api_key=os.environ["TAVUS_API_KEY"],
+    brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
+    tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
+    anam_llm_id=os.environ["ANAM_LLM_ID"],
+)
+app = FastAPI(lifespan=server.lifespan)  # runs the watchdog, sweeper and shutdown drain
+app.include_router(server.router, prefix="/persona")
+```
+
+Start with `uvicorn app:app --port 8000` after exporting the server settings. If you saved the settings
+in `.env`, pass `--env-file .env` to Uvicorn instead.
+
+If your app already has a lifespan, enter the SDK lifespan inside it after your own startup code.
+`POST /sessions` returns `503 server_not_started` until the watchdog and sweeper are running.
+
+```python
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Start your application resources here.
+    async with server.lifespan(app):
+        yield
+    # Close your application resources here.
+
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(server.router, prefix="/persona")
+```
 
 ### 4. Browser
 
@@ -196,14 +222,19 @@ import '@ixylor/persona-react/styles.css';
 export function Coach() {
   return (
     <PersonaProvider baseUrl="/persona">
-      <PersonaRoom persona="coach" onTranscript={(turn) => console.log(turn.role, turn.text)} />
+      <PersonaRoom
+        persona="coach"
+        onTranscript={(turn) => {
+          if (turn.final) console.log(turn.role, turn.text);
+        }}
+      />
     </PersonaProvider>
   );
 }
 ```
 
-Not using React? `@ixylor/persona` exposes the same features through `PersonaClient` and `PersonaSession`; see its
-[npm page](https://www.npmjs.com/package/@ixylor/persona).
+Not using React? `@ixylor/persona` exposes the same features through `PersonaClient` and `PersonaSession`; see the
+[browser client guide](https://ixylor-persona.vercel.app/docs/browser-client).
 
 ## Configuration
 
@@ -227,8 +258,31 @@ Useful `PersonaServer` options: `on_transcript`, `on_session_event`, `authorize`
 set it whenever real provider keys are configured), `store` (a custom `SessionStore` for persistence; run exactly
 one worker process either way),
 `max_concurrent_sessions` (default 3), `heartbeat_timeout_seconds` (default 30) and `dev_mode` (Tavus test mode).
-Application hooks run in the background with a 10 s limit; a hook that raises or hangs is logged and never affects
-sessions or cleanup.
+`on_transcript` and `on_session_event` run in the background with a 10 s limit. `authorize` runs before
+session creation and returns `503 authorize_timeout` if it exceeds 10 s.
+
+Rate-limit session creation per user and/or IP in your application. Use your app's authentication and rate
+limiter in `authorize`, and return a stable `user_id` to enable `max_sessions_per_user`.
+
+```python
+from fastapi import HTTPException, Request
+
+
+async def authorize(request: Request):
+    user = await authenticate(request)
+    if user is None:
+        return None
+    user_id = str(user.id)
+    if not await rate_limiter.allow(user_id):
+        raise HTTPException(429, detail={"error": "rate_limited"})
+    return {"user_id": user_id}
+```
+
+Pass `authorize=authorize` to `PersonaServer`. Set `max_sessions_per_user` to a positive limit to cap concurrent
+sessions per authenticated user (default `None`). Exceeding it returns `429 user_session_limit`. Manual switches
+are capped at three per session by default (`max_switches_per_session`, `429 switch_limit_reached`). Automatic
+failover has its own existing deadline and attempt budget. Session metadata is limited to 8 KiB of compact
+UTF-8 JSON, and client transcript requests to 50 turns of up to 4,000 characters each. Oversized fields return 422. Tavus webhook bodies over 256 KiB return 413. The in-memory store retains the latest 500 turns per session.
 
 **Concurrency.** `max_concurrent_sessions` is this SDK's own budget; it counts every provider attempt that may still
 be billed. Provider plans have their own account-wide limits, shared with every other app on the same key: Anam
@@ -256,6 +310,13 @@ Provider-facing URLs must be HTTPS: `setup` rejects any other `--public-base-url
 
 ## Cost safety commands
 
+After a hard crash (SIGKILL or OOM) with `InMemoryStore`, live sessions run until their provider-side
+`max_session_seconds` cap. Use a persistent `SessionStore` for faster recovery.
+
+The CLI loads `.env` from the current directory. Use `--env-file PATH` to select another file. Existing
+shell variables take precedence. Each command below reports skipped providers and exits with code 2 if
+neither API key is set. `kill-all` stops every SDK-owned session on the configured keys across all deployments.
+
 ```sh
 ixylor-persona status            # count of open sessions created by this SDK, per provider
 ixylor-persona list              # list them
@@ -277,10 +338,10 @@ minutes per session.
    [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example): the provider keys, the brain and
    webhook secrets, `PERSONA_PUBLIC_BASE_URL` (the tunnel URL) and `PERSONA_DEMO_ACCESS_KEY` (the page asks for it).
 3. Register the provider resources and save the printed ids (`ANAM_LLM_ID`, `TAVUS_PAL_ID`) in `.env`:
-   `dotenv run -- ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel-url`.
+   `ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel-url`.
 4. Start the server with `uvicorn app:app --port 8000` and the web app with `npm run dev`, then open
    <http://localhost:3000>.
-5. Afterwards, `dotenv run -- ixylor-persona list` should show no open sessions.
+5. Afterwards, `ixylor-persona list` should show no open sessions.
 
 Each example's README has the details.
 

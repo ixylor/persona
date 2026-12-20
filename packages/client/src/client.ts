@@ -43,10 +43,32 @@ export interface PersonaClientOptions {
   logger?: Logger;
   debug?: boolean;
 }
+/** Options for {@link PersonaClient.connect}. */
+export interface ConnectOptions {
+  persona: string;
+  metadata?: Record<string, unknown>;
+  container?: HTMLElement;
+  signal?: AbortSignal;
+  /**
+   * Input mode from the first moment: sent with the create request, so a push-to-talk
+   * session never has an open microphone before its first hold.
+   */
+  inputMode?: InputMode;
+  /** Device ids chosen before connecting (mic, camera, speaker). */
+  devices?: { mic?: string; camera?: string; speaker?: string };
+  /**
+   * Called with the session as soon as it exists, before its provider starts, so
+   * observers subscribe in time for the initial failover, early captions and provider
+   * events. A throwing callback is logged and does not stop the connect.
+   */
+  onSession?: (session: PersonaSession) => void;
+}
 /** Creates persona sessions and owns local media devices. */
 export class PersonaClient {
   /** Local media device manager, usable before connecting. */
   readonly devices = new DeviceManager();
+  /** The connect in flight, shared by concurrent calls. */
+  private connecting?: Promise<PersonaSession>;
   private readonly api: Api;
   private readonly factories: Partial<Record<ProviderName, AdapterFactory>>;
   private readonly clock: Clock;
@@ -54,7 +76,9 @@ export class PersonaClient {
   constructor(options: PersonaClientOptions) {
     this.api = new Api(
       options.baseUrl.replace(/\/$/, ''),
-      options.fetch ?? fetch,
+      // Never store the global as a method: browsers reject `fetch` called with another
+      // receiver ("Illegal invocation"). Resolve it per call so later polyfills apply.
+      options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
       options.headers ?? (() => ({})),
     );
     this.clock = options.clock ?? browserClock;
@@ -68,26 +92,28 @@ export class PersonaClient {
    * Create and connect a new persona session. The microphone is acquired before the server
    * creates a (billable) provider session, so an ignored or denied prompt creates nothing.
    * Aborting `signal` rejects with code `aborted` and ends any session already created.
+   *
+   * One connect at a time: a call made while another is in flight returns that same promise
+   * (its options are ignored), so a double click never opens two microphones or sessions.
    */
-  async connect(options: {
-    persona: string;
-    metadata?: Record<string, unknown>;
-    container?: HTMLElement;
-    signal?: AbortSignal;
-    /**
-     * Input mode from the first moment: sent with the create request, so a push-to-talk
-     * session never has an open microphone before its first hold.
-     */
-    inputMode?: InputMode;
-    /** Device ids chosen before connecting (mic, camera, speaker). */
-    devices?: { mic?: string; camera?: string; speaker?: string };
-    /**
-     * Called with the session as soon as it exists, before its provider starts, so
-     * observers subscribe in time for the initial failover, early captions and provider
-     * events. A throwing callback is logged and does not stop the connect.
-     */
-    onSession?: (session: PersonaSession) => void;
-  }): Promise<PersonaSession> {
+  connect(options: ConnectOptions): Promise<PersonaSession> {
+    if (this.connecting) return this.connecting;
+    const pending = this.connectOnce(options);
+    const release = (): void => {
+      if (this.connecting === pending) this.connecting = undefined;
+    };
+    this.connecting = pending;
+    // An aborted connect frees the slot at once, so the next mount can start its own.
+    options.signal?.addEventListener('abort', release, { once: true });
+    void pending
+      .catch(() => undefined)
+      .finally(() => {
+        release();
+        options.signal?.removeEventListener('abort', release);
+      });
+    return pending;
+  }
+  private async connectOnce(options: ConnectOptions): Promise<PersonaSession> {
     const { signal } = options;
     if (signal?.aborted) throw aborted();
     const acquired = await this.acquireMicrophone(signal, options.devices?.mic);

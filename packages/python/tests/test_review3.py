@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import cast, get_args
@@ -266,9 +267,9 @@ async def test_throwing_started_hook_still_returns_the_grant(
     with caplog.at_level(logging.ERROR, logger="ixylor_persona"):
         async with http(app) as c:
             grant = await create(c)
-        await server._hooks.idle()
-    assert grant["provider"] == "anam"
-    assert (await stored(server, str(grant["session_id"]))).status == "active"
+            await server._hooks.idle()
+            assert grant["provider"] == "anam"
+            assert (await stored(server, str(grant["session_id"]))).status == "active"
     assert "hook.failed" in events(caplog)
 
 
@@ -299,10 +300,10 @@ async def test_throwing_failover_hook_keeps_the_created_provider() -> None:
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
         response = await switch(c, sid, "anam", "tavus")
-    assert response.status_code == 200 and response.json()["provider"] == "tavus"
-    assert tavus.stopped == []
-    session = await stored(server, sid)
-    assert session.provider == "tavus" and session.attempts[-1].stop_state == "none"
+        assert response.status_code == 200 and response.json()["provider"] == "tavus"
+        assert tavus.stopped == []
+        session = await stored(server, sid)
+        assert session.provider == "tavus" and session.attempts[-1].stop_state == "none"
 
 
 @pytest.mark.asyncio
@@ -317,14 +318,14 @@ async def test_watchdog_stops_the_provider_before_the_ended_hook_runs() -> None:
             await asyncio.Event().wait()  # a hanging hook must not block cleanup
 
     server._on_event = hook
+    server._hooks.timeout = 0.01
     async with http(app) as c:
         await create(c)
-    clock.now += timedelta(seconds=31)
-    await asyncio.wait_for(server._sweep_heartbeats(), 1)
-    assert tavus.stopped == ["c1"]
-    server._hooks.timeout = 0.01
-    await server._hooks.idle()
-    assert seen_stops == [["c1"]]
+        clock.now += timedelta(seconds=31)
+        await asyncio.wait_for(server._sweep_heartbeats(), 1)
+        assert tavus.stopped == ["c1"]
+        await server._hooks.idle()
+        assert seen_stops == [["c1"]]
 
 
 # --- R3 (#40): cleanup deadlines and bounded concurrency --------------------------------
@@ -353,53 +354,57 @@ class Hanging(Provider):
             self.in_flight -= 1
 
 
-async def lost_sessions(count: int, provider: Hanging) -> tuple[PersonaServer, Clock]:
+@asynccontextmanager
+async def lost_sessions(count: int, provider: Hanging) -> AsyncIterator[PersonaServer]:
     clock = Clock()
     app, server, _, _, _ = build(order=["tavus"], clock=clock, max_concurrent_sessions=count)
     server._adapters["tavus"] = provider
-    for _ in range(count):
-        async with http(app) as c:
+    async with http(app) as c:
+        for _ in range(count):
             await create(c)
-    clock.now += timedelta(seconds=31)
-    return server, clock
+        clock.now += timedelta(seconds=31)
+        try:
+            yield server
+        finally:
+            provider.release.set()
 
 
 @pytest.mark.asyncio
 async def test_one_unreachable_provider_stop_does_not_delay_other_sessions() -> None:
     provider = Hanging("tavus", hang={"c1"})
-    server, _ = await lost_sessions(2, provider)
-    sweep = asyncio.create_task(server._sweep_heartbeats())
-    await asyncio.wait_for(provider.stopped_event.wait(), 1)
-    assert provider.stopped == ["c2"] and not sweep.done()
-    provider.release.set()
-    await asyncio.wait_for(sweep, 1)
-    assert sorted(provider.stopped) == ["c1", "c2"]
+    async with lost_sessions(2, provider) as server:
+        sweep = asyncio.create_task(server._sweep_heartbeats())
+        await asyncio.wait_for(provider.stopped_event.wait(), 1)
+        assert provider.stopped == ["c2"] and not sweep.done()
+        provider.release.set()
+        await asyncio.wait_for(sweep, 1)
+        assert sorted(provider.stopped) == ["c1", "c2"]
 
 
 @pytest.mark.asyncio
 async def test_cleanup_deadline_bounds_a_hanging_stop(caplog: pytest.LogCaptureFixture) -> None:
     provider = Hanging("tavus")
-    server, _ = await lost_sessions(1, provider)
-    server._cleanup_deadline_seconds = 0.05
-    with caplog.at_level(logging.ERROR, logger="ixylor_persona"):
-        await asyncio.wait_for(server._sweep_heartbeats(), 1)
-    session = (await server.store.list_active())[0]
-    assert session.attempts[0].stop_state == "failed" and session.needs_cleanup
-    failed = records(caplog, "provider.stop.failed")
-    assert failed and getattr(failed[0], "error_class", None) == "TimeoutError"
+    async with lost_sessions(1, provider) as server:
+        server._cleanup_deadline_seconds = 0.05
+        with caplog.at_level(logging.ERROR, logger="ixylor_persona"):
+            await asyncio.wait_for(server._sweep_heartbeats(), 1)
+        session = (await server.store.list_active())[0]
+        assert session.attempts[0].stop_state == "failed" and session.needs_cleanup
+        failed = records(caplog, "provider.stop.failed")
+        assert failed and getattr(failed[0], "error_class", None) == "TimeoutError"
 
 
 @pytest.mark.asyncio
 async def test_sweep_concurrency_is_bounded() -> None:
     provider = Hanging("tavus")
-    server, _ = await lost_sessions(12, provider)
-    sweep = asyncio.create_task(server._sweep_heartbeats())
-    for _ in range(200):
-        await asyncio.sleep(0)
-    assert provider.in_flight == 8
-    provider.release.set()
-    await asyncio.wait_for(sweep, 1)
-    assert provider.max_in_flight == 8 and len(provider.stopped) == 12
+    async with lost_sessions(12, provider) as server:
+        sweep = asyncio.create_task(server._sweep_heartbeats())
+        for _ in range(200):
+            await asyncio.sleep(0)
+        assert provider.in_flight == 8
+        provider.release.set()
+        await asyncio.wait_for(sweep, 1)
+        assert provider.max_in_flight == 8 and len(provider.stopped) == 12
 
 
 # --- R4 (#41): Anam data retention -------------------------------------------------------
@@ -878,6 +883,8 @@ async def test_setup_refuses_fish_voice_parity_before_registering_anything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERSONA_BRAIN_SECRET", "s")
+    monkeypatch.setenv("ANAM_API_KEY", "key")
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
     p = persona(providers__anam__voice_source={"vendor": "fish", "voice_id": "x"})
     with pytest.raises(SystemExit, match="Fish"):
         await setup(setup_args(write_persona(tmp_path, p)))  # type: ignore[arg-type]
@@ -928,6 +935,7 @@ async def test_setup_fails_when_the_private_voice_key_variable_is_unset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERSONA_BRAIN_SECRET", "s")
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
     monkeypatch.delenv("MY_ELEVEN_KEY", raising=False)
     p = persona(
         failover={"order": ["tavus"]},
@@ -973,7 +981,7 @@ def third_provider_server() -> tuple[FastAPI, PersonaServer, Provider, Provider,
         clock=Clock(),
     )
     server._stop_retry_delays = (0.0,)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, *providers
 

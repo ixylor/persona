@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import respx
 from fastapi.testclient import TestClient
 
 from ixylor_persona.models import BrainContext
@@ -99,9 +100,11 @@ def test_real_mode_refuses_sessions_without_the_access_key_and_mode(
 ) -> None:
     _real_env(monkeypatch)
     app = create_app()
-    # No lifespan (no sweeper); any provider call would fail loudly on the invalid host.
-    client = TestClient(app)
-    response = client.post("/persona/sessions", json={"persona": "demo"}, headers=headers)
+    with respx.mock:
+        respx.get("https://api.anam.ai/v1/sessions").respond(200, json={"data": []})
+        respx.get("https://tavusapi.com/v2/conversations").respond(200, json={"data": []})
+        with TestClient(app) as client:
+            response = client.post("/persona/sessions", json={"persona": "demo"}, headers=headers)
     assert response.status_code == 401
 
 

@@ -6,6 +6,7 @@ from typing import Literal
 
 import httpx
 import pytest
+from _asgi import asgi_client as client
 from _live_keys import live_marker
 from fastapi import FastAPI
 
@@ -50,6 +51,9 @@ class FakeAdapter:
     async def fetch_transcript(self, provider_session_id: str) -> list[TranscriptTurn] | None:
         return None
 
+    async def list_active(self) -> list[dict[str, object]]:
+        return []
+
     def classify_error(self, exc: Exception) -> Literal["failover", "config", "fatal"]:
         return "failover"
 
@@ -81,14 +85,9 @@ def fixture(anam_fail: bool = False, tavus_fail: bool = False, brain_fail: bool 
         on_session_event=event,
     )
     server._stop_retry_delays = (0.0, 0.0, 0.0)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, anam, tavus, seen, events
-
-
-def client(app: FastAPI) -> httpx.AsyncClient:
-    """Build a local ASGI client."""
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
 async def create(c: httpx.AsyncClient) -> dict[str, object]:
