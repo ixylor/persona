@@ -126,7 +126,7 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
           />
           {beat.phase === 'connecting' ? 'Connecting…' : broken ? 'Media stalled' : 'Live'}
         </span>
-        <span className="font-mono">persona: coach</span>
+        <span>Sales coach</span>
       </div>
 
       <div className="relative aspect-[16/10] overflow-hidden">
@@ -167,7 +167,6 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
             </svg>
           )}
         </div>
-        {broken ? <div className="scanlines absolute inset-0" aria-hidden="true" /> : null}
 
         <span
           className={cn(
@@ -197,27 +196,27 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
           </div>
         ) : null}
 
-        <div className="absolute inset-x-3 bottom-3 flex flex-col gap-2 sm:right-auto sm:w-72">
-          {broken ? (
-            <div className="animate-in fade-in slide-in-from-bottom-2 rounded-lg border border-live/50 bg-ink-deep/90 p-3 text-xs text-ink-text shadow-lg duration-300">
-              <p className="flex items-center gap-1.5 font-semibold text-[#ff9c85]">
-                <CircleAlert className="size-3.5" aria-hidden="true" /> media_stall · Anam
-              </p>
-              <p className="mt-1 text-ink-muted">
-                No video for 8.0 s.{' '}
-                {beat.phase === 'switching' ? 'Stopping Anam, starting Tavus…' : 'Failing over.'}
-              </p>
-            </div>
-          ) : null}
-          {beat.phase === 'recovered' ? (
-            <div className="animate-in fade-in slide-in-from-bottom-2 rounded-lg border border-copper/60 bg-ink-deep/90 p-3 text-xs text-ink-text shadow-lg duration-300">
-              <p className="flex items-center gap-1.5 font-semibold text-skin">
-                <CircleCheck className="size-3.5" aria-hidden="true" /> Recovered on Tavus · 1.4 s
-              </p>
-              <p className="mt-1 text-ink-muted">Same room. Transcript, input mode and mic kept.</p>
-            </div>
-          ) : null}
-        </div>
+        {broken || beat.phase === 'recovered' ? (
+          <p
+            className={cn(
+              'animate-in fade-in absolute top-3 right-3 flex max-w-[calc(100%-6rem)] items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium duration-300',
+              broken ? 'bg-ink-deep/85 text-[#ff9c85]' : 'bg-ink-deep/85 text-skin',
+            )}
+          >
+            {broken ? (
+              <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <CircleCheck className="size-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span className="truncate">
+              {beat.phase === 'broken'
+                ? 'No video for 8 s'
+                : beat.phase === 'switching'
+                  ? 'Switching to Tavus…'
+                  : 'Moved to Tavus in 1.4 s, transcript kept'}
+            </span>
+          </p>
+        ) : null}
       </div>
 
       <div className="min-h-44 space-y-2 border-t border-ink-line px-4 py-4 text-sm">

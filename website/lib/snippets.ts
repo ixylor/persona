@@ -55,8 +55,34 @@ ixylor-persona kill-all      # end them (asks first)`,
 
 /** Install commands per package manager. */
 export const installs = [
-  { id: 'pip', label: 'pip', command: 'pip install ixylor-persona' },
-  { id: 'uv', label: 'uv', command: 'uv add ixylor-persona' },
-  { id: 'npm', label: 'npm', command: 'npm install @ixylor/persona @ixylor/persona-react' },
-  { id: 'pnpm', label: 'pnpm', command: 'pnpm add @ixylor/persona @ixylor/persona-react' },
+  { id: 'pip', label: 'pip', side: 'backend', command: 'pip install ixylor-persona' },
+  { id: 'uv', label: 'uv', side: 'backend', command: 'uv add ixylor-persona' },
+  {
+    id: 'npm',
+    label: 'npm',
+    side: 'frontend',
+    command: 'npm install @ixylor/persona @ixylor/persona-react',
+  },
+  {
+    id: 'pnpm',
+    label: 'pnpm',
+    side: 'frontend',
+    command: 'pnpm add @ixylor/persona @ixylor/persona-react',
+  },
 ] as const;
+
+/** The two ways to answer: your own brain, or built-in LLMs with fallback. */
+export const brainSnippets = {
+  custom: `async def brain(ctx: BrainContext):
+    async for token in my_llm.stream(system=ctx.persona.prompt, messages=ctx.messages):
+        yield token
+
+
+server = PersonaServer.from_env(personas="./personas", brain=brain)`,
+  builtin: `# pip install 'ixylor-persona[azure,anthropic,google]'
+# .env: PERSONA_BRAIN_ORDER=anthropic,azure,google  (+ each LLM's key)
+
+server = PersonaServer.from_env(personas="./personas")
+# Claude answers. On an error, timeout or refusal, Azure takes over,
+# then Gemini, usually before the avatar has said a word.`,
+} as const;

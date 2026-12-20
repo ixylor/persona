@@ -5,24 +5,31 @@ export const metadata = {
 
 # Quick start
 
+<SideBadge side={['backend', 'frontend']} />
+
 Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
 
 ![A developer building a browser app](/illustrations/building-a-website.svg)
 
-## Install
+The guide has two parts: the **backend**, a Python FastAPI server that holds your keys and talks to the avatar provider and your LLM, and the **frontend**, a React app that shows the avatar room in the browser.
 
-Install the Python SDK in a virtual environment. Run the npm command in an existing React app with a development server, such as a Next.js app running on port 3000.
+## Part 1 · Backend (Python server)
 
-```sh title="Install the server and browser packages"
+<SideBadge side="backend" />
+
+### Install the server package
+
+Install the Python SDK in a virtual environment.
+
+```sh title="Backend · install"
 pip install ixylor-persona uvicorn "python-dotenv[cli]"
-npm install @ixylor/persona @ixylor/persona-react
 ```
 
-## Define a persona
+### Define a persona
 
 Save the file beside your Python app and replace the avatar and voice IDs with IDs from your Anam account.
 
-```json title="persona.json"
+```json title="persona.json · backend"
 {
   "name": "demo",
   "prompt": "Keep replies short and friendly.",
@@ -35,11 +42,11 @@ Save the file beside your Python app and replace the avatar and voice IDs with I
 }
 ```
 
-## Mount the server
+### Mount the server
 
 Save this as `app.py`. The demo access key protects paid session creation, and the room asks you for that key at run time.
 
-```python title="app.py" {20-21}
+```python title="app.py · backend" {20-21}
 import os
 from collections.abc import AsyncIterator
 from hmac import compare_digest
@@ -70,11 +77,16 @@ app.add_middleware(
 app.include_router(server.router, prefix="/persona")
 ```
 
-## Configure and register Anam
+<Callout title="Prefer a hosted LLM?">
+  Swap the echo brain for Azure OpenAI, Claude or Gemini with automatic fallback, with no brain code
+  to write. See [Built-in LLMs and fallback](/docs/llm-fallback).
+</Callout>
+
+### Configure and register Anam
 
 Point an HTTPS tunnel at local port 8000. Put its public URL in `.env` along with your Anam key and two independently generated random secrets. Run these commands from the directory containing `.env`.
 
-```dotenv title=".env"
+```dotenv title=".env · backend"
 PERSONA_PUBLIC_BASE_URL=https://your-tunnel.example
 ANAM_API_KEY=your-anam-key
 PERSONA_BRAIN_SECRET=replace-with-a-long-random-secret
@@ -82,18 +94,30 @@ PERSONA_DEMO_ACCESS_KEY=replace-with-another-long-random-secret
 ANAM_LLM_ID=
 ```
 
-```sh title="Preview and register the Anam custom LLM" {1}
+```sh title="Backend · preview and register the Anam custom LLM" {1}
 dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example --dry-run
 dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example
 ```
 
 Copy the printed `ANAM_LLM_ID` into `.env` before starting FastAPI. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
 
-## Add the room
+## Part 2 · Frontend (React app)
+
+<SideBadge side="frontend" />
+
+### Install the browser packages
+
+Run this in an existing React app with a development server, such as a Next.js app running on port 3000.
+
+```sh title="Frontend · install"
+npm install @ixylor/persona @ixylor/persona-react
+```
+
+### Add the room
 
 Render this component from your React app. The local browser calls FastAPI on port 8000, while Anam reaches the same server through the tunnel. If you use another development origin, update `allow_origins` to match.
 
-```tsx title="DemoRoom.tsx"
+```tsx title="DemoRoom.tsx · frontend"
 'use client';
 
 import { useMemo, useState } from 'react';
@@ -118,15 +142,15 @@ export function DemoRoom() {
 }
 ```
 
-## Run and check cleanup
+## Part 3 · Run both and check cleanup
 
-```sh title="Start FastAPI"
+```sh title="Backend · start FastAPI"
 dotenv run -- uvicorn app:app --port 8000 --workers 1
 ```
 
-Run `npm run dev` in the React app. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for it to be repeated. Select **End** when finished.
+In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for it to be repeated. Select **End** when finished.
 
-```sh title="Check open provider sessions"
+```sh title="Backend · check open provider sessions"
 dotenv run -- ixylor-persona list
 ```
 

@@ -5,6 +5,8 @@ export const metadata = {
 
 # Your brain
 
+<SideBadge side="backend" />
+
 Your brain function receives one conversation turn and yields text chunks. The SDK formats the response for the provider, which speaks the text as it arrives.
 
 ![A voice interface with a microphone and audio waveform](/illustrations/voice-interface.svg)
@@ -27,63 +29,9 @@ Your brain function receives one conversation turn and yields text chunks. The S
 | `brain_order` | `tuple or None` | Persona override for the model order. |
 | `brain_exhausted_line` | `str or None` | Persona override for the final line. |
 
-## Built-in LLMs and fallback
+## Use a built-in LLM instead
 
-Install the extras you need on the server.
-
-```sh
-pip install 'ixylor-persona[azure,anthropic,google]'
-```
-
-Choose the model order separately from the avatar provider order. For example, set
-`PERSONA_BRAIN_ORDER=anthropic,azure` and configure the two corresponding rows below.
-
-| Name | Server environment |
-| --- | --- |
-| `azure` | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_API_KEY` |
-| `anthropic` | `ANTHROPIC_API_KEY`. Optionally set `PERSONA_ANTHROPIC_MODEL` and `PERSONA_ANTHROPIC_EFFORT` (`low`, `medium`, `high` or `max`). |
-| `google` | `PERSONA_GOOGLE_MODEL` and either `GEMINI_API_KEY` or `GOOGLE_API_KEY`. For Vertex, set the model, `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`. |
-
-Keep your existing [server settings](/docs/server). With the order and credentials in the
-environment, the server builds one shared chain.
-
-```python
-from ixylor_persona import PersonaServer
-
-server = PersonaServer.from_env(personas="./personas")
-```
-
-To mix a built-in model with your own async generator, pass a mapping and an explicit order.
-
-```python
-from ixylor_persona.brains import AnthropicBrain
-
-server = PersonaServer.from_env(
-    personas="./personas",
-    brains={"primary": AnthropicBrain(), "backup": brain},
-    brain_order=["primary", "backup"],
-    brain_options={"hold_back_words": 2},
-)
-```
-
-The chain tries each model once. It holds the first three complete words for up to
-0.6 seconds and releases shorter successful replies immediately. On an error, timeout,
-refusal, filter or empty response, the next model starts fresh if nothing was spoken.
-Otherwise it receives the spoken text and instructions to continue without repeating it.
-
-Refusals and filters move the session past that model for future turns. Three transport
-errors or timeouts open a shared circuit for 30 seconds. If every remaining circuit is
-open, the chain tries them in order. Session and circuit state live in each server process.
-
-Use `brain.order` and `brain.exhausted_line` in a persona to override the defaults.
-When every model fails, the server speaks `PERSONA_BRAIN_EXHAUSTED_LINE` and records
-a brain error. Set it to an empty string for silence. The default is “Sorry, I can't
-answer that right now.”
-
-Models get six seconds for first text and ten seconds between chunks by default.
-For a server-wide deadline, set `PERSONA_BRAIN_FIRST_TOKEN_TIMEOUT_SECONDS` or
-`PERSONA_BRAIN_IDLE_TIMEOUT_SECONDS`. Both are optional positive durations. SSE
-keepalives never reset them.
+You don't have to write a brain. Azure OpenAI, Claude and Gemini are built in, with automatic fallback from one LLM to the next on errors, timeouts and refusals. See [Built-in LLMs and fallback](/docs/llm-fallback). You can also put your own brain in that chain as one of the LLMs.
 
 ## Write an async generator
 
@@ -126,10 +74,11 @@ The SDK builds `ctx.messages` from its stored brain turns and passes the persona
 
 ## Provider endpoint and keepalive
 
-The server accepts `POST` on all three paths below, shown with the default mount prefix. Providers send the configured brain secret as a bearer token.
+Providers call `POST /persona/brain/v1/chat/completions` (shown with the default mount prefix) and send the configured brain secret as a bearer token. You don't call this endpoint yourself: `ixylor-persona setup` registers it with Anam and Tavus.
 
-- `/persona/brain/v1/chat/completions`
-- `/persona/brain/chat/completions`
-- `/persona/brain/v1/v1/chat/completions`
+Two aliases answer the same way, because providers build the URL differently from the base URL they are given:
+
+- `/persona/brain/chat/completions`, for a provider that adds only `/chat/completions`.
+- `/persona/brain/v1/v1/chat/completions`, for a provider that adds `/v1/chat/completions` to a base URL already ending in `/v1`. The doubled `/v1` is intentional.
 
 For streaming calls, the server sends OpenAI-format SSE chunks and ends with `[DONE]`. While waiting for text, it emits a `: keepalive` comment every 10 seconds by default. Set `brain_keepalive_seconds` to change the interval. Configure any reverse proxy to stream SSE promptly.
