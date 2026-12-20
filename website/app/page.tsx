@@ -13,12 +13,14 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
+import { AgentSetup } from '@/components/agent-setup';
 import { BrandIcon, type BrandName } from '@/components/brand-icon';
 import { BundleDiagram } from '@/components/bundle-diagram';
 import { CodeBlock } from '@/components/code-block';
 import { CodeTour } from '@/components/code-tour';
 import { HeroCall } from '@/components/hero-call';
 import { InstallSwitcher } from '@/components/install-switcher';
+import { LlmLogos } from '@/components/logos';
 import { site } from '@/lib/site';
 import { brainSnippets } from '@/lib/snippets';
 
@@ -163,7 +165,13 @@ export default function Home() {
               Run real-time avatar conversations on Anam and Tavus with your own LLM. When a
               provider fails, the call moves to the next one in the same room, transcript and all.
             </p>
-            <div className="mt-8">
+            <p className="mt-8 max-w-lg text-sm leading-6 text-ink-muted">
+              You run two apps: a <strong className="text-ink-text">FastAPI backend</strong> that
+              keeps your keys and talks to the avatar provider and your LLM, and a{' '}
+              <strong className="text-ink-text">Next.js or React frontend</strong> that shows the
+              room. Install one package in each.
+            </p>
+            <div className="mt-4">
               <InstallSwitcher />
             </div>
             <div className="mt-6 flex flex-wrap gap-3">
@@ -183,6 +191,9 @@ export default function Home() {
                 <BrandIcon name="github" size={16} />
                 Star on GitHub
               </a>
+            </div>
+            <div className="mt-3">
+              <AgentSetup />
             </div>
           </div>
           <div className="flex min-w-0 justify-center lg:justify-end">
@@ -330,6 +341,7 @@ export default function Home() {
             <h3 className="mt-3 font-display text-2xl font-bold tracking-tight">
               Azure OpenAI, Claude and Gemini
             </h3>
+            <LlmLogos className="mt-4" />
             <p className="mt-3 leading-7 text-muted-foreground">
               No brain code. Set the order in one environment variable. The first words are held
               back for a moment, so a failed reply is replaced before the avatar speaks.
