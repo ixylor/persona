@@ -2,10 +2,11 @@ import { ArrowDown, Plus } from 'lucide-react';
 import { siFastapi, siReact } from 'simple-icons';
 import { BrandIcon } from '@/components/brand-icon';
 import { HEAD_PATH, LogoMark } from '@/components/logo';
+import { ProviderLogo, providerLogos } from '@/components/logos';
 
 const providers = [
-  { name: 'Anam', detail: 'Anam JS SDK · custom LLM', y: 30, live: true },
-  { name: 'Tavus', detail: 'Daily WebRTC · PAL', y: 130, live: true },
+  { name: 'Anam' as const, detail: 'Anam JS SDK · custom LLM', y: 30, live: true },
+  { name: 'Tavus' as const, detail: 'Daily WebRTC · PAL', y: 130, live: true },
   { name: 'Next provider', detail: 'Coming next', y: 230, live: false },
   { name: 'Next provider', detail: 'Coming next', y: 330, live: false },
 ];
@@ -77,17 +78,29 @@ export function BundleDiagram() {
                   <path d="M12 2v20M2 12h20" strokeWidth="2.5" strokeLinecap="round" fill="none" />
                 </g>
               )}
-              <text
-                x="90"
-                y={p.y + 31}
-                className={
-                  p.live
-                    ? 'fill-foreground font-display text-[19px] font-bold'
-                    : 'fill-muted-foreground font-display text-[17px] font-semibold'
-                }
-              >
-                {p.name}
-              </text>
+              {p.name === 'Anam' || p.name === 'Tavus' ? (
+                <svg
+                  x="90"
+                  y={p.y + 14}
+                  width="110"
+                  height="20"
+                  viewBox={providerLogos[p.name].viewBox}
+                  preserveAspectRatio="xMinYMid meet"
+                  className="fill-foreground"
+                  role="img"
+                  aria-label={p.name}
+                >
+                  <path d={providerLogos[p.name].path} />
+                </svg>
+              ) : (
+                <text
+                  x="90"
+                  y={p.y + 31}
+                  className="fill-muted-foreground font-display text-[17px] font-semibold"
+                >
+                  {p.name}
+                </text>
+              )}
               <text x="90" y={p.y + 52} className="fill-muted-foreground font-mono text-[12px]">
                 {p.detail}
               </text>
@@ -172,7 +185,11 @@ export function BundleDiagram() {
               }
             >
               {p.live ? null : <Plus className="size-3.5" />}
-              <span className="font-display text-sm font-bold">{p.live ? p.name : 'Next'}</span>
+              {p.name === 'Anam' || p.name === 'Tavus' ? (
+                <ProviderLogo name={p.name} className="h-4" />
+              ) : (
+                <span className="font-display text-sm font-bold">Next</span>
+              )}
             </div>
           ))}
         </div>

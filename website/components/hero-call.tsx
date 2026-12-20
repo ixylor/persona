@@ -4,6 +4,7 @@ import { CircleAlert, CircleCheck, Mic, PhoneOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { HEAD_PATH } from '@/components/logo';
 import { useReducedMotion } from '@/lib/use-reduced-motion';
+import { ProviderLogo } from '@/components/logos';
 import { cn } from '@/lib/utils';
 
 type Provider = 'Anam' | 'Tavus';
@@ -164,7 +165,7 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
             tavus ? 'bg-skin text-ink-deep' : 'bg-copper text-ink-deep',
           )}
         >
-          {beat.provider}
+          <ProviderLogo name={beat.provider} className="h-3" />
         </span>
 
         {beat.phase === 'connecting' ? (
