@@ -20,7 +20,6 @@ interface Beat {
   phase: Phase;
   provider: Provider;
   lines: Line[];
-  speaking: boolean;
 }
 
 const you1: Line = { who: 'You', text: 'Can you help me prepare for tomorrow’s pitch?' };
@@ -32,36 +31,27 @@ const you2: Line = { who: 'You', text: 'Small teams lose deals because demos bre
 const coach2: Line = { who: 'Coach', text: 'Good. Now say who feels that pain the most.' };
 
 const beats: Beat[] = [
-  { at: 0, phase: 'connecting', provider: 'Anam', lines: [], speaking: false },
-  { at: 1200, phase: 'live', provider: 'Anam', lines: [you1], speaking: false },
-  { at: 2300, phase: 'live', provider: 'Anam', lines: [you1, coach1], speaking: true },
-  { at: 5200, phase: 'live', provider: 'Anam', lines: [you1, coach1, you2], speaking: false },
-  { at: 6300, phase: 'broken', provider: 'Anam', lines: [you1, coach1, you2], speaking: false },
-  { at: 8000, phase: 'switching', provider: 'Anam', lines: [you1, coach1, you2], speaking: false },
+  { at: 0, phase: 'connecting', provider: 'Anam', lines: [] },
+  { at: 1200, phase: 'live', provider: 'Anam', lines: [you1] },
+  { at: 2300, phase: 'live', provider: 'Anam', lines: [you1, coach1] },
+  { at: 5200, phase: 'live', provider: 'Anam', lines: [you1, coach1, you2] },
+  { at: 6300, phase: 'broken', provider: 'Anam', lines: [you1, coach1, you2] },
+  { at: 8000, phase: 'switching', provider: 'Anam', lines: [you1, coach1, you2] },
   {
     at: 9400,
     phase: 'recovered',
     provider: 'Tavus',
     lines: [you1, coach1, you2, coach2],
-    speaking: true,
   },
   {
     at: 12800,
     phase: 'live',
     provider: 'Tavus',
     lines: [you1, coach1, you2, coach2],
-    speaking: false,
   },
 ];
 const LOOP_MS = 15000;
 const STILL_FRAME = 6;
-const barDelays = [
-  '[animation-delay:0s]',
-  '[animation-delay:0.12s]',
-  '[animation-delay:0.24s]',
-  '[animation-delay:0.36s]',
-  '[animation-delay:0.48s]',
-];
 
 /** Props for {@link HeroCall}. */
 export interface HeroCallProps {
@@ -108,7 +98,7 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
 
   return (
     <div
-      className="on-ink relative w-full max-w-xl overflow-hidden rounded-2xl border border-ink-line bg-ink-deep shadow-[0_40px_80px_-30px_rgb(0_0_0/0.55)]"
+      className="on-ink relative w-full max-w-xl overflow-hidden rounded-lg border border-ink-line bg-ink-deep shadow-[0_40px_80px_-30px_rgb(0_0_0/0.55)]"
       role="img"
       aria-label="Demo of a live avatar call. The Anam session's video stalls, the SDK reports the incident, switches the same call to Tavus and keeps the transcript."
     >
@@ -177,19 +167,6 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
           {beat.provider}
         </span>
 
-        <div className="absolute right-4 bottom-4 flex h-8 items-end gap-1" aria-hidden="true">
-          {barDelays.map((delay) => (
-            <span
-              key={delay}
-              className={cn(
-                'w-1.5 rounded-full bg-peach',
-                delay,
-                beat.speaking ? 'wave-bar h-full' : 'h-1.5 opacity-60',
-              )}
-            />
-          ))}
-        </div>
-
         {beat.phase === 'connecting' ? (
           <div className="absolute inset-0 flex items-center justify-center bg-ink-deep/60 font-display text-lg font-semibold text-ink-text">
             Connecting to Anam…
@@ -239,7 +216,7 @@ export function HeroCall({ videos = {} }: HeroCallProps) {
         <span className="flex size-9 items-center justify-center rounded-full bg-ink-2 text-ink-text">
           <Mic className="size-4" />
         </span>
-        <span className="rounded-full bg-ink-2 px-3 py-2 text-xs text-ink-muted">
+        <span className="rounded-md bg-ink-2 px-3 py-2 text-xs text-ink-muted">
           Hold space to talk
         </span>
         <span className="flex size-9 items-center justify-center rounded-full bg-live text-white">
