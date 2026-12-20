@@ -1,0 +1,69 @@
+export const metadata = {
+  title: 'PersonaServer',
+  description: 'Configure the FastAPI integration, session storage and runtime personas.',
+};
+
+# PersonaServer
+
+Mount `PersonaServer.router` in a FastAPI app and run `PersonaServer.lifespan` with the app. The server owns the persona registry, provider attempts and conversation state.
+
+## Constructor options
+
+All options are keyword-only.
+
+| Option                      | Type                                                                   | Default       | What it does                                                                                         |
+| --------------------------- | ---------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
+| `personas`                  | `str`, `Path` or sequence of `Persona` / mappings                      | `()`          | Load initial personas from a file, directory or sequence. Supply at least one or configure a loader. |
+| `persona_loader`            | Async callable from `str` to `Persona`, mapping or `None`              | `None`        | Resolve unregistered persona names on demand.                                                        |
+| `brain`                     | Callable from `BrainContext` to `AsyncIterator[str]`                   | Required      | Generate reply text.                                                                                 |
+| `public_base_url`           | `str`                                                                  | Required      | Public HTTPS origin for provider callbacks. The mount prefix is separate.                            |
+| `anam_api_key`              | `str` or `None`                                                        | `None`        | Authenticate server calls to Anam.                                                                   |
+| `tavus_api_key`             | `str` or `None`                                                        | `None`        | Authenticate server calls to Tavus.                                                                  |
+| `brain_secret`              | `str`                                                                  | Required      | Non-blank bearer secret for the brain endpoint.                                                      |
+| `tavus_callback_secret`     | `str`                                                                  | `""`          | Verify Tavus webhooks. Required with the built-in Tavus adapter and key. Maximum 256 UTF-8 bytes.    |
+| `anam_llm_id`               | `str` or `None`                                                        | `None`        | Use the Anam custom LLM ID from setup. Required for real Anam personas.                              |
+| `anam_api_key_id`           | `str` or `None`                                                        | `None`        | Narrow Anam session listings to one key ID.                                                          |
+| `store`                     | `SessionStore` or `None`                                               | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                 |
+| `on_transcript`             | Async callable taking `str, TranscriptTurn`                            | `None`        | Receive final brain turns.                                                                           |
+| `on_session_event`          | Async callable taking `str` or `None`, and `SessionEvent`              | `None`        | Receive lifecycle notifications.                                                                     |
+| `authorize`                 | Async callable from FastAPI `Request` to `dict[str, object]` or `None` | `None`        | Control session creation and attach server-only authorisation metadata.                              |
+| `prefix`                    | `str`                                                                  | `"/persona"`  | Build provider callback URLs. Mount the router with the same prefix.                                 |
+| `http_client`               | `httpx.AsyncClient` or `None`                                          | `None`        | Supply the HTTP client used by the built-in adapters. The caller owns an injected client.            |
+| `adapters`                  | `dict[ProviderName, ProviderAdapter]` or `None`                        | `None`        | Replace the built-in adapter map, for example in tests.                                              |
+| `brain_keepalive_seconds`   | `float`                                                                | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                              |
+| `heartbeat_timeout_seconds` | `float`                                                                | `30`          | Positive maximum heartbeat age before the watchdog ends an active session.                           |
+| `max_concurrent_sessions`   | `int`                                                                  | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                    |
+| `dev_mode`                  | `bool`                                                                 | `False`       | Create Tavus test-mode conversations, which cannot connect.                                          |
+| `log_json`                  | `bool`                                                                 | `False`       | Add JSON logging for SDK events.                                                                     |
+| `clock`                     | Callable returning `datetime`                                          | SDK UTC clock | Supply the clock used for server session timing.                                                     |
+
+## Environment and FastAPI mounting
+
+`PersonaServer.from_env(personas=..., brain=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID` and `TAVUS_API_KEY`. Explicit keyword values override environment settings. The public URL and brain secret are required.
+
+```python title="Mount the SDK on FastAPI" {2-3}
+server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)
+app = FastAPI(lifespan=server.lifespan)
+app.include_router(server.router, prefix="/persona")
+```
+
+The router exposes session, brain and webhook routes. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
+
+## Session storage
+
+`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. Records awaiting cleanup are kept. Implement the async `SessionStore` protocol to retain sessions across restarts.
+
+| Method                                          | Contract                                                                                |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `create(session)`                               | Insert a session.                                                                       |
+| `get(session_id)`                               | Return a session or `None`.                                                             |
+| `update(session)`                               | Save state while preserving the stored history.                                         |
+| `append_turn(session_id, turn)`                 | Append a turn. This operation owns changes to history.                                  |
+| `find_by_provider_session(provider_session_id)` | Find the session that owns a provider attempt, or return `None`.                        |
+| `list_active()`                                 | Return sessions still active or in progress and ended sessions that still need cleanup. |
+
+## Change personas at runtime
+
+`set_persona(persona)` validates a model or mapping, registers or replaces it by name and returns the validated `Persona`. `remove_persona(name)` reports whether it removed a registered persona. Existing sessions keep the persona they started with.
+
+An async `persona_loader(name)` runs for an unregistered name. Return a persona with that name, a matching mapping, or `None` for an unknown name. Valid results are cached. The loader has 10 seconds to complete. An unresolved name returns `404 persona_not_found`, and loader exceptions, timeouts or invalid results return `503 persona_unavailable`. A removed name can be loaded again if the loader still serves it.

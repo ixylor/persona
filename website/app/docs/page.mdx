@@ -1,0 +1,36 @@
+export const metadata = {
+  title: 'Introduction',
+  description: 'What Ixylor Persona is, what it gives you, and how the pieces fit together.',
+};
+
+# Introduction
+
+Ixylor Persona runs real-time conversations with talking avatars on **Anam** and **Tavus**, with
+**your own LLM** writing every reply. If one provider fails, the conversation moves to the next one in
+the same room, and the transcript, input mode and devices come along.
+
+![Two people on a video call](/illustrations/video-call.svg)
+
+## What you install
+
+| Package                 | Where it runs | What it does                                                       |
+| ----------------------- | ------------- | ------------------------------------------------------------------ |
+| `ixylor-persona`        | Your server   | FastAPI routes, provider sessions, the brain endpoint, cost safety |
+| `@ixylor/persona`       | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
+| `@ixylor/persona-react` | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
+
+```sh title="Install"
+pip install ixylor-persona
+npm install @ixylor/persona @ixylor/persona-react
+```
+
+<Callout kind="cost">
+  Provider sessions are billed by the minute. Every session the SDK starts has a hard length cap and
+  is stopped on every exit path. Read [Cost safety](/docs/cost-safety) before you go live.
+</Callout>
+
+## Where to go next
+
+- [Quick start](/docs/quick-start): a working room in about ten minutes.
+- [How it works](/docs/how-it-works): the request flow, step by step.
+- [Your brain](/docs/brain): plug in any LLM that can stream tokens.

@@ -1,0 +1,46 @@
+export const metadata = {
+  title: 'Troubleshooting',
+  description: 'Diagnose session errors, media permissions, stale provider setup and cleanup.',
+};
+
+# Troubleshooting
+
+Start with the browser's `PersonaError.code` and the HTTP status where available. For provider failures and cleanup, follow the SDK session ID in server logs.
+
+## Session and provider errors
+
+The API uses either `{"error":"code"}` or FastAPI's `{"detail":{"error":"code"}}`. In the browser, a server error may be wrapped by a session error, so also check its `cause`.
+
+| HTTP | Code                                   | Cause and action                                                                                                                                                |
+| ---- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400  | `invalid_request`, `missing_user_turn` | The brain request is malformed or lacks a user turn. Check the provider's OpenAI-compatible configuration.                                                      |
+| 400  | `invalid_json`                         | A signed Tavus callback body could not be parsed as a JSON object. Check the callback sender and proxy.                                                         |
+| 401  | `unauthorized`                         | Session creation was denied, the session bearer token is missing or invalid, or the provider used the wrong brain secret. Check the credentials for that route. |
+| 401  | `invalid_signature`                    | Tavus signature did not match. Check the configured callback secret and preserve the raw body at the proxy.                                                     |
+| 403  | `not_owned`                            | A reported provider session ID could not be verified as owned by this SDK session. Check that the report came from the matching attempt.                        |
+| 404  | `persona_not_found`                    | The persona name is unregistered and the loader found no match. Check the room's persona prop and server configuration.                                         |
+| 404  | `session_not_found`                    | The session is missing or could not be resolved from a brain request. Start a fresh browser session or check provider registration and stored state.            |
+| 404  | `not_found`                            | The Tavus webhook has no callback secret configured. Set it on the server.                                                                                      |
+| 409  | `no_provider_left`                     | No eligible provider remains for that switch. Check `failover.order` and the target.                                                                            |
+| 409  | `provider_mismatch`, `not_accepted`    | The request targets a different attempt, or reports an ID through an unsupported route. Check the active provider and session state.                            |
+| 409  | `deadline_reached`                     | Too little session time remains to start another provider. End the session and start a fresh one.                                                               |
+| 410  | `session_ended`                        | The session has ended. Start a new session.                                                                                                                     |
+| 422  | `invalid_provider_session_id`          | The reported provider ID is malformed. Check the adapter's session ID. FastAPI also uses 422 for invalid request bodies.                                        |
+| 429  | `budget_exceeded`                      | All SDK capacity is reserved, possibly by stops still pending. Wait for cleanup or inspect [open sessions](/docs/cli).                                          |
+| 502  | `providers_failed`                     | Every eligible provider start failed. Review provider error classifications and check keys, resource IDs and account limits.                                    |
+| 503  | `persona_unavailable`                  | The loader failed, timed out or returned invalid configuration. Check the server log and the backing service.                                                   |
+| 503  | `ownership_unverifiable`               | The server could not check the provider session yet. Check provider availability. The browser retries transient reporting errors.                               |
+
+## Microphone or speaker problems
+
+For `mic_permission_denied`, allow microphone access in the browser's site settings and retry the room. Check that the page runs on HTTPS or localhost and the operating system allows browser microphone access. The SDK acquires the microphone before starting a billable session.
+
+If the state is `needs_user_gesture` or you see `autoplay_blocked`, use the room's audio button. Call `session.resumeAudio()` from a click or keyboard action in a custom UI. For `daily_call_conflict`, close or end the existing Daily call before starting Tavus again.
+
+## The tunnel URL changed
+
+Restart the tunnel and update `PERSONA_PUBLIC_BASE_URL`. Run setup against the new HTTPS URL with `--replace`, save the new `ANAM_LLM_ID` or `pal_id` values and restart FastAPI. Use the same workflow after changing the brain secret. See [Provider setup](/docs/provider-setup).
+
+## A session still appears open
+
+Wait for the heartbeat watchdog to retry a pending provider stop, then run `ixylor-persona list`. The list can include other deployments using the same provider keys. Compare the SDK session ID with your logs, and use the [CLI cleanup command](/docs/cli#end-open-sessions) when you intend to end all listed sessions.

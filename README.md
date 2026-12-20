@@ -1,4 +1,11 @@
-# Ixylor Persona
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ixylor/persona/main/.github/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/ixylor/persona/main/.github/assets/logo-light.svg" alt="Ixylor Persona logo: a speaking human profile with a second profile behind it" width="112" height="112">
+  </picture>
+</p>
+
+<h1 align="center">Ixylor Persona</h1>
 
 [![CI](https://github.com/ixylor/persona/actions/workflows/ci.yml/badge.svg)](https://github.com/ixylor/persona/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ixylor-persona?label=ixylor-persona)](https://pypi.org/project/ixylor-persona/)
@@ -40,16 +47,50 @@ short-lived session credentials.
 
 ## How it works
 
-```text
-Browser (React / @ixylor/persona)          Your server (FastAPI + ixylor-persona)          Providers
----------------------------------          --------------------------------------          ---------
-connect("coach")  ── POST /sessions ─────▶ create session, start Anam/Tavus  ───────────▶ Anam / Tavus
-                  ◀── short-lived grant ─┘
-avatar video + audio ◀──────────────────────── provider WebRTC ─────────────────────────────┘
-                                           POST /brain/chat/completions ◀── provider asks for a reply
-                                           your brain(ctx) streams tokens ──▶ avatar speaks
-failover / end / heartbeat ── HTTP ──────▶ stops old provider session, returns next grant
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser<br/>(@ixylor/persona)
+    participant S as Your server<br/>(ixylor-persona)
+    participant P as Provider<br/>(Anam or Tavus)
+    B->>S: POST /sessions {persona}
+    S->>P: start a capped provider session (server-side API key)
+    S-->>B: short-lived grant + per-session token
+    B->>P: connect directly over WebRTC (video, audio, mic)
+    P->>S: POST /brain/chat/completions (brain secret)
+    S-->>P: your brain streams the reply
+    P-->>B: the avatar speaks it
+    loop every 10 s
+        B->>S: heartbeat
+    end
+    B->>S: end / failover / page close
+    S->>P: stop the provider session
 ```
+
+1. **The browser asks your server for a session.** Your server checks your `authorize` hook and the concurrency
+   budget, starts the provider session with its own API key and a hard length cap, and returns a short-lived
+   grant (an Anam session token or a Daily room URL for Tavus) plus a token that only works for this session.
+2. **The browser connects straight to the provider.** Video, audio and the microphone travel over the provider's
+   own WebRTC (Anam JS SDK, Daily for Tavus). Your server never relays media, so it stays small and cheap.
+3. **The provider asks your brain for each reply.** Both providers call one OpenAI-compatible endpoint on your
+   server, authenticated with the brain secret. The SDK adds the persona prompt and the conversation history,
+   calls your `brain(ctx)` async generator and streams the tokens back; the avatar speaks them as they arrive.
+4. **Failover.** If the provider does not start in time (`start_timeout_ms`, default 15 s), its media stalls
+   (`media_stall_ms`, default 8 s) or it reports an error, the browser asks your server for the next provider in
+   the persona's `failover.order`. The server stops the old session first, then starts the next one. The room,
+   transcript, conversation history, input mode and selected devices are kept. `switchProvider()` does the same
+   on demand. A call never switches back to an earlier provider.
+5. **Cleanup and cost safety.** Provider sessions are billed until they stop, so there are several independent
+   layers: a provider-side length cap on every session, an explicit stop on every path (end, failover, error,
+   page close), a heartbeat watchdog that ends sessions whose browser went away (no heartbeat for 30 s), an
+   orphan sweeper on startup and every 5 minutes for sessions a crashed server left behind, a concurrency budget,
+   and the `kill-all` command.
+
+**Why this is safe.** Provider API keys, the brain secret and your system prompt stay on your server; the browser
+only gets credentials that expire and that cover a single session. Every session route checks that session's
+token, and Tavus webhooks are signature-checked on the raw body. Cleanup only ever touches sessions this SDK can
+prove it created (two independent ownership marks must agree), so it is safe on provider accounts shared with
+other apps.
 
 ## Quick start
 
@@ -83,25 +124,47 @@ app = FastAPI(lifespan=server.lifespan)  # runs the watchdog, sweeper and shutdo
 app.include_router(server.router, prefix="/persona")
 ```
 
-### 2. Persona (`personas/coach.yaml`)
+### 2. Persona (`personas/coach.json`)
 
-```yaml
-name: coach
-prompt: You are a calm, concise sales coach.
-greeting: Hi, I'm your coach. What are we practising today?
-failover:
-  order: [anam, tavus]
-input:
-  mode: push_to_talk # or hands_free
-max_session_seconds: 900
-providers:
-  anam:
-    avatar_id: '<anam-avatar-id>'
-    voice_id: '<anam-voice-id>'
-  tavus:
-    face_id: '<tavus-face-id>'
-    tts: { engine: cartesia, external_voice_id: '<cartesia-voice-id>' }
+```json
+{
+  "name": "coach",
+  "prompt": "You are a calm, concise sales coach.",
+  "greeting": "Hi, I'm your coach. What are we practising today?",
+  "failover": { "order": ["anam", "tavus"] },
+  "input": { "mode": "push_to_talk" },
+  "max_session_seconds": 900,
+  "providers": {
+    "anam": { "avatar_id": "<anam-avatar-id>", "voice_id": "<anam-voice-id>" },
+    "tavus": {
+      "face_id": "<tavus-face-id>",
+      "tts": { "engine": "cartesia", "external_voice_id": "<cartesia-voice-id>" }
+    }
+  }
+}
 ```
+
+`input.mode` is `push_to_talk` or `hands_free`. `personas` accepts a folder or a single file (`.json`, or `.yaml` /
+`.yml`, still supported) holding one persona or a list of them.
+
+**Personas from code, an API or a database.** You can skip files entirely:
+
+```python
+server = PersonaServer(personas=[{"name": "coach", ...}], ...)  # plain dicts or Persona objects
+
+server.set_persona(persona_dict)  # add or replace at runtime; new sessions use it
+server.remove_persona("coach")
+
+
+async def load_persona(name: str) -> dict | None:  # called for names that are not registered
+    return await db.fetch_persona(name)
+
+
+server = PersonaServer(personas=[], persona_loader=load_persona, ...)
+```
+
+Every persona is validated with the same rules, wherever it comes from. Sessions that are already running keep
+the persona they started with.
 
 ### 3. Register provider resources (once per public URL)
 
@@ -110,7 +173,7 @@ ixylor-persona setup --personas ./personas --public-base-url https://your-public
 ixylor-persona setup --personas ./personas --public-base-url https://your-public-url
 ```
 
-Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona file. Providers call your
+Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona (`providers.tavus.pal_id`). Providers call your
 brain endpoint over the internet, so in development expose the server with a tunnel and re-run
 `setup --replace` whenever the URL or the brain secret changes (without it, existing resources are kept).
 
@@ -163,10 +226,8 @@ answers with a concurrency error and the SDK fails over.
 is off by default; transcripts are kept by default because the server fetches Anam's transcript after each stop
 to reconcile it. Change either per persona:
 
-```yaml
-providers:
-  anam:
-    data_retention: { recording: false, transcripts: true }
+```json
+"providers": { "anam": { "data_retention": { "recording": false, "transcripts": true } } }
 ```
 
 **Voice parity on failover.** ElevenLabs and Cartesia voices can be the same voice on both providers: import the
@@ -182,31 +243,32 @@ Provider-facing URLs must be HTTPS: `setup` rejects any other `--public-base-url
 ## Cost safety commands
 
 ```sh
-ixylor-persona status            # open sessions created by this SDK, per provider
-ixylor-persona kill-all          # list them
-ixylor-persona kill-all --yes    # end them
+ixylor-persona status            # count of open sessions created by this SDK, per provider
+ixylor-persona list              # list them
+ixylor-persona kill-all          # end them (asks for confirmation)
+ixylor-persona kill-all --yes    # end them without asking (scripts and CI)
 ```
 
-## Run the demo locally
+## Run the demo
 
-The examples run fully offline with fake providers, so you can try the room without keys or cost:
+[`examples/fastapi-server`](https://github.com/ixylor/persona/tree/main/examples/fastapi-server) and
+[`examples/nextjs-app`](https://github.com/ixylor/persona/tree/main/examples/nextjs-app) are standalone apps that
+install the published packages, so you can copy them out of the repo. The demo starts real provider sessions,
+which are billed, so it is capped: one session at a time, five session starts per minute per address and five
+minutes per session.
 
-```sh
-npm install
-npm run build          # builds @ixylor/persona and @ixylor/persona-react for the example
-cd examples/fastapi-server
-PERSONA_MODE=fake uv run --project ../../packages/python uvicorn app:app --port 8000
-```
+1. Copy the two example folders and install them: `pip install -r requirements.txt` in the server folder,
+   `npm install` in the web folder.
+2. Expose port 8000 with an HTTPS tunnel and fill in `.env` next to `app.py` from
+   [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example): the provider keys, the brain and
+   webhook secrets, `PERSONA_PUBLIC_BASE_URL` (the tunnel URL) and `PERSONA_DEMO_ACCESS_KEY` (the page asks for it).
+3. Register the provider resources and save the printed ids (`ANAM_LLM_ID`, `TAVUS_PAL_ID`) in `.env`:
+   `dotenv run -- ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel-url`.
+4. Start the server with `uvicorn app:app --port 8000` and the web app with `npm run dev`, then open
+   <http://localhost:3000>.
+5. Afterwards, `dotenv run -- ixylor-persona list` should show no open sessions.
 
-```sh
-npm run dev -w ixylor-persona-example-nextjs
-```
-
-Open <http://localhost:3000>. The room supports push to talk, interruption, manual switching and simulated
-failover. For a real session, fill in `.env` from `.env.example` (including `TAVUS_PAL_ID` and
-`PERSONA_DEMO_ACCESS_KEY`), run `ixylor-persona setup`, then start the server with `PERSONA_MODE=real`. The page
-asks for the access key; the example allows one session at a time, five session starts per minute per address and
-a five-minute cap.
+Each example's README has the details.
 
 ## Development
 
@@ -219,7 +281,9 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy
 npm run build && npm run lint && npm run typecheck && npm run test:coverage && npm run e2e
 ```
 
-Provider calls are mocked in every test; nothing in the test suites talks to Anam or Tavus.
+Provider calls are mocked in every test; nothing in the test suites talks to Anam or Tavus. Inside the repo the
+examples run against the local packages (npm workspaces and `uv run --project ../../packages/python`); see
+[CONTRIBUTING.md](https://github.com/ixylor/persona/blob/main/CONTRIBUTING.md).
 
 ## Releases
 

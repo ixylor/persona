@@ -16,7 +16,7 @@ Thanks for helping. Bug reports, fixes, docs and new provider adapters are all w
 | `packages/client` | `@ixylor/persona`, the framework-agnostic browser client  |
 | `packages/react`  | `@ixylor/persona-react`, React hooks and `<PersonaRoom/>` |
 | `contracts`       | JSON schemas shared by server and browser                 |
-| `examples`        | FastAPI server and Next.js demo (fake mode needs no keys) |
+| `examples`        | Standalone FastAPI server and Next.js demo                |
 | `e2e`             | Playwright tests against the examples                     |
 
 ## Setup
@@ -27,6 +27,27 @@ Requirements: Node.js 22+, Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 npm install
 cd packages/python && uv sync
 ```
+
+## Running the examples against local sources
+
+Copied out of the repo, the examples install the published packages. Inside the repo they use your local code:
+the Next.js example is an npm workspace, so its pinned `@ixylor/*` versions resolve to `packages/client` and
+`packages/react` (build them first), and the FastAPI example runs from the Python package's environment.
+
+Fake mode replaces both providers with in-process fakes. It exists for tests and end-to-end runs, costs nothing
+and needs no keys:
+
+```sh
+npm run build
+cd examples/fastapi-server
+PERSONA_MODE=fake uv run --project ../../packages/python uvicorn app:app --port 8000
+```
+
+```sh
+npm run dev -w ixylor-persona-example-nextjs
+```
+
+`npm run e2e` starts both servers this way by itself.
 
 ## Checks
 
@@ -73,7 +94,7 @@ npm run e2e
 ## Live provider tests
 
 Tests never call Anam or Tavus by default. Real sessions cost money; if you test against real providers, use your
-own keys, keep `max_session_seconds` low, and run `ixylor-persona status` afterwards to confirm nothing is left
+own keys, keep `max_session_seconds` low, and run `ixylor-persona list` afterwards to confirm nothing is left
 running.
 
 ## License

@@ -1,0 +1,35 @@
+export const metadata = {
+  title: 'Security',
+  description: 'Protect paid session creation, provider credentials and callback endpoints.',
+};
+
+# Security
+
+The Python server holds provider keys and authorises session creation. The browser receives scoped credentials for the provider connection and a bearer token for its own SDK session.
+
+![A sign-in form protected by a lock](/illustrations/authentication.svg)
+
+## Browser credentials
+
+The server returns an Anam session token or Tavus room credentials, along with a per-session `client_token`. Send it as `Authorization: Bearer <client_token>` for subsequent session routes. The `/end` route also accepts it in the JSON body so page-exit beacons can authenticate. The token remains valid for the same session across failover. The server stores its hash and compares in constant time.
+
+Keep provider API keys, LLM API keys, the brain secret, the Tavus callback secret and private TTS vendor keys in the server or setup environment. Keep session grants out of logs and browser storage.
+
+## Authorise paid work
+
+Use the async `authorize` hook to check your app's authentication and access policy before creating a session. Return `None` to deny it. An allowed request's authorisation metadata is available to the brain and excluded from the browser's session response. With real provider keys and no hook, the SDK logs `security.authorize_missing` and the creation route is open to callers who can reach it.
+
+<Callout kind="security">
+  Use HTTPS for your public server and browser app. It protects bearer credentials in transit and
+  gives the browser a secure context for media permissions and push to talk.
+</Callout>
+
+## Authenticate provider callbacks
+
+The brain endpoint compares the provider's bearer credential with `PERSONA_BRAIN_SECRET`. The Tavus webhook verifies the `X-Tavus-Signature` HMAC-SHA256 against the raw request body using `PERSONA_TAVUS_CALLBACK_SECRET`. The SDK uses constant-time comparison for both checks. Use different secrets and update provider registrations when changing the brain secret.
+
+## Keep secrets out of logs
+
+SDK logging reports lifecycle events, identifiers, reasons, timings and error classes. Keep headers, session grants, transcripts and environment values out of your application logs and proxy traces. Setup masks brain and private voice secrets in dry-run output.
+
+See the repository's [SECURITY.md](https://github.com/ixylor/persona/blob/main/SECURITY.md) for reporting information.

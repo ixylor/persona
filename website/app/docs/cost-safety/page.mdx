@@ -1,0 +1,44 @@
+export const metadata = {
+  title: 'Cost safety',
+  description:
+    'Understand the session caps, cleanup paths and concurrency budget for paid providers.',
+};
+
+# Cost safety
+
+Anam and Tavus sessions can accrue charges while they are open. The SDK limits both how long a conversation can run and how many provider attempts can be outstanding.
+
+![A calculator and a budget sheet](/illustrations/budgeting.svg)
+
+## Limits and cleanup
+
+| Layer              | Default and behaviour                                                                                                                                                                                                                                                                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider caps      | `max_session_seconds` defaults to 900 seconds and accepts 30–3,600. Each provider attempt gets at most the time left on the same absolute deadline. Anam tokens allow one session and expire after 120 seconds. Anam's default silence limit is 180 seconds. Tavus sets a 60-second participant absence timeout and a participant-left timeout of 0.      |
+| Explicit stop      | End the session from the room or call `session.end()`. The SDK detaches local media and asks the server to stop the provider. On page exit it attempts a beacon or keepalive request. Failover attempts to stop the old provider before starting its replacement.                                                                                         |
+| Stop confirmation  | `/end` reports `confirmed` or `pending`. Pending stops are retried by the watchdog and continue to count against the budget while an attempt may still be running.                                                                                                                                                                                        |
+| Heartbeat watchdog | The browser sends a heartbeat every 10 seconds. The server checks every 10 seconds and ends active sessions whose heartbeat age exceeds `heartbeat_timeout_seconds`, 30 seconds by default, or whose deadline has passed.                                                                                                                                 |
+| Orphan sweeper     | Runs at startup and every 5 minutes with the FastAPI lifespan. An untracked owned session is stopped once older than the longest registered or live session cap plus 120 seconds. If a loader is configured or there are no registered personas, the registered-cap calculation uses 3,600 seconds. Tracked attempts are reconciled against stored state. |
+| Concurrency budget | `max_concurrent_sessions` defaults to 3. It reserves capacity for each provider attempt that may still cost money, including starts and unconfirmed stops. Exhaustion returns HTTP 429 with `budget_exceeded`.                                                                                                                                            |
+| Graceful shutdown  | The lifespan cancels brain work and drains tracked sessions with a 10-second drain budget. Incomplete stops are logged and still subject to provider caps.                                                                                                                                                                                                |
+| Development mode   | `dev_mode` defaults to `False`. Enabling it sends `test_mode` to Tavus, which prevents the conversation from connecting. Anam still uses its normal session path.                                                                                                                                                                                         |
+
+## Ownership on shared accounts
+
+Cleanup requires matching ownership marks. Anam uses the SDK's client label plus a session marker in the system prompt. Tavus uses the SDK session ID in the conversation name plus a marker in the conversational context. An attempt key lets the server reconcile a particular start. Provider listings leave unmarked sessions alone.
+
+<Callout kind="cost">
+  CLI cleanup can end marked sessions from other deployments using the same provider keys. Run [the
+  list command](/docs/cli#inspect-open-sessions) to review the open sessions before ending them.
+</Callout>
+
+## Provider plan limits
+
+The repository README lists these account-wide concurrency limits. They are shared with other apps using the account.
+
+| Provider | Concurrent sessions by plan                              |
+| -------- | -------------------------------------------------------- |
+| Anam     | Free 1, Starter 1, Explorer 3, Growth 5, Professional 10 |
+| Tavus    | Free 1, Starter 3, Growth 10                             |
+
+Set your SDK budget to fit the provider capacity available to your deployment. A provider can reject a start at its own limit, and the SDK can try the next provider. Run [one Python worker](/docs/deployment) to enforce one process-wide budget.

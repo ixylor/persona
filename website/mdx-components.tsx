@@ -1,0 +1,26 @@
+import type { MDXComponents } from 'mdx/types';
+import Link from 'next/link';
+import type { ComponentProps } from 'react';
+import { Callout } from '@/components/callout';
+import { MdxPre } from '@/components/mdx-pre';
+
+function Anchor({ href = '', ...props }: ComponentProps<'a'>) {
+  if (href.startsWith('/') || href.startsWith('#')) return <Link href={href} {...props} />;
+  return <a href={href} target="_blank" rel="noreferrer" {...props} />;
+}
+
+const components: MDXComponents = {
+  a: Anchor,
+  pre: MdxPre,
+  table: (props) => (
+    <div className="my-6 overflow-x-auto rounded-xl border">
+      <table {...props} />
+    </div>
+  ),
+  Callout,
+};
+
+/** Components MDX pages render with (required by @next/mdx in the App Router). */
+export function useMDXComponents(): MDXComponents {
+  return components;
+}

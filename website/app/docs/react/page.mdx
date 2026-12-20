@@ -1,0 +1,74 @@
+export const metadata = {
+  title: 'React room and hooks',
+  description:
+    'Configure the React room, build custom controls with hooks and theme the interface.',
+};
+
+# React room and hooks
+
+Wrap your React room in `PersonaProvider` and import the package stylesheet. Use the same provider with the exported hooks when building custom controls.
+
+## PersonaProvider
+
+| Prop            | Type                            | Default                 | Purpose                                                                                                                   |
+| --------------- | ------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `children`      | `ReactNode`                     | Required                | Room and components using the hooks.                                                                                      |
+| `baseUrl`       | `string`                        | `"/persona"`            | Base URL of the mounted server routes.                                                                                    |
+| `clientOptions` | `Partial<PersonaClientOptions>` | Unset                   | Override client options, such as `headers` for application authentication. Keep the object stable while a room is in use. |
+| `client`        | `PersonaClient`                 | Created by the provider | Supply an existing browser client.                                                                                        |
+| `debug`         | `boolean`                       | Unset                   | Enable the client's debug logging.                                                                                        |
+
+The provider ends its active session and releases devices when it unmounts. For a custom room, the `connect` method takes a persona name, optional metadata, a media container and optional `ConnectOptions` with `inputMode` and `devices` (`mic`, `camera` and `speaker` IDs).
+
+## PersonaRoom
+
+| Prop                 | Type                                         | Default  | Purpose                                                                |
+| -------------------- | -------------------------------------------- | -------- | ---------------------------------------------------------------------- |
+| `persona`            | `string`                                     | Required | Name registered on the server.                                         |
+| `metadata`           | `Record<string, unknown>`                    | Unset    | Application metadata to send when starting the session.                |
+| `initialInputMode`   | `InputMode`                                  | Unset    | Override the persona's initial mode.                                   |
+| `className`          | `string`                                     | `""`     | Extra class on the room root.                                          |
+| `labels`             | `Record<string, string>`                     | `{}`     | Override `title`, `waiting`, `missed`, `listening` and `sending` text. |
+| `showTranscript`     | `boolean`                                    | `true`   | Show the collapsible transcript.                                       |
+| `showProviderSwitch` | `boolean`                                    | `true`   | Show the provider switch control when applicable.                      |
+| `showInterrupt`      | `boolean`                                    | `true`   | Show the interrupt control.                                            |
+| `onEnd`              | `() => void`                                 | Unset    | Called after the room ends the session through its end control.        |
+| `onError`            | `(error: PersonaError) => void`              | Unset    | Receive a browser SDK error.                                           |
+| `onTranscript`       | `(event: TranscriptEvent) => void`           | Unset    | Receive captions and final turns.                                      |
+| `onFailover`         | `(event: SessionEvents['failover']) => void` | Unset    | Receive provider switch details.                                       |
+| `onStateChange`      | `(state: SessionState) => void`              | Unset    | Receive state changes.                                                 |
+| `onSpeaking`         | `(event: SessionEvents['speaking']) => void` | Unset    | Receive user and avatar speech activity.                               |
+| `onInterrupt`        | `() => void`                                 | Unset    | Called when the room's interrupt control is used.                      |
+
+## Exported hooks
+
+| Hook                              | Returns                                                                                                                                                                                                                                                                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usePersonaSession()`             | `session`, `state`, `provider`, `error`, `speaking` (avatar), `failover`, `startedAt`, `endedAt` (millisecond timestamps), `usedProviders`, plus `connect`, `end` and `switchProvider`. Subscription methods `onStateChange`, `onTranscript`, `onFailover`, `onSpeaking` and `onError` return unsubscribe functions. |
+| `useTranscript()`                 | Ordered `TranscriptEvent[]` including current partial captions.                                                                                                                                                                                                                                                      |
+| `useMediaPermissions()`           | `permissions` with `audio` and `video` status, plus `request({ audio, video })`.                                                                                                                                                                                                                                     |
+| `useDevices()`                    | `microphones`, `cameras`, `speakers`, `selected` IDs, `permission`, `requestPermissions` and setters `setMic`, `setCamera` and `setSpeaker`. Pass prejoin IDs into `connect` when building your own room.                                                                                                            |
+| `usePushToTalk({ key, enabled })` | `pressed`, latest `turn`, `missed`, `available`, `press`, `release`, `cancel` and `buttonProps` for a semantic talk button. The options default to `key: 'Space'` and `enabled: true`.                                                                                                                               |
+
+## Theme and accessibility
+
+Apply `data-theme="dark"` to an ancestor for the built-in dark palette. Override `--psdk-accent`, `--psdk-bg`, `--psdk-fg`, `--psdk-surface`, `--psdk-radius` and `--psdk-font` on the room root with your own class.
+
+```tsx title="Use the dark room palette"
+'use client';
+
+import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
+import '@ixylor/persona-react/styles.css';
+
+export function Room() {
+  return (
+    <div data-theme="dark">
+      <PersonaProvider>
+        <PersonaRoom persona="coach" className="coach-room" />
+      </PersonaProvider>
+    </div>
+  );
+}
+```
+
+The room uses labelled buttons and device controls, visible keyboard focus and a polite live transcript log. When building a custom talk control, spread `buttonProps` onto a button and keep the keyboard shortcuts and feedback described in [Push to talk](/docs/push-to-talk).

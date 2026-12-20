@@ -1,0 +1,69 @@
+export const metadata = {
+  title: 'Browser client',
+  description: 'Connect and control a persona session in a browser without React.',
+};
+
+# Browser client
+
+Use `@ixylor/persona` directly when your app supplies its own room interface. Create a `PersonaClient` and let it create a `PersonaSession` for each conversation.
+
+## Connect and subscribe
+
+`baseUrl` points to the mounted server routes. Optional client settings are `headers` for application authentication, `fetch`, `adapterFactories`, `clock`, `logger` and `debug`. Connect from a user action. Microphone permission is acquired before the browser requests a paid session.
+
+```ts title="Connect a browser room" {8-11}
+import { PersonaClient } from '@ixylor/persona';
+
+const client = new PersonaClient({ baseUrl: '/persona' });
+
+export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
+  return client.connect({
+    persona: 'coach',
+    container,
+    signal,
+    onSession(session) {
+      session.on('state', (state) => console.info(state));
+    },
+  });
+}
+```
+
+`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
+
+## Session controls and devices
+
+- `switchProvider(target?)` starts a manual switch to the next available provider or to a named target. A rejected target leaves the current connection running. `getRemainingProviders()` gives the forward order.
+- `interrupt()` asks the active adapter to interrupt avatar speech. `resumeAudio()` retries blocked playback after a user gesture.
+- `setInputMode(mode)`, `pushToTalk(pressed)`, `cancelTalk()` and `canTalk` support [push to talk](/docs/push-to-talk).
+- `setMicEnabled(enabled)` and `setCameraEnabled(enabled)` control input. Camera sending depends on the persona and provider. The camera setter reports `{ supported }`.
+- `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.devices.stop()` releases preview media if the user leaves before a session is created.
+- `setMicDevice(id)`, `setCameraDevice(id)` and `setSpeakerDevice(id)` set live selections. Output selection depends on browser support. `getMediaStreams()` exposes the SDK-owned microphone, avatar audio and avatar video streams when present.
+
+Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and `getStopState()` to read snapshots. `end()` resolves with an `EndResult` whose `stop` is `confirmed`, `pending` or `unknown`.
+
+## Session events
+
+| Event        | Payload                                                                                                                                                        |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`      | `idle`, `requesting_permissions`, `connecting`, `live`, `failing_over`, `needs_user_gesture`, `ended` or `error`.                                              |
+| `transcript` | `TranscriptEvent` with `id`, `role`, `text`, `final`, `interrupted`, `provider` and optional `seq`. Partial captions can share an ID with their final version. |
+| `failover`   | `{ from, to, reason, manual }`.                                                                                                                                |
+| `provider`   | The provider that became active.                                                                                                                               |
+| `speaking`   | `{ role, speaking }` for the user or avatar.                                                                                                                   |
+| `error`      | `PersonaError`. Provider warnings and turn errors can leave the session running.                                                                               |
+| `turn`       | `TurnEvent` with state, turn ID, optional text and optional timing.                                                                                            |
+| `talk`       | `{ available }` when push-to-talk availability changes.                                                                                                        |
+| `metrics`    | `{ turn_id, release_to_first_audio_ms }`.                                                                                                                      |
+| `end`        | `EndResult` with the provider stop outcome.                                                                                                                    |
+
+## Error codes
+
+`PersonaError` exposes a string `code`, a message and optional `provider`, `cause` and HTTP `status`. Server errors can retain their server code. See [Troubleshooting](/docs/troubleshooting) for the HTTP responses.
+
+| Area                    | Browser codes                                                                                                                           |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection and response | `aborted`, `connect_error`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`                                        |
+| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`          |
+| Media                   | `mic_permission_denied`, `camera_permission_denied`, `media_error`, `autoplay_blocked`                                                  |
+| Lifecycle and timeouts  | `ended`, `permission_timeout`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout` |
+| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                     |

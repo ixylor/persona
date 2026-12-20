@@ -1,0 +1,32 @@
+export const metadata = {
+  title: 'Push to talk',
+  description: 'Hold to speak, release to send one turn and use the room with a keyboard.',
+};
+
+# Push to talk
+
+In push-to-talk mode, release defines the end of your turn. Pauses while you hold the control can produce live captions, and the avatar waits for the committed turn before replying.
+
+## Hold, release and reply
+
+1. **Hold.** The browser opens the microphone for the hold and buffers the provider's speech transcript. Starting a new hold can interrupt the avatar.
+2. **Release.** The browser closes the mic. A final transcript can be committed immediately. Otherwise the browser waits for a 300 ms quiet window, up to 800 ms after release, or up to 2 seconds if the provider still reports untranscribed speech.
+3. **Commit.** The browser combines the pieces into one user message and registers its normalised text hash through the session's bearer-authenticated `/turn` route. It then sends the combined text to the active provider as a single message.
+4. **Reply.** The server lets one matching brain request through within 30 seconds. Other push-to-talk calls get an empty completion and add nothing to brain history. The avatar speaks the reply and the room shows one committed user turn.
+
+An empty hold sends nothing. Cancel a hold to discard its buffered text. Tavus may hold the talk control until an opening greeting finishes, with a 15-second limit.
+
+## Choose an input mode
+
+Set `input.mode` in the [persona](/docs/personas), use `initialInputMode` in the React room, or call `session.setInputMode(...)`. The microphone remains muted while a mode change is awaiting confirmation.
+
+| Mode           | Microphone and turn boundary                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------- |
+| `hands_free`   | The mic is open when enabled. The provider detects the end of speech and calls the brain.     |
+| `push_to_talk` | The mic opens while held if enabled. The server requires a matching commit for a brain reply. |
+
+## Keyboard and touch
+
+Hold **Space** to speak and release it to send. With the talk button focused, **Enter** also works as a hold. A mouse or pen can press and hold the button. On touch, tap once to begin and again to send. **Escape** discards the active hold. Blurring the window or hiding the tab releases it. Space keeps its usual behaviour in text fields and other interactive controls.
+
+For your own React UI, use `usePushToTalk()` and its `buttonProps`. Without React, call `session.pushToTalk(true)` on press, `session.pushToTalk(false)` on release and `session.cancelTalk()` on cancellation. Watch `turn` for `listening`, `settling`, `accepted`, `committed`, `empty`, `discarded` and `failed`. `accepted` means the server recorded the commit, and `committed` means the provider accepted the message.

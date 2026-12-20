@@ -10,6 +10,7 @@ export default defineConfig({
       args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
     },
   },
+  // The uv project and npm workspaces use the SDKs from this checkout for e2e.
   webServer: [
     {
       command:

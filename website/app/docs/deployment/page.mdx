@@ -1,0 +1,40 @@
+export const metadata = {
+  title: 'Deployment',
+  description:
+    'Deploy one FastAPI worker with persistent sessions and a separately hosted browser app.',
+};
+
+# Deployment
+
+Run FastAPI on a host that keeps a Python process alive for the lifespan and background cleanup loops. The browser app can be hosted separately.
+
+![An application deployment connected to a globe](/illustrations/deploy-globally.svg)
+
+## Run one Python worker
+
+```sh title="Start the production ASGI worker"
+uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1
+```
+
+Use one worker process for the SDK. The concurrency budget, active brain runs, watchdog and push-to-talk state depend on process-local coordination. A persistent `SessionStore` preserves records across restarts and supports reconciliation while you continue to run one worker.
+
+Mount `server.router` at the same prefix used for provider setup and supply `server.lifespan` to FastAPI. If your app has its own lifespan, enter both lifespans so the watchdog and sweeper start and provider cleanup runs on shutdown. Give the process time to drain before terminating it.
+
+## Public URL and environment
+
+| Setting                                             | When needed                                                                                          |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `PERSONA_PUBLIC_BASE_URL`                           | Public HTTPS origin reachable by the providers. Keep it stable and use the same origin during setup. |
+| `PERSONA_BRAIN_SECRET`                              | Required for brain authentication. Use the value configured during setup.                            |
+| `ANAM_API_KEY` and `ANAM_LLM_ID`                    | With Anam. `ANAM_API_KEY_ID` is optional for narrowing session listings.                             |
+| `TAVUS_API_KEY` and `PERSONA_TAVUS_CALLBACK_SECRET` | With Tavus. Also save each PAL ID as `providers.tavus.pal_id`.                                       |
+| Application LLM and authentication settings         | As required by your own `brain` and `authorize` functions.                                           |
+| Private voice key variables                         | During Tavus setup if a persona uses `tts.api_key_env`.                                              |
+
+Expose the mounted brain and callback routes over HTTPS. Configure your proxy to pass through authentication, preserve raw webhook bodies and stream SSE without buffering. Apply an application access policy to session creation with `authorize`.
+
+## Host the browser app
+
+Host a Next.js frontend on Vercel or another browser-app host. Point `PersonaProvider.baseUrl` or `PersonaClient.baseUrl` at the FastAPI mount URL, or use a same-origin rewrite. The repo's Next.js example uses `PERSONA_SERVER_URL` as the rewrite origin.
+
+For direct cross-origin requests, configure FastAPI CORS for the browser app's HTTPS origin and allow `Authorization`, `Content-Type` and your application authentication headers. Keep provider keys and callback secrets on the FastAPI host and out of public frontend environment variables.

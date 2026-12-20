@@ -1,0 +1,50 @@
+export const metadata = {
+  title: 'Provider setup',
+  description: 'Register the Anam custom LLM and Tavus PALs that call your brain.',
+};
+
+# Provider setup
+
+Run `ixylor-persona setup` before serving real sessions. It reads the persona files and registers the provider resources required by `failover.order`.
+
+## What setup registers
+
+| Provider | Resource                                                                                                                                          | Where to save the ID                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Anam     | One custom LLM using the OpenAI format, with the `/brain` base URL under the mount prefix and the brain secret.                                   | Set `ANAM_LLM_ID` in the server environment.                  |
+| Tavus    | A full-mode PAL for each Tavus persona. It uses `/brain/v1` for the custom LLM and configures the face, TTS, perception and turn-taking settings. | Set `providers.tavus.pal_id` in that persona's configuration. |
+
+Tavus conversation creation separately sets the webhook URL and the callback secret from the running server configuration.
+
+## Preview and register
+
+Use the public HTTPS origin of your Python server, without the `/persona` mount prefix. For development, use an HTTPS tunnel to the local FastAPI port. If you changed the mount prefix, pass `--prefix` to setup and use the same value in the server and router mount.
+
+```sh title="Preview and register provider resources" {1}
+ixylor-persona setup --personas ./personas --public-base-url https://persona.example.com --dry-run
+ixylor-persona setup --personas ./personas --public-base-url https://persona.example.com
+```
+
+Dry run validates the URL and voice settings and prints masked registration requests without calling providers. Export `PERSONA_BRAIN_SECRET` and the relevant provider keys before registering. See [CLI](/docs/cli) for the variables each command reads.
+
+## Replace outdated registrations
+
+Setup keeps an existing `ANAM_LLM_ID` or `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace`, save the new IDs and restart the Python app. Use it also when changing settings stored on a PAL, such as its TTS voice. The flag registers new resources. Existing ones remain in the provider account.
+
+## Private Tavus voices
+
+Set `tts.api_key_env` to the **name** of a server environment variable containing the vendor key.
+
+```yaml title="Tavus TTS configuration" {5}
+providers:
+  tavus:
+    tts:
+      engine: elevenlabs
+      api_key_env: ELEVENLABS_API_KEY
+      external_voice_id: your-private-voice-id
+```
+
+<Callout kind="security">
+  Set the named variable in the process that runs setup. Setup checks that it is set even in dry
+  runs, masks it in previews and sends its value to Tavus only when registering the PAL.
+</Callout>

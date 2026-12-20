@@ -21,9 +21,13 @@ from ixylor_persona.config import Persona, load_personas
 from ixylor_persona.marker import placeholder
 from ixylor_persona.testing import FakeProviderAdapter
 
-ROOT = Path(__file__).resolve().parents[2]
-load_dotenv(ROOT / ".env")
-PERSONAS = Path(__file__).parent / "personas"
+EXAMPLE_DIR = Path(__file__).resolve().parent
+load_dotenv(EXAMPLE_DIR / ".env")
+REPO_DIR = EXAMPLE_DIR.parent.parent
+REPO_ENV = REPO_DIR / ".env"
+if REPO_ENV.is_file() and (REPO_DIR / "packages/python/pyproject.toml").is_file():
+    load_dotenv(REPO_ENV)
+PERSONAS = EXAMPLE_DIR / "personas"
 REQUIRED_REAL = (
     "ANAM_API_KEY",
     "TAVUS_API_KEY",
@@ -79,7 +83,7 @@ def _personas(mode: str) -> list[Persona]:
 
 def create_app() -> FastAPI:
     """Construct the app using current environment settings."""
-    mode = os.getenv("PERSONA_MODE", "fake")
+    mode = os.getenv("PERSONA_MODE", "real")
     if mode not in ("fake", "real"):
         raise ValueError("PERSONA_MODE must be fake or real")
     limiter = _RateLimit(SESSIONS_PER_WINDOW, WINDOW_SECONDS)

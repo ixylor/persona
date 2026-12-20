@@ -1,0 +1,74 @@
+/** Links and facts used across the site. */
+export const site = {
+  name: 'Ixylor Persona',
+  description:
+    'Real-time talking-avatar conversations on Anam and Tavus, driven by your own LLM, with failover between providers.',
+  github: 'https://github.com/ixylor/persona',
+  releases: 'https://github.com/ixylor/persona/releases',
+  issues: 'https://github.com/ixylor/persona/issues',
+  pypi: 'https://pypi.org/project/ixylor-persona/',
+  npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
+  npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
+  author: 'Vikas Patel',
+  version: '0.2.0',
+} as const;
+
+/** One page in the docs sidebar. */
+export interface DocLink {
+  /** Path under the site root. */
+  href: string;
+  /** Sidebar label. */
+  title: string;
+}
+
+/** One sidebar group. */
+export interface DocGroup {
+  /** Group heading. */
+  title: string;
+  /** Pages in reading order. */
+  items: DocLink[];
+}
+
+/** The docs sidebar, in reading order. Prev/next links follow this order. */
+export const docsNav: DocGroup[] = [
+  {
+    title: 'Start here',
+    items: [
+      { href: '/docs', title: 'Introduction' },
+      { href: '/docs/quick-start', title: 'Quick start' },
+      { href: '/docs/how-it-works', title: 'How it works' },
+    ],
+  },
+  {
+    title: 'Server (Python)',
+    items: [
+      { href: '/docs/server', title: 'PersonaServer' },
+      { href: '/docs/personas', title: 'Personas' },
+      { href: '/docs/brain', title: 'Your brain' },
+      { href: '/docs/provider-setup', title: 'Provider setup' },
+      { href: '/docs/hooks-and-transcripts', title: 'Hooks and transcripts' },
+    ],
+  },
+  {
+    title: 'Browser',
+    items: [
+      { href: '/docs/react', title: 'React room and hooks' },
+      { href: '/docs/browser-client', title: 'Browser client' },
+      { href: '/docs/push-to-talk', title: 'Push to talk' },
+    ],
+  },
+  {
+    title: 'Running it',
+    items: [
+      { href: '/docs/failover', title: 'Failover' },
+      { href: '/docs/cost-safety', title: 'Cost safety' },
+      { href: '/docs/cli', title: 'CLI' },
+      { href: '/docs/security', title: 'Security' },
+      { href: '/docs/deployment', title: 'Deployment' },
+      { href: '/docs/troubleshooting', title: 'Troubleshooting' },
+    ],
+  },
+];
+
+/** All doc pages in order. */
+export const docsOrder: DocLink[] = docsNav.flatMap((group) => group.items);

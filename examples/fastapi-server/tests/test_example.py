@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +13,8 @@ from fastapi.testclient import TestClient
 from ixylor_persona.models import BrainContext
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app import REQUIRED_REAL, _RateLimit, create_app
+with patch.dict(os.environ, {"PERSONA_MODE": "fake"}):
+    from app import REQUIRED_REAL, _RateLimit, create_app
 from brains import demo_brain
 
 from ixylor_persona.config import load_personas
@@ -50,8 +53,8 @@ def test_manual_switch_can_return_after_automatic_failover(monkeypatch: pytest.M
         assert client.post(f"/persona/sessions/{sid}/end").status_code == 200
 
 
-def test_real_mode_lists_missing_variables(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("PERSONA_MODE", "real")
+def test_default_real_mode_lists_missing_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PERSONA_MODE", raising=False)
     for key in REQUIRED_REAL:
         monkeypatch.delenv(key, raising=False)
     with pytest.raises(

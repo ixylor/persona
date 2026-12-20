@@ -1,0 +1,34 @@
+export const metadata = {
+  title: 'Failover',
+  description: 'Set provider order and timeouts, and understand what carries across a switch.',
+};
+
+# Failover
+
+A failed provider can be replaced inside the current browser room. Set the preferred order in the persona, with the first entry used for the first attempt.
+
+![Two cloud services connected by a synchronisation arrow](/illustrations/cloud-sync.svg)
+
+## Triggers and limits
+
+| Trigger            | Default                | Limits and behaviour                                                                                                                  |
+| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `start_timeout_ms` | 15,000 ms              | 1,000–120,000 ms for the browser's provider startup.                                                                                  |
+| `media_stall_ms`   | 8,000 ms               | 1,000–60,000 ms without new media frames while live.                                                                                  |
+| Provider failure   | Automatic              | The server can try another provider when grant creation fails. The browser can switch on adapter failures such as a connection error. |
+| Manual switch      | App- or user-initiated | Use `session.switchProvider()` or supply a target. The React room can offer the same action.                                          |
+
+A microphone permission failure needs user action. Blocked autoplay enters `needs_user_gesture`, so the user can resume audio. The absolute session deadline remains in force and the server requires at least 15 seconds of remaining time to start a replacement.
+
+## Order and retained state
+
+```yaml title="Prefer Anam and fall back to Tavus" {2}
+failover:
+  order: [anam, tavus]
+  start_timeout_ms: 15000
+  media_stall_ms: 8000
+```
+
+Automatic failover moves forward through `failover.order`. `return_to_primary` is fixed at `false`, so the SDK does not automatically switch back. A manual switch can return to a previously used provider. Configure both providers and complete [Provider setup](/docs/provider-setup) before testing a switch.
+
+The browser keeps the room, displayed transcript, input mode, mute and camera choices, selected devices and buffered push-to-talk turn. The server keeps the session ID, token, persona, metadata, deadline and brain history. It cancels the old generation and attempts to end the old provider before starting the replacement. The replacement receives fresh connection credentials and builds a new media connection. For consistent speech across providers, configure [voice parity](/docs/personas#keep-the-voice-consistent).

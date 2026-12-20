@@ -9,6 +9,8 @@ export default tseslint.config(
       '**/coverage/**',
       'packages/python/**',
       'examples/**/.next*/**',
+      'website/.next*/**',
+      'website/next-env.d.ts',
       '**/*.config.*',
     ],
   },
@@ -38,6 +40,14 @@ export default tseslint.config(
     files: ['examples/nextjs-app/**/*.{ts,tsx}'],
     rules: {
       '@typescript-eslint/no-confusing-void-expression': 'off',
+      '@typescript-eslint/explicit-module-boundary-types': 'off',
+    },
+  },
+  {
+    files: ['website/**/*.{ts,tsx}'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      ...reactHooks.configs.recommended.rules,
       '@typescript-eslint/explicit-module-boundary-types': 'off',
     },
   },

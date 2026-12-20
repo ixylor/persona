@@ -1,0 +1,63 @@
+export const metadata = {
+  title: 'Your brain',
+  description: 'Stream an LLM response to Anam or Tavus with an async Python generator.',
+};
+
+# Your brain
+
+Your brain function receives one conversation turn and yields text chunks. The SDK formats the response for the provider, which speaks the text as it arrives.
+
+![A voice interface with a microphone and audio waveform](/illustrations/voice-interface.svg)
+
+## BrainContext
+
+| Field        | Type                       | Contents                                                                                                                                                 |
+| ------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `persona`    | `Persona`                  | The session's persona, including `prompt` and provider settings.                                                                                         |
+| `session_id` | `str`                      | The same ID throughout failover.                                                                                                                         |
+| `messages`   | `list[dict[str, str]]`     | Ordered brain history with `role` and `content`. The last item is the user turn to answer.                                                               |
+| `metadata`   | `dict[str, object]`        | Persona metadata merged with session metadata, with session values taking precedence. An authorisation result is available under `auth` when configured. |
+| `provider`   | `Literal["anam", "tavus"]` | Provider requesting this reply.                                                                                                                          |
+| `cancelled`  | `asyncio.Event`            | Set when the SDK cancels the current generation.                                                                                                         |
+
+## Write an async generator
+
+`BrainChunk` is a public alias for `str`. Yield plain text as it becomes available. The example assumes a server-side OpenAI-compatible client named `my_llm`, configured with your model and credentials.
+
+```python title="brain.py" {8-10,15-18}
+from collections.abc import AsyncIterator
+
+from ixylor_persona import BrainChunk, BrainContext
+
+
+async def brain(ctx: BrainContext) -> AsyncIterator[BrainChunk]:
+    stream = await my_llm.chat.completions.create(
+        model="your-model",
+        messages=[{"role": "system", "content": ctx.persona.prompt}, *ctx.messages],
+        stream=True,
+    )
+    try:
+        async for event in stream:
+            if ctx.cancelled.is_set():
+                return
+            if event.choices and (text := event.choices[0].delta.content):
+                yield text
+    finally:
+        await stream.close()
+```
+
+Pass this function as `brain=brain` to [PersonaServer](/docs/server). Keep upstream credentials server-side. Close upstream streams in `finally` and let task cancellation propagate so an abandoned reply stops consuming model tokens. The SDK cancels generation on downstream disconnect, session end or failover, and when a newer turn supersedes it. An interrupted partial answer can remain in the transcript.
+
+## History ownership
+
+The SDK builds `ctx.messages` from its stored brain turns and passes the persona prompt separately. Add that prompt as the system message for your model. The provider supplies the current user message, and the SDK handles repeat deliveries and keeps history across provider attempts. Browser captions and transcripts retrieved from providers are available for reconciliation and are excluded from brain history.
+
+## Provider endpoint and keepalive
+
+The server accepts `POST` on all three paths below, shown with the default mount prefix. Providers send the configured brain secret as a bearer token.
+
+- `/persona/brain/v1/chat/completions`
+- `/persona/brain/chat/completions`
+- `/persona/brain/v1/v1/chat/completions`
+
+For streaming calls, the server sends OpenAI-format SSE chunks and ends with `[DONE]`. While waiting for text, it emits a `: keepalive` comment every 10 seconds by default. Set `brain_keepalive_seconds` to change the interval. Configure any reverse proxy to stream SSE promptly.

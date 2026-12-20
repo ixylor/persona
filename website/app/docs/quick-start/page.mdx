@@ -1,0 +1,136 @@
+export const metadata = {
+  title: 'Quick start',
+  description: 'Start an Anam conversation with FastAPI and the React room.',
+};
+
+# Quick start
+
+Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
+
+![A developer building a browser app](/illustrations/building-a-website.svg)
+
+## Install
+
+Install the Python SDK in a virtual environment. Run the npm command in an existing React app with a development server, such as a Next.js app running on port 3000.
+
+```sh title="Install the server and browser packages"
+pip install ixylor-persona uvicorn "python-dotenv[cli]"
+npm install @ixylor/persona @ixylor/persona-react
+```
+
+## Define a persona
+
+Save the file beside your Python app and replace the avatar and voice IDs with IDs from your Anam account.
+
+```json title="persona.json"
+{
+  "name": "demo",
+  "prompt": "Keep replies short and friendly.",
+  "greeting": "Hello. Say something and I will repeat it.",
+  "failover": { "order": ["anam"] },
+  "providers": {
+    "anam": { "avatar_id": "your-avatar-id", "voice_id": "your-voice-id" }
+  },
+  "max_session_seconds": 120
+}
+```
+
+## Mount the server
+
+Save this as `app.py`. The demo access key protects paid session creation, and the room asks you for that key at run time.
+
+```python title="app.py" {20-21}
+import os
+from collections.abc import AsyncIterator
+from hmac import compare_digest
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from ixylor_persona import BrainContext, PersonaServer
+
+
+async def brain(ctx: BrainContext) -> AsyncIterator[str]:
+    yield f"You said: {ctx.messages[-1]['content']}"
+
+
+async def authorize(request: Request) -> dict[str, object] | None:
+    supplied = request.headers.get("X-Demo-Access-Key", "").encode()
+    expected = os.environ["PERSONA_DEMO_ACCESS_KEY"].encode()
+    return {} if compare_digest(supplied, expected) else None
+
+
+server = PersonaServer.from_env(personas="persona.json", brain=brain, authorize=authorize)
+app = FastAPI(lifespan=server.lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type", "X-Demo-Access-Key"],
+)
+app.include_router(server.router, prefix="/persona")
+```
+
+## Configure and register Anam
+
+Point an HTTPS tunnel at local port 8000. Put its public URL in `.env` along with your Anam key and two independently generated random secrets. Run these commands from the directory containing `.env`.
+
+```dotenv title=".env"
+PERSONA_PUBLIC_BASE_URL=https://your-tunnel.example
+ANAM_API_KEY=your-anam-key
+PERSONA_BRAIN_SECRET=replace-with-a-long-random-secret
+PERSONA_DEMO_ACCESS_KEY=replace-with-another-long-random-secret
+ANAM_LLM_ID=
+```
+
+```sh title="Preview and register the Anam custom LLM" {1}
+dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example --dry-run
+dotenv run -- ixylor-persona setup --personas persona.json --public-base-url https://your-tunnel.example
+```
+
+Copy the printed `ANAM_LLM_ID` into `.env` before starting FastAPI. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
+
+## Add the room
+
+Render this component from your React app. The local browser calls FastAPI on port 8000, while Anam reaches the same server through the tunnel. If you use another development origin, update `allow_origins` to match.
+
+```tsx title="DemoRoom.tsx"
+'use client';
+
+import { useMemo, useState } from 'react';
+import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
+import '@ixylor/persona-react/styles.css';
+
+export function DemoRoom() {
+  const [key, setKey] = useState('');
+  const clientOptions = useMemo(() => ({ headers: () => ({ 'X-Demo-Access-Key': key }) }), [key]);
+
+  return (
+    <>
+      <label>
+        Demo access key
+        <input type="password" value={key} onChange={(event) => setKey(event.target.value)} />
+      </label>
+      <PersonaProvider baseUrl="http://localhost:8000/persona" clientOptions={clientOptions}>
+        <PersonaRoom persona="demo" />
+      </PersonaProvider>
+    </>
+  );
+}
+```
+
+## Run and check cleanup
+
+```sh title="Start FastAPI"
+dotenv run -- uvicorn app:app --port 8000 --workers 1
+```
+
+Run `npm run dev` in the React app. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for it to be repeated. Select **End** when finished.
+
+```sh title="Check open provider sessions"
+dotenv run -- ixylor-persona list
+```
+
+<Callout kind="cost">
+  Test with a short cap. If the provider stop is still pending, the server retries it. Check the
+  list again and see [Cost safety](/docs/cost-safety) for cleanup commands.
+</Callout>

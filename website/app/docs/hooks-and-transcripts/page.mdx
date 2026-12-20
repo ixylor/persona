@@ -1,0 +1,52 @@
+export const metadata = {
+  title: 'Hooks and transcripts',
+  description: 'Authorise sessions, receive lifecycle events and work with stored transcripts.',
+};
+
+# Hooks and transcripts
+
+Use server hooks to decide who can open a session and to receive conversation events. The SDK stores final turns and accepts separate provider records for reconciliation.
+
+## Authorise session creation
+
+`authorize(request)` is async and receives the FastAPI `Request` for `POST /sessions`. Return `None` to deny the request with `401 unauthorized`, or a dictionary to allow it. An empty dictionary allows the request. The result is available under `ctx.metadata["auth"]`, and the SDK excludes it from the browser's session response.
+
+<Callout kind="security">
+  Protect new sessions with your application's authentication and access policy. Authorisation runs
+  inline before a session starts and is outside the background hook timeout. Later browser calls use
+  the per-session bearer token.
+</Callout>
+
+## Receive lifecycle events
+
+`on_session_event(session_id, event)` is async. The session ID is a string for tracked sessions and `None` for `orphan_ended`.
+
+| Event          | When it is sent                                                                           |
+| -------------- | ----------------------------------------------------------------------------------------- |
+| `started`      | The server has issued the first provider grant. Browser media may still be connecting.    |
+| `failover`     | The server has issued a replacement grant after a switch.                                 |
+| `ended`        | The server ends a session and runs stop handling. The provider stop can still be pending. |
+| `error`        | A brain generation fails.                                                                 |
+| `orphan_ended` | Cleanup successfully stops a stray owned provider session.                                |
+
+## Receive final turns
+
+`on_transcript(session_id, turn)` is async and receives final, non-interrupted brain turns after persistence. A cancelled generation can leave an interrupted turn in storage. Browser echoes and provider reconciliation records go to the store independently of this hook.
+
+Lifecycle and transcript callbacks run in tracked background tasks, with a 10-second timeout per dispatched job. A brain turn can dispatch its user and assistant callbacks together in order. Callback errors and timeouts are logged and isolated from the stream, session grants and cleanup.
+
+| `TranscriptTurn` field | Type                            | Meaning                                                                              |
+| ---------------------- | ------------------------------- | ------------------------------------------------------------------------------------ |
+| `role`                 | `user` or `assistant`           | Who spoke.                                                                           |
+| `text`                 | `str`                           | Transcript text.                                                                     |
+| `provider`             | `anam` or `tavus`               | Provider used for that turn.                                                         |
+| `source`               | `brain`, `client` or `provider` | Brain history, browser echo or provider reconciliation.                              |
+| `interrupted`          | `bool`                          | Whether the turn was cut short. Defaults to `False`.                                 |
+| `ts`                   | `datetime`                      | Turn timestamp, defaulting to the current UTC time.                                  |
+| `provider_meta`        | `dict[str, object]` or `None`   | Optional provider-specific timing and interruption fields on reconciliation records. |
+
+## Tavus webhooks
+
+`POST /persona/webhooks/tavus` checks the `X-Tavus-Signature` header against an HMAC-SHA256 of the raw body using `PERSONA_TAVUS_CALLBACK_SECRET`. Signature comparison is constant-time and occurs before JSON parsing. An invalid signature gets `401 invalid_signature`.
+
+`system.shutdown` confirms that the matching provider attempt stopped. `application.transcription_ready` appends provider transcript records. The server deduplicates callback deliveries by conversation ID, event type and timestamp within its process. Anam reconciliation uses a server-side transcript fetch after stop when transcripts are retained.

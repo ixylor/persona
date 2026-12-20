@@ -1,0 +1,342 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+@plugin '@tailwindcss/typography';
+
+@custom-variant dark {
+  &:where(.dark, .dark *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    @slot;
+  }
+}
+
+@theme inline {
+  --font-heading: var(--font-display);
+  --font-display: var(--font-bricolage);
+  --font-sans: var(--font-inter-tight);
+  --font-mono: var(--font-jetbrains);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--accent);
+  --color-secondary-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  /* Palette: colorhunt.co/palette/1a4c59c18652e9c5a2ffeed9 (petrol, copper, skin, peach). */
+  --color-ink: #1a4c59;
+  --color-ink-2: #215a69;
+  --color-ink-deep: #123842;
+  --color-ink-line: #3a6f7d;
+  --color-ink-text: #ffeed9;
+  --color-ink-muted: #d6c6b3;
+  --color-copper: #c18652;
+  --color-copper-deep: #8c5a2c;
+  --color-skin: #e9c5a2;
+  --color-peach: #ffeed9;
+  --color-live: #e0563b;
+  --color-code: var(--code-bg);
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.75rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.75rem;
+}
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#fffaf4, #0f3039);
+  --foreground: light-dark(#163f4a, #ffeed9);
+  --card: light-dark(#ffffff, #15404b);
+  --primary: light-dark(#1a4c59, #e9c5a2);
+  --primary-foreground: light-dark(#ffeed9, #123842);
+  --accent: light-dark(#f8e9d9, #1f5563);
+  --accent-foreground: light-dark(#6e4520, #ffeed9);
+  --muted: light-dark(#f4eadf, #143a44);
+  --muted-foreground: light-dark(#4a6268, #cdbca8);
+  --border: light-dark(#ecdcca, #2b5e6b);
+  --ring: light-dark(#c18652, #e9c5a2);
+  --destructive: light-dark(#b23a22, #ff9c85);
+  --code-bg: light-dark(#fffdf9, #0c2a32);
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scroll-padding-top: 5rem;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: 'ss01', 'cv11';
+  }
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 3px;
+  }
+}
+
+/* Shiki dual themes (landing code blocks and rehype-pretty-code in the docs): light by default,
+   dark when the system asks for it or on ink surfaces. */
+.shiki,
+.shiki span,
+[data-rehype-pretty-code-figure] code,
+[data-rehype-pretty-code-figure] code span {
+  color: var(--shiki-light);
+  background-color: transparent;
+}
+@media (prefers-color-scheme: dark) {
+  .shiki,
+  .shiki span,
+  [data-rehype-pretty-code-figure] code,
+  [data-rehype-pretty-code-figure] code span {
+    color: var(--shiki-dark);
+  }
+}
+.on-ink .shiki,
+.on-ink .shiki span {
+  color: var(--shiki-dark);
+}
+
+/* Code lines produced by rehype-pretty-code and the landing code tour. */
+pre code[data-line-numbers] {
+  counter-reset: line;
+}
+pre code[data-line-numbers] > [data-line]::before {
+  counter-increment: line;
+  content: counter(line);
+  display: inline-block;
+  width: 1.5rem;
+  margin-right: 1.25rem;
+  text-align: right;
+  color: var(--muted-foreground);
+  opacity: 0.6;
+}
+pre [data-line] {
+  padding: 0 1.25rem;
+  border-left: 3px solid transparent;
+}
+pre [data-highlighted-line] {
+  background: color-mix(in oklab, var(--color-copper) 16%, transparent);
+  border-left-color: var(--color-copper);
+}
+pre [data-highlighted-chars] {
+  background: color-mix(in oklab, var(--color-copper) 26%, transparent);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.2rem;
+}
+
+@keyframes onair-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.onair-dot {
+  animation: onair-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes wave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.wave-bar {
+  transform-origin: bottom;
+  animation: wave 0.9s ease-in-out infinite;
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.flow-line {
+  stroke-dasharray: 6 6;
+  animation: flow 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onair-dot,
+  .wave-bar,
+  .flow-line {
+    animation: none;
+  }
+}
+
+/* Docs article typography on top of @tailwindcss/typography. */
+.docs-prose {
+  --tw-prose-body: var(--foreground);
+  --tw-prose-headings: var(--foreground);
+  --tw-prose-links: var(--foreground);
+  --tw-prose-bold: var(--foreground);
+  --tw-prose-code: var(--foreground);
+  --tw-prose-th-borders: var(--border);
+  --tw-prose-td-borders: var(--border);
+  --tw-prose-hr: var(--border);
+  --tw-prose-bullets: var(--color-copper);
+  --tw-prose-counters: var(--color-copper);
+  --tw-prose-invert-body: var(--foreground);
+  --tw-prose-invert-headings: var(--foreground);
+  --tw-prose-invert-links: var(--foreground);
+  --tw-prose-invert-bold: var(--foreground);
+  --tw-prose-invert-code: var(--foreground);
+  --tw-prose-invert-th-borders: var(--border);
+  --tw-prose-invert-td-borders: var(--border);
+  font-size: 1.0625rem;
+  line-height: 1.75;
+}
+.docs-prose :where(h1, h2, h3) {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+}
+.docs-prose h1 {
+  font-size: clamp(2.25rem, 4vw, 3rem);
+  font-weight: 800;
+  line-height: 1.05;
+}
+.docs-prose h2 {
+  font-weight: 700;
+  margin-top: 2.75em;
+}
+.docs-prose a {
+  text-decoration-color: var(--color-copper);
+  text-underline-offset: 4px;
+}
+.docs-prose :where(:not(pre) > code) {
+  background: var(--muted);
+  border-radius: 0.375rem;
+  padding: 0.15em 0.4em;
+  font-weight: 500;
+  font-size: 0.875em;
+}
+.docs-prose :where(:not(pre) > code)::before,
+.docs-prose :where(:not(pre) > code)::after {
+  content: none;
+}
+.docs-prose table {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+.docs-prose th {
+  background: var(--muted);
+  padding: 0.6rem 0.9rem !important;
+}
+.docs-prose td {
+  padding: 0.6rem 0.9rem !important;
+}
+.docs-prose figure[data-rehype-pretty-code-figure] {
+  margin: 1.75rem 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--code-bg);
+}
+.docs-prose figure[data-rehype-pretty-code-figure] pre {
+  margin: 0;
+  background: transparent;
+  border-radius: 0;
+  padding-left: 0;
+  padding-right: 0;
+}
+.docs-prose [data-rehype-pretty-code-title] {
+  border-bottom: 1px solid var(--border);
+  padding: 0.55rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--muted-foreground);
+}
+.docs-prose img {
+  border-radius: 0.75rem;
+}
+
+/* Logo colours per surface (see components/logo.tsx). */
+.logo-light {
+  --logo-back: #c18652;
+  --logo-front: #1a4c59;
+  --logo-gap: #fffaf4;
+  --logo-wave: #c18652;
+  --logo-wave-far: #e9c5a2;
+}
+.logo-dark {
+  --logo-back: #c18652;
+  --logo-front: #e9c5a2;
+  --logo-gap: #1a4c59;
+  --logo-wave: #ffeed9;
+  --logo-wave-far: rgb(255 238 217 / 0.5);
+}
+.logo-auto {
+  --logo-back: #c18652;
+  --logo-front: light-dark(#1a4c59, #e9c5a2);
+  --logo-gap: var(--background);
+  --logo-wave: light-dark(#c18652, #ffeed9);
+  --logo-wave-far: light-dark(#e9c5a2, rgb(255 238 217 / 0.5));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .packet {
+    display: none;
+  }
+}
+
+/* Hero "media stalled" effect: frozen frame with channel split and jitter. */
+@keyframes glitch-shift {
+  0%,
+  100% {
+    transform: translate(0, 0);
+    filter: none;
+  }
+  20% {
+    transform: translate(-6px, 2px);
+    filter: drop-shadow(4px 0 0 rgb(224 86 59 / 0.85)) drop-shadow(-4px 0 0 rgb(233 197 162 / 0.7));
+  }
+  40% {
+    transform: translate(5px, -3px);
+    filter: grayscale(0.6) contrast(1.3);
+  }
+  60% {
+    transform: translate(-3px, 0);
+    filter: drop-shadow(-5px 0 0 rgb(224 86 59 / 0.8));
+  }
+  80% {
+    transform: translate(2px, 3px);
+    filter: grayscale(1) brightness(0.7);
+  }
+}
+.glitch {
+  animation: glitch-shift 0.45s steps(2, end) infinite;
+}
+.scanlines {
+  background: repeating-linear-gradient(to bottom, rgb(0 0 0 / 0.28) 0 2px, transparent 2px 5px);
+  mix-blend-mode: multiply;
+}
+@media (prefers-reduced-motion: reduce) {
+  .glitch {
+    animation: none;
+    filter: grayscale(1) brightness(0.7);
+  }
+}

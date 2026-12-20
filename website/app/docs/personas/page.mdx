@@ -1,0 +1,133 @@
+export const metadata = {
+  title: 'Personas',
+  description:
+    'Define a persona in JSON, YAML or Python and configure its voice, providers and input.',
+};
+
+# Personas
+
+A persona defines the prompt, provider voices and input settings for a conversation. The server validates the provider order before it accepts new sessions.
+
+## Files and Python objects
+
+Pass a JSON or YAML file, a directory, or a sequence of `Persona` models and mappings as `personas`. Each `.json`, `.yaml` or `.yml` file may contain one object or a top-level list of objects. Directories are read in filename order, with no recursion. Names must be unique across the loaded set.
+
+```json title="personas/coach.json"
+{
+  "name": "coach",
+  "prompt": "Ask one short question at a time.",
+  "greeting": "What would you like to practise?",
+  "failover": { "order": ["anam", "tavus"] },
+  "input": { "mode": "push_to_talk" },
+  "providers": {
+    "anam": {
+      "avatar_id": "your-anam-avatar-id",
+      "voice_id": "your-imported-anam-voice-id",
+      "voice_source": { "vendor": "cartesia", "voice_id": "your-cartesia-voice-id" }
+    },
+    "tavus": {
+      "face_id": "your-tavus-face-id",
+      "tts": { "engine": "cartesia", "external_voice_id": "your-cartesia-voice-id" }
+    }
+  }
+}
+```
+
+Run [Provider setup](/docs/provider-setup) on the file and add `providers.tavus.pal_id` before serving it with real providers.
+
+```yaml title="personas/guide.yaml"
+- name: guide
+  prompt: Give a concise answer and ask a follow-up question.
+  failover:
+    order: [anam]
+  providers:
+    anam:
+      avatar_id: your-anam-avatar-id
+      voice_id: your-anam-voice-id
+      data_retention:
+        transcripts: false
+  max_session_seconds: 180
+```
+
+```python title="Register a persona from Python"
+from ixylor_persona import Persona
+
+config = {
+    "name": "guide",
+    "prompt": "Give a concise answer.",
+    "failover": {"order": ["anam"]},
+    "providers": {"anam": {"avatar_id": "avatar-id", "voice_id": "voice-id"}},
+}
+server.set_persona(Persona.model_validate(config))
+```
+
+`set_persona(config)` accepts the mapping directly. `load_personas(source)` returns a list of validated models. For database-backed personas, pass `persona_loader` to [PersonaServer](/docs/server). It accepts the same model or mapping as its result.
+
+## Persona fields
+
+| Field                 | Type                    | Default             | Rules                                                                    |
+| --------------------- | ----------------------- | ------------------- | ------------------------------------------------------------------------ |
+| `name`                | String                  | Required            | One or more lowercase ASCII letters, digits or hyphens (`^[a-z0-9-]+$`). |
+| `prompt`              | String                  | Required            | Instructions available to the brain as `ctx.persona.prompt`.             |
+| `greeting`            | String or null          | `null`              | Opening message for the avatar.                                          |
+| `failover`            | Object                  | Required            | Provider order and detection thresholds.                                 |
+| `input`               | Object                  | Both defaults below | Initial microphone mode and camera policy.                               |
+| `providers`           | Object                  | Required            | Provider configuration keyed by name.                                    |
+| `max_session_seconds` | Integer                 | `900`               | 30–3,600 seconds for the whole session, including failover.              |
+| `metadata`            | Object with string keys | `{}`                | Application values made available to the brain.                          |
+
+## Failover and input
+
+| Field                        | Type                           | Default      | Rules                                                                                                                                           |
+| ---------------------------- | ------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failover.order`             | List of `anam` or `tavus`      | Required     | Validator allows 1–3 unique entries. The two supported names allow at most two entries today. Each listed provider needs its own configuration. |
+| `failover.start_timeout_ms`  | Integer                        | `15000`      | 1,000–120,000 ms.                                                                                                                               |
+| `failover.media_stall_ms`    | Integer                        | `8000`       | 1,000–60,000 ms.                                                                                                                                |
+| `failover.return_to_primary` | Literal `false`                | `false`      | Automatic failover only moves forward.                                                                                                          |
+| `input.mode`                 | `hands_free` or `push_to_talk` | `hands_free` | Whether the provider detects turns automatically or the user commits them by releasing the talk control.                                        |
+| `input.camera_to_provider`   | Boolean                        | `false`      | Allows sending the camera to a capable provider. If Tavus is in the order, its perception must be enabled.                                      |
+
+## Anam
+
+| Field                                                  | Type                               | Default                        | Rules                                                                                                |
+| ------------------------------------------------------ | ---------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `providers.anam`                                       | Object or null                     | `null`                         | Required when Anam is in the order.                                                                  |
+| `avatar_id`                                            | String                             | Required                       | Anam avatar ID.                                                                                      |
+| `voice_id`                                             | String                             | Required                       | Anam voice ID, including an imported voice.                                                          |
+| `avatar_model`                                         | String or null                     | `null`                         | Override the avatar model.                                                                           |
+| `voice_source`                                         | Object or null                     | `null`                         | Describe the original vendor voice for parity checks.                                                |
+| `voice_source.vendor`                                  | `elevenlabs`, `cartesia` or `fish` | Required within `voice_source` | Also accepts the older key `provider`.                                                               |
+| `voice_source.voice_id`                                | String                             | Required within `voice_source` | Original vendor voice ID, at least one character.                                                    |
+| `voice_source.model`                                   | String or null                     | `null`                         | Optional original voice model.                                                                       |
+| `voice_detection`                                      | Object or null                     | `null`                         | Optional Anam speech detection tuning.                                                               |
+| `voice_detection.end_of_speech_sensitivity`            | Number or null                     | `null`                         | 0–1.                                                                                                 |
+| `voice_detection.silence_before_auto_end_turn_seconds` | Number or null                     | `null`                         | 0.5–10 seconds.                                                                                      |
+| `voice_detection.silence_before_session_end_seconds`   | Number or null                     | `null`                         | 30–7,200 seconds.                                                                                    |
+| `voice_detection.silence_before_skip_turn_seconds`     | Number or null                     | `null`                         | 0–900 seconds. Push to talk sends 0 to disable the silence prompt.                                   |
+| `data_retention`                                       | Object                             | Both defaults below            | Control what Anam retains.                                                                           |
+| `data_retention.recording`                             | Boolean                            | `false`                        | Retain the provider video recording.                                                                 |
+| `data_retention.transcripts`                           | Boolean                            | `true`                         | Retain provider transcripts for reconciliation. Set `false` to opt out of Anam transcript retention. |
+
+## Tavus
+
+| Field                   | Type                          | Default  | Rules                                                                                  |
+| ----------------------- | ----------------------------- | -------- | -------------------------------------------------------------------------------------- |
+| `providers.tavus`       | Object or null                | `null`   | Required when Tavus is in the order.                                                   |
+| `face_id`               | String                        | Required | Tavus face ID.                                                                         |
+| `pal_id`                | String or null                | `null`   | Save the ID printed by setup here. A real Tavus session requires it.                   |
+| `tts`                   | Object                        | Required | Voice settings used when registering the PAL.                                          |
+| `tts.engine`            | `cartesia` or `elevenlabs`    | Required | Vendor used for speech synthesis.                                                      |
+| `tts.external_voice_id` | String                        | Required | Voice ID at that vendor.                                                               |
+| `tts.model`             | String or null                | `null`   | Optional TTS model name.                                                               |
+| `tts.api_key_env`       | String or null                | `null`   | Environment variable name for a private voice key. It must match `^[A-Z_][A-Z0-9_]*$`. |
+| `perception`            | `off`, `raven-1` or `raven-2` | `off`    | Choose the perception model. Unquoted YAML `off` is also accepted.                     |
+| `turn_taking_patience`  | `low`, `medium` or `high`     | `medium` | Tavus conversational flow tuning.                                                      |
+
+## Keep the voice consistent
+
+For a persona with both providers in `failover.order`, use the same vendor and original voice ID for Anam's `voice_source` and Tavus's `tts`. Specify matching models when you set them on both sides. Setup warns when the source is missing or the vendor, voice ID or declared models differ.
+
+<Callout kind="warning">
+  Fish Audio voices are available only through Anam. Setup refuses a Fish source voice when Tavus is
+  also in the order. Use Cartesia or ElevenLabs for a shared voice.
+</Callout>
