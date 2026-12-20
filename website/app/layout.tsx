@@ -17,7 +17,7 @@ const interTight = Inter_Tight({ subsets: ['latin'], variable: '--font-inter-tig
 const jetbrains = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains' });
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://persona.ixylor.com'),
+  metadataBase: new URL(site.url),
   title: {
     default: `${site.name}: talking avatars that keep the call going`,
     template: `%s · ${site.name}`,

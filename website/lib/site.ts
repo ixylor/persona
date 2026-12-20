@@ -3,6 +3,7 @@ export const site = {
   name: 'Ixylor Persona',
   description:
     'Real-time talking-avatar conversations on Anam and Tavus, driven by your own LLM, with failover between providers.',
+  url: 'https://ixylor-persona.vercel.app',
   github: 'https://github.com/ixylor/persona',
   releases: 'https://github.com/ixylor/persona/releases',
   issues: 'https://github.com/ixylor/persona/issues',

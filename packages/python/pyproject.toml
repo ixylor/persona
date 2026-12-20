@@ -29,7 +29,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ixylor/persona"
+Homepage = "https://ixylor-persona.vercel.app"
+Documentation = "https://ixylor-persona.vercel.app/docs"
 Repository = "https://github.com/ixylor/persona"
 Issues = "https://github.com/ixylor/persona/issues"
 

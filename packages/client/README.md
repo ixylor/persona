@@ -7,6 +7,8 @@
 
 <h1 align="center">Ixylor Persona</h1>
 
+<p align="center"><a href="https://ixylor-persona.vercel.app"><strong>Website and guide</strong></a> · <a href="https://ixylor-persona.vercel.app/docs/quick-start">Quick start</a> · <a href="https://ixylor-persona.vercel.app/docs">Docs</a></p>
+
 [![CI](https://github.com/ixylor/persona/actions/workflows/ci.yml/badge.svg)](https://github.com/ixylor/persona/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/ixylor-persona?label=ixylor-persona)](https://pypi.org/project/ixylor-persona/)
 [![npm](https://img.shields.io/npm/v/@ixylor/persona?label=%40ixylor%2Fpersona)](https://www.npmjs.com/package/@ixylor/persona)

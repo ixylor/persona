@@ -1,6 +1,8 @@
 
 # ixylor-persona
 
+**Website and guide:** [ixylor-persona.vercel.app](https://ixylor-persona.vercel.app) · [Quick start](https://ixylor-persona.vercel.app/docs/quick-start)
+
 FastAPI server SDK for Anam and Tavus avatar sessions with your own streaming brain.
 
 ## Install
