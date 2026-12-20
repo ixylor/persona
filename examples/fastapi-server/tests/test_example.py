@@ -183,3 +183,28 @@ def test_fake_provider_reply_follows_the_live_attempt_after_a_switch(
         answer = client.post(respond, json={"text": "hello"}).json()["text"]
         assert answer.startswith('You said: "hello".')
         client.post(f"/persona/sessions/{sid}/end")
+
+
+def test_brain_order_overrides_demo(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ixylor_persona.brains import TextDelta
+    from ixylor_persona.brains.testing import FakeLLM
+
+    monkeypatch.setenv("PERSONA_MODE", "fake")
+    monkeypatch.setenv("PERSONA_BRAIN", "demo")
+    monkeypatch.setenv("PERSONA_BRAIN_ORDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture")
+    model = FakeLLM([TextDelta("configured response")])
+    with patch("ixylor_persona.server.brains_from_env", return_value={"anthropic": model}):
+        app = create_app()
+    with TestClient(app) as client:
+        grant = client.post("/persona/sessions", json={"persona": "demo"}, headers=FAKE).json()
+        sid = grant["session_id"]
+        client.headers["Authorization"] = f"Bearer {grant['client_token']}"
+        try:
+            response = client.post(
+                f"/persona-example/fake-provider/{sid}/respond", json={"text": "hello"}
+            )
+            assert response.json() == {"text": "configured response"}
+        finally:
+            client.post(f"/persona/sessions/{sid}/end")
+    assert model.closed == [True]

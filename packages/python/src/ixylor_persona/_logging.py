@@ -5,6 +5,17 @@ import logging
 import re
 
 _SAFE_EXTRAS = (
+    "generation_id",
+    "llm",
+    "kind",
+    "status",
+    "released",
+    "from_llm",
+    "to_llm",
+    "sticky",
+    "failures",
+    "cooldown_s",
+    "tried",
     "reason",
     "error_class",
     "try_number",

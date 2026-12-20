@@ -7,12 +7,15 @@ import hashlib
 import hmac
 import json
 import logging
+import math
+import os
 import re
 import secrets
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
@@ -25,6 +28,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
 from ._logging import _install_json_handler
 from .brain import Brain, BrainRuns, handle_brain
+from .brains import FallbackBrain, LLMAdapter, brains_from_env
+from .brains.registry import _BUILTINS
 from .config import (
     _MAX_SESSION_SECONDS,
     Persona,
@@ -197,7 +202,12 @@ class PersonaServer:
         personas: str | Path | Sequence[Persona | Mapping[str, object]] = (),
         persona_loader: Callable[[str], Awaitable[Persona | Mapping[str, object] | None]]
         | None = None,
-        brain: Brain,
+        brain: Brain | None = None,
+        brains: Mapping[str, LLMAdapter | Brain] | None = None,
+        brain_order: Sequence[str] | None = None,
+        brain_options: Mapping[str, object] | None = None,
+        brain_first_token_timeout_seconds: float | None = None,
+        brain_idle_timeout_seconds: float | None = None,
         public_base_url: str,
         anam_api_key: str | None = None,
         tavus_api_key: str | None = None,
@@ -246,6 +256,28 @@ class PersonaServer:
             http_client=http_client,
             dev_mode=dev_mode,
         )
+        self._brain: Brain
+        self._brain_names = frozenset(brains or {})
+        if brains is not None:
+            if brain is not None:
+                raise ValueError("brain and brains are mutually exclusive")
+            if brain_order is None:
+                brain_order = [n for n in _BUILTINS if n in brains] + [
+                    n for n in brains if n not in _BUILTINS
+                ]
+            self._brain = FallbackBrain(brains, brain_order, **(brain_options or {}))  # type: ignore[arg-type]
+        elif brain is None:
+            raise ValueError("One of brain or brains is required")
+        else:
+            self._brain = brain
+        for setting, value in (
+            ("brain_first_token_timeout_seconds", brain_first_token_timeout_seconds),
+            ("brain_idle_timeout_seconds", brain_idle_timeout_seconds),
+        ):
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{setting} must be positive")
+        self._brain_first = brain_first_token_timeout_seconds
+        self._brain_idle = brain_idle_timeout_seconds
         self._persona_loader = persona_loader
         loaded_personas = _read_personas(personas, self._prepare_persona)
         if not loaded_personas and persona_loader is None:
@@ -264,7 +296,6 @@ class PersonaServer:
         if max_concurrent_sessions < 1:
             raise ValueError("max_concurrent_sessions must be at least 1")
         self.store = store or InMemoryStore()
-        self._brain = brain
         self._secret = brain_secret
         self._callback_secret = tavus_callback_secret
         self._on_transcript = on_transcript
@@ -330,12 +361,14 @@ class PersonaServer:
         cls,
         *,
         personas: str | Path | Sequence[Persona | Mapping[str, object]] = (),
-        brain: Brain,
+        brain: Brain | None = None,
+        brains: Mapping[str, LLMAdapter | Brain] | None = None,
         **kwargs: object,
     ) -> PersonaServer:
         """Create a server from environment variables, overridden by explicit keyword arguments.
 
-        ``PERSONA_PROVIDER_ORDER`` accepts a comma-separated list of provider names.
+        ``PERSONA_PROVIDER_ORDER`` and ``PERSONA_BRAIN_ORDER`` accept comma-separated names.
+        Without an explicit brain, the latter loads configured built-in model adapters.
         Whitespace around each name is ignored, and empty entries are rejected.
         """
         env = env_settings()
@@ -344,9 +377,42 @@ class PersonaServer:
             raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
         if "provider_order" not in kwargs and (order := env["provider_order"]) is not None:
             settings["provider_order"] = _parse_provider_order(order)
-        return cls(personas=personas, brain=brain, **settings)  # type: ignore[arg-type]
+        for setting in ("brain_first_token_timeout_seconds", "brain_idle_timeout_seconds"):
+            key = "PERSONA_" + setting.upper()
+            if setting not in kwargs and key in os.environ:
+                settings[setting] = float(os.environ[key])
+        if brain is None:
+            raw = os.getenv("PERSONA_BRAIN_ORDER")
+            if raw is not None and "brain_order" not in kwargs:
+                names = [n.strip() for n in raw.split(",")]
+                if not all(names):
+                    raise ValueError("brain_order: empty entry in PERSONA_BRAIN_ORDER")
+                settings["brain_order"] = names
+            if brains is None and (raw is not None or settings.get("brain_order") is not None):
+                requested = settings.get("brain_order")
+                if isinstance(requested, Sequence) and not isinstance(requested, str):
+                    for name in requested:
+                        if (
+                            isinstance(name, str)
+                            and (spec := _BUILTINS.get(name))
+                            and not spec.configured(os.environ)
+                        ):
+                            missing = [k for k in spec.required(os.environ) if not os.getenv(k)]
+                            raise ValueError(f"brain_order: {name} requires {', '.join(missing)}")
+                brains = brains_from_env()
+            if "PERSONA_BRAIN_EXHAUSTED_LINE" in os.environ:
+                options = kwargs.get("brain_options")
+                if isinstance(options, Mapping) or "brain_options" not in kwargs:
+                    settings["brain_options"] = {
+                        "exhausted_line": os.environ["PERSONA_BRAIN_EXHAUSTED_LINE"],
+                        **(options if isinstance(options, Mapping) else {}),
+                    }
+        return cls(personas=personas, brain=brain, brains=brains, **settings)  # type: ignore[arg-type]
 
     def _prepare_persona(self, persona: Persona) -> Persona:
+        for llm in persona.brain.order or ():
+            if llm not in self._brain_names:
+                raise ValueError(f"persona {persona.name}: brain.order requires {llm!r} in brains")
         resolved = _resolve_order(persona, self._default_order, self._available_providers)
         if self._real_providers:
             order = resolved.failover.order
@@ -399,11 +465,13 @@ class PersonaServer:
             if await self._outstanding() >= self._max_concurrent_sessions:
                 return JSONResponse({"error": "budget_exceeded"}, status_code=429)
             sid = "ps_" + uuid.uuid4().hex[:26]
-            metadata = {**payload.metadata, "auth": auth} if self._authorize else payload.metadata
+            metadata = {k: v for k, v in payload.metadata.items() if k != "auth"}
             token = secrets.token_urlsafe(32)
             order = persona.failover.order
             assert order is not None  # Registration resolves inherited orders.
-            session = Session(sid, persona, order[0], metadata)
+            session = Session(
+                sid, persona, order[0], metadata, auth=deepcopy(auth) if self._authorize else None
+            )
             session.client_token_hash = _hash_token(token)
             session.input_mode = payload.input_mode or persona.input.mode
             session.status = "starting"
@@ -680,6 +748,8 @@ class PersonaServer:
                 self._runs,
                 self._consume_commit,
                 self._hooks,
+                self._brain_first,
+                self._brain_idle,
             )
 
         for path in (

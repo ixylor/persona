@@ -51,7 +51,25 @@ dotenv run -- ixylor-persona status
 dotenv run -- ixylor-persona list
 ```
 
-Use `get_brain` in `brains.py` to plug in your own brain.
+## Choose a brain
+
+Leave `PERSONA_BRAIN_ORDER` unset for the local `PERSONA_BRAIN=demo` response in
+`brains.py`. To use built-in models, set the order and credentials in the server's
+`.env`. For example, try Anthropic first and Google second.
+
+```dotenv
+PERSONA_BRAIN_ORDER=anthropic,google
+ANTHROPIC_API_KEY=
+PERSONA_GOOGLE_MODEL=
+GEMINI_API_KEY=
+```
+
+Fill in both keys and the Google model name. The order takes precedence over
+`PERSONA_BRAIN`. Even with fake avatars, configured models receive the conversation
+and can incur charges. Set `PERSONA_BRAIN_EXHAUSTED_LINE=` for silence on exhaustion.
+The requirements file includes all three SDK extras. For Azure, add `azure` to the
+order and set `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`,
+`AZURE_OPENAI_API_VERSION` and `AZURE_OPENAI_API_KEY`.
 
 ## Contributors (in this repo)
 

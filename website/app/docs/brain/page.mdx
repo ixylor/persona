@@ -16,9 +16,74 @@ Your brain function receives one conversation turn and yields text chunks. The S
 | `persona`    | `Persona`                  | The session's persona, including `prompt` and provider settings.                                                                                         |
 | `session_id` | `str`                      | The same ID throughout failover.                                                                                                                         |
 | `messages`   | `list[dict[str, str]]`     | Ordered brain history with `role` and `content`. The last item is the user turn to answer.                                                               |
-| `metadata`   | `dict[str, object]`        | Persona metadata merged with session metadata, with session values taking precedence. An authorisation result is available under `auth` when configured. |
+| `metadata`   | `dict[str, object]`        | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped. |
 | `provider`   | `Literal["anam", "tavus"]` | Provider requesting this reply.                                                                                                                          |
 | `cancelled`  | `asyncio.Event`            | Set when the SDK cancels the current generation.                                                                                                         |
+| `auth` | `Mapping[str, object] or None` | Read-only copy of the authorisation result, separate from metadata. |
+| `generation_id` | `str` | One UUID per reply, shared by joined retries. |
+| `attempt` | `int` | The current avatar provider attempt number. |
+| `first_token_deadline` | `float or None` | Absolute event-loop time. Call `remaining_first_token_seconds()` for the time left. |
+| `perception` | `tuple or None` | Ordered Tavus blocks with `kind` and `content` when `input.perception_to_brain` is enabled. Excluded from history and built-in model requests. |
+| `brain_order` | `tuple or None` | Persona override for the model order. |
+| `brain_exhausted_line` | `str or None` | Persona override for the final line. |
+
+## Built-in LLMs and fallback
+
+Install the extras you need on the server.
+
+```sh
+pip install 'ixylor-persona[azure,anthropic,google]'
+```
+
+Choose the model order separately from the avatar provider order. For example, set
+`PERSONA_BRAIN_ORDER=anthropic,azure` and configure the two corresponding rows below.
+
+| Name | Server environment |
+| --- | --- |
+| `azure` | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_API_KEY` |
+| `anthropic` | `ANTHROPIC_API_KEY`. Optionally set `PERSONA_ANTHROPIC_MODEL` and `PERSONA_ANTHROPIC_EFFORT` (`low`, `medium`, `high` or `max`). |
+| `google` | `PERSONA_GOOGLE_MODEL` and either `GEMINI_API_KEY` or `GOOGLE_API_KEY`. For Vertex, set the model, `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`. |
+
+Keep your existing [server settings](/docs/server). With the order and credentials in the
+environment, the server builds one shared chain.
+
+```python
+from ixylor_persona import PersonaServer
+
+server = PersonaServer.from_env(personas="./personas")
+```
+
+To mix a built-in model with your own async generator, pass a mapping and an explicit order.
+
+```python
+from ixylor_persona.brains import AnthropicBrain
+
+server = PersonaServer.from_env(
+    personas="./personas",
+    brains={"primary": AnthropicBrain(), "backup": brain},
+    brain_order=["primary", "backup"],
+    brain_options={"hold_back_words": 2},
+)
+```
+
+The chain tries each model once. It holds the first three complete words for up to
+0.6 seconds and releases shorter successful replies immediately. On an error, timeout,
+refusal, filter or empty response, the next model starts fresh if nothing was spoken.
+Otherwise it receives the spoken text and instructions to continue without repeating it.
+
+Refusals and filters move the session past that model for future turns. Three transport
+errors or timeouts open a shared circuit for 30 seconds. If every remaining circuit is
+open, the chain tries them in order. Session and circuit state live in each server process.
+
+Use `brain.order` and `brain.exhausted_line` in a persona to override the defaults.
+When every model fails, the server speaks `PERSONA_BRAIN_EXHAUSTED_LINE` and records
+a brain error. Set it to an empty string for silence. The default is “Sorry, I can't
+answer that right now.”
+
+Models get six seconds for first text and ten seconds between chunks by default.
+For a server-wide deadline, set `PERSONA_BRAIN_FIRST_TOKEN_TIMEOUT_SECONDS` or
+`PERSONA_BRAIN_IDLE_TIMEOUT_SECONDS`. Both are optional positive durations. SSE
+keepalives never reset them.
 
 ## Write an async generator
 
@@ -47,6 +112,13 @@ async def brain(ctx: BrainContext) -> AsyncIterator[BrainChunk]:
 ```
 
 Pass this function as `brain=brain` to [PersonaServer](/docs/server). Keep upstream credentials server-side. Close upstream streams in `finally` and let task cancellation propagate so an abandoned reply stops consuming model tokens. The SDK cancels generation on downstream disconnect, session end or failover, and when a newer turn supersedes it. An interrupted partial answer can remain in the transcript.
+
+## WebSocket upstreams and tools
+
+Map each `ctx.generation_id` to the upstream response ID. Discard late frames from older
+generations and cancel the matching response when `ctx.cancelled` is set. Keep an
+independent heartbeat on the upstream socket. Run tool calls and their result loop
+inside the brain and yield only the text the avatar should speak.
 
 ## History ownership
 

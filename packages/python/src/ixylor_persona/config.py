@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -40,6 +41,21 @@ class InputConfig(BaseModel):
 
     mode: Literal["hands_free", "push_to_talk"] = "hands_free"
     camera_to_provider: bool = False
+    perception_to_brain: bool = False
+
+
+class _BrainConfig(BaseModel):
+    order: list[str] | None = Field(default=None, min_length=1, max_length=5)
+    exhausted_line: str | None = None
+
+    @field_validator("order")
+    @classmethod
+    def _validate_names(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and (
+            len(set(value)) != len(value) or any(not re.fullmatch("[a-z0-9_-]+", n) for n in value)
+        ):
+            raise ValueError("brain.order requires unique names matching [a-z0-9_-]+")
+        return value
 
 
 class VoiceSource(BaseModel):
@@ -127,6 +143,7 @@ class Persona(BaseModel):
     prompt: str
     greeting: str | None = None
     failover: Failover
+    brain: _BrainConfig = Field(default_factory=_BrainConfig)
     input: InputConfig = Field(default_factory=InputConfig)
     providers: Providers
     max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)

@@ -1,4 +1,4 @@
-"""Example brains. Replace get_brain's registry for OpenAI-compatible or Azure OpenAI work."""
+"""Local demo brain used when PERSONA_BRAIN_ORDER is unset."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ async def demo_brain(context: BrainContext) -> AsyncIterator[str]:
 
 
 def get_brain(name: str):
-    """Select a brain; future OpenAI-compatible implementations can be registered here."""
+    """Select the local brain. Built-ins are configured by PersonaServer.from_env."""
     if name == "demo":
         return demo_brain
     raise ValueError(f"Unknown PERSONA_BRAIN: {name}")

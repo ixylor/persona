@@ -8,7 +8,7 @@ import unicodedata
 _SID = r"ps_[a-f0-9]{26}"
 _KEY = r"[a-f0-9]{12}"
 _MARKER = re.compile(rf"\[\[psdk:({_SID})(?:\.({_KEY}))?\]\]")
-_PERCEPTION = re.compile(r"<((?:user_[\w-]+)|camera_timeline)>.*?</\1>", re.DOTALL)
+_PERCEPTION = re.compile(r"<((?:user_[\w-]+)|camera_timeline)>(.*?)</\1>", re.DOTALL)
 _TURN_SPACE = re.compile(
     r"[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
 )
@@ -51,6 +51,10 @@ def strip_marker(content: str) -> str:
         .replace("You are a voice avatar. Replies are generated externally.", "")
         .strip()
     )
+
+
+def _perception_blocks(content: str) -> list[tuple[str, str]]:
+    return [(m[1], m[2]) for m in _PERCEPTION.finditer(content)]
 
 
 def strip_perception(content: str) -> str:

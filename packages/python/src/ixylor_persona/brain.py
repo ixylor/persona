@@ -15,14 +15,16 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from copy import deepcopy
+from types import MappingProxyType
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ._hooks import _HookDispatcher
 from .config import ProviderName
-from .marker import canonical_turn_text, find_all_markers, strip_perception
-from .models import BrainContext, Session, SessionEvent, TranscriptTurn, utcnow
+from .marker import _perception_blocks, canonical_turn_text, find_all_markers, strip_perception
+from .models import BrainContext, PerceptionItem, Session, SessionEvent, TranscriptTurn, utcnow
 from .store import SessionStore
 
 Brain = Callable[[BrainContext], AsyncIterator[str]]
@@ -80,8 +82,14 @@ class _Generation:
         on_event: EventHook | None,
         created: float,
         hooks: _HookDispatcher,
+        first_token_timeout_seconds: float | None = None,
+        idle_timeout_seconds: float | None = None,
     ) -> None:
         self.context = context
+        context.generation_id = uuid.uuid4().hex
+        context.attempt = attempt
+        self._first = first_token_timeout_seconds
+        self._idle = idle_timeout_seconds
         self.sid = context.session_id
         self.provider: ProviderName = context.provider
         self.attempt = attempt
@@ -134,6 +142,7 @@ class _Generation:
         """Interrupt the brain once; the task then persists the partial answer and finishes."""
         if self.task is not None and not self.task.done() and not self._cancel_requested:
             self._cancel_requested = True
+            self.context.cancelled.set()
             self.task.cancel()
 
     async def wait_finished(self, timeout: float) -> None:
@@ -143,16 +152,26 @@ class _Generation:
 
     async def _run(self) -> None:
         generator: AsyncIterator[str] | None = None
+        loop = asyncio.get_running_loop()
+        deadline = None if self._first is None else loop.time() + self._first
+        self.context.first_token_deadline = deadline
+        timer: asyncio.Timeout | None = None
         try:
             try:
                 # Inside the guard: a brain callable that raises before returning its
                 # iterator is a brain error like any other, never an escaped task failure.
                 generator = self._brain(self.context)
                 while True:
+                    # Waiting for the subscriber to pull is backpressure, not a brain stall:
+                    # the idle deadline starts when the brain is asked for its next chunk.
                     await self._demand.wait()
                     self._demand.clear()
+                    if self.first_token_ms is not None:
+                        deadline = None if self._idle is None else loop.time() + self._idle
+                    timer = asyncio.timeout_at(deadline)
                     try:
-                        piece = await anext(generator)
+                        async with timer:
+                            piece = await anext(generator)
                     except StopAsyncIteration:
                         break
                     if not isinstance(piece, str):
@@ -173,6 +192,12 @@ class _Generation:
                         self.provider,
                         self.attempt,
                         event="brain.error",
+                        generation_id=self.context.generation_id,
+                        **(
+                            {"reason": "first_token" if self.first_token_ms is None else "idle"}
+                            if timer and timer.expired()
+                            else {}
+                        ),
                         error_class=type(exc).__name__,
                     ),
                 )
@@ -265,6 +290,7 @@ class _Generation:
                 self.sid,
                 self.provider,
                 self.attempt,
+                generation_id=self.context.generation_id,
                 first_token_ms=self.first_token_ms,
                 total_ms=(time.monotonic() - self._started_at) * 1000,
             )
@@ -442,6 +468,8 @@ async def handle_brain(
     runs: BrainRuns | None = None,
     consume_commit: CommitGate | None = None,
     hooks: _HookDispatcher | None = None,
+    first_token_timeout_seconds: float | None = None,
+    idle_timeout_seconds: float | None = None,
 ) -> StreamingResponse | JSONResponse:
     """Resolve provider input to SDK history and stream the application brain.
 
@@ -503,9 +531,9 @@ async def handle_brain(
         # Only Tavus adds perception blocks; other providers' text is taken as is, so the
         # server hashes exactly what the browser committed.
         clean = strip_perception if provider == "tavus" else str.strip
-        user_text = next(
+        raw_text = next(
             (
-                clean(message["content"])
+                message["content"]
                 for message in reversed(messages)
                 if isinstance(message, dict)
                 and message.get("role") == "user"
@@ -513,8 +541,9 @@ async def handle_brain(
             ),
             None,
         )
-        if user_text is None:
+        if raw_text is None:
             return JSONResponse({"error": "missing_user_turn"}, status_code=400)
+        user_text = clean(raw_text)
     except (ValueError, TypeError):
         return JSONResponse({"error": "invalid_request"}, status_code=400)
 
@@ -568,8 +597,18 @@ async def handle_brain(
             current.persona,
             sid,
             _brain_history(current.history, retry_of_last_user=duplicate),
-            {**current.persona.metadata, **current.metadata},
+            {
+                k: v
+                for k, v in {**current.metadata, **current.persona.metadata}.items()
+                if k != "auth"
+            },
             provider,
+            auth=MappingProxyType(deepcopy(current.auth)) if current.auth is not None else None,
+            perception=tuple(PerceptionItem(k, v) for k, v in _perception_blocks(raw_text))
+            if provider == "tavus" and current.persona.input.perception_to_brain
+            else None,
+            brain_order=tuple(current.persona.brain.order) if current.persona.brain.order else None,
+            brain_exhausted_line=current.persona.brain.exhausted_line,
         )
         generation = _Generation(
             context=context,
@@ -582,6 +621,8 @@ async def handle_brain(
             on_event=on_event,
             created=time.monotonic(),
             hooks=hooks,
+            first_token_timeout_seconds=first_token_timeout_seconds,
+            idle_timeout_seconds=idle_timeout_seconds,
         )
         generation.committed = committed
         generation.turn_id = turn_id
@@ -593,6 +634,7 @@ async def handle_brain(
                 generation.provider,
                 generation.attempt,
                 event="brain.turn.started",
+                generation_id=generation.context.generation_id,
                 turn_id=turn_id,
             ),
         )
@@ -600,7 +642,11 @@ async def handle_brain(
         _log.info(
             "brain.turn.retry_joined",
             extra=_extra(
-                sid, generation.provider, generation.attempt, event="brain.turn.retry_joined"
+                sid,
+                generation.provider,
+                generation.attempt,
+                event="brain.turn.retry_joined",
+                generation_id=generation.context.generation_id,
             ),
         )
     chunk_id = "chatcmpl-" + uuid.uuid4().hex

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
@@ -97,6 +98,8 @@ class Session:
     ptt_commits: list[PendingCommit] = field(default_factory=list)
     """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
 
+    auth: dict[str, object] | None = field(default=None, repr=False)
+
     def attempt_key(self) -> str | None:
         """Key of the newest attempt (the one being started), for its provider marker."""
         return self.attempts[-1].key if self.attempts else None
@@ -119,6 +122,14 @@ class SessionGrant:
     """ISO-8601 UTC absolute session deadline."""
 
 
+@dataclass(frozen=True)
+class PerceptionItem:
+    """One Tavus perception block from the current turn."""
+
+    kind: str
+    content: str
+
+
 @dataclass
 class BrainContext:
     """Input to the application brain callback."""
@@ -129,6 +140,19 @@ class BrainContext:
     metadata: dict[str, object]
     provider: ProviderName
     cancelled: asyncio.Event = field(default_factory=asyncio.Event)
+    generation_id: str = ""
+    attempt: int = 0
+    first_token_deadline: float | None = None
+    auth: Mapping[str, object] | None = field(default=None, repr=False)
+    perception: tuple[PerceptionItem, ...] | None = field(default=None, repr=False)
+    brain_order: tuple[str, ...] | None = None
+    brain_exhausted_line: str | None = None
+
+    def remaining_first_token_seconds(self) -> float | None:
+        """Seconds left on the event loop clock, or None without a deadline."""
+        if self.first_token_deadline is None:
+            return None
+        return max(0.0, self.first_token_deadline - asyncio.get_running_loop().time())
 
 
 BrainChunk = str
