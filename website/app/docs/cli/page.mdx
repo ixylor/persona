@@ -14,13 +14,15 @@ The Python package installs the `ixylor-persona` command. Run it in the environm
 ixylor-persona setup --personas ./personas --public-base-url https://persona.example.com --dry-run
 ```
 
-| Option              | Purpose                                                                  |
-| ------------------- | ------------------------------------------------------------------------ |
-| `--personas`        | Required path to a persona file or directory.                            |
-| `--public-base-url` | Required public HTTPS URL.                                               |
-| `--prefix`          | Route mount prefix, default `/persona`.                                  |
-| `--dry-run`         | Preview masked requests without registering provider resources.          |
-| `--replace`         | Register new resources even if `ANAM_LLM_ID` or `pal_id` is already set. |
+| Option              | Purpose                                                       |
+| ------------------- | ------------------------------------------------------------- |
+| `--personas`        | Required path to a persona file or directory.                 |
+| `--public-base-url` | Required public HTTPS URL.                                    |
+| `--prefix`          | Route mount prefix, default `/persona`.                       |
+| `--dry-run`         | Preview request methods, URLs and bodies with secrets masked. |
+| `--replace`         | Update the registered Anam LLM and Tavus PALs in place.       |
+
+Setup keeps configured IDs by default. With `--replace`, setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any newly printed IDs.
 
 See [Provider setup](/docs/provider-setup) for the IDs to save and the replacement workflow.
 
