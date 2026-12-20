@@ -130,7 +130,7 @@ async def test_stopped_anam_attempt_fetches_transcript_in_background(action: str
             brain_secret="secret",
             adapters={"anam": _OwnedAnam("key", "llm"), "tavus": FakeAdapter("tavus")},
         )
-        app = FastAPI()
+        app = FastAPI(lifespan=server.lifespan)
         app.include_router(server.router, prefix="/persona")
         async with client(app) as c:
             sid = (await create(c))["session_id"]
@@ -297,7 +297,7 @@ async def test_server_keepalive_interval_reaches_brain_route() -> None:
         adapters={"anam": FakeAdapter("anam"), "tavus": FakeAdapter("tavus")},
         brain_keepalive_seconds=0.005,
     )
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     async with client(app) as c:
         sid = (await create(c))["session_id"]
@@ -409,8 +409,8 @@ async def test_brain_exception_finishes_sse_and_emits_error_event() -> None:
     async with client(app) as c:
         sid = (await create(c))["session_id"]
         result = await c.post(URL, json=brain_body(sid), headers=HEADERS)
-    assert result.text.endswith('"finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
-    assert events[-1] == "error"
+        assert result.text.endswith('"finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+        assert events[-1] == "error"
 
 
 @pytest.mark.asyncio
@@ -458,7 +458,7 @@ async def test_anam_429_falls_back_to_tavus() -> None:
             brain_secret="secret",
             adapters={"anam": _OwnedAnam("key", "llm"), "tavus": FakeAdapter("tavus")},
         )
-        app = FastAPI()
+        app = FastAPI(lifespan=server.lifespan)
         app.include_router(server.router, prefix="/persona")
         async with client(app) as c:
             result = await c.post("/persona/sessions", json={"persona": "coach"})

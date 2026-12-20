@@ -12,13 +12,13 @@ Wrap your React room in `PersonaProvider` and import the package stylesheet. Use
 
 ## PersonaProvider
 
-| Prop            | Type                            | Default                 | Purpose                                                                                                                   |
-| --------------- | ------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `children`      | `ReactNode`                     | Required                | Room and components using the hooks.                                                                                      |
-| `baseUrl`       | `string`                        | `"/persona"`            | Base URL of the mounted server routes.                                                                                    |
-| `clientOptions` | `Partial<PersonaClientOptions>` | Unset                   | Override client options, such as `headers` for application authentication. Keep the object stable while a room is in use. |
-| `client`        | `PersonaClient`                 | Created by the provider | Supply an existing browser client.                                                                                        |
-| `debug`         | `boolean`                       | Unset                   | Enable the client's debug logging.                                                                                        |
+| Prop            | Type                            | Default                 | Purpose                                                                                                                                                                                                 |
+| --------------- | ------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `children`      | `ReactNode`                     | Required                | Room and components using the hooks.                                                                                                                                                                    |
+| `baseUrl`       | `string`                        | `"/persona"`            | Base URL of the mounted server routes.                                                                                                                                                                  |
+| `clientOptions` | `Partial<PersonaClientOptions>` | Unset                   | Override client options, such as `headers` for application authentication. It may be an inline object: `headers` and `fetch` are read on every request, and the other options are taken once per mount. |
+| `client`        | `PersonaClient`                 | Created by the provider | Supply an existing browser client.                                                                                                                                                                      |
+| `debug`         | `boolean`                       | Unset                   | Enable the client's debug logging.                                                                                                                                                                      |
 
 The provider ends its active session and releases devices when it unmounts. For a custom room, the `connect` method takes a persona name, optional metadata, a media container and optional `ConnectOptions` with `inputMode` and `devices` (`mic`, `camera` and `speaker` IDs).
 

@@ -20,6 +20,7 @@ import httpx
 import pytest
 import respx
 import yaml
+from _asgi import asgi_client as http
 from _live_keys import live_marker
 from fastapi import FastAPI, Request
 from pydantic import ValidationError
@@ -133,16 +134,9 @@ def build(
     options.update(kwargs)
     server = PersonaServer(**options)  # type: ignore[arg-type]
     server._stop_retry_delays = (0.0,)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, anam, tavus
-
-
-def http(app: FastAPI, *, raise_errors: bool = True) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, raise_app_exceptions=raise_errors),
-        base_url="http://t",
-    )
 
 
 async def create(c: httpx.AsyncClient) -> tuple[str, str]:
@@ -208,11 +202,11 @@ async def test_session_routes_reject_missing_or_wrong_token_without_side_effects
         url = f"/persona/sessions/{sid}" + (f"/{route}" if route else "")
         headers = bearer(token) if token else {}
         result = await c.request(method, url, json=body, headers=headers)
-    assert result.status_code == 401 and result.json()["detail"] == {"error": "unauthorized"}
-    session = await server.store.get(sid)
-    assert session and session.status == "active" and len(session.attempts) == 1
-    assert session.last_heartbeat_at == clock.now - timedelta(seconds=5)
-    assert tavus.stopped == [] and anam.counter == 0
+        assert result.status_code == 401 and result.json()["detail"] == {"error": "unauthorized"}
+        session = await server.store.get(sid)
+        assert session and session.status == "active" and len(session.attempts) == 1
+        assert session.last_heartbeat_at == clock.now - timedelta(seconds=5)
+        assert tavus.stopped == [] and anam.counter == 0
 
 
 @pytest.mark.asyncio
@@ -222,9 +216,9 @@ async def test_token_of_another_session_cannot_end_it() -> None:
         _sid_a, token_a = await create(c)
         sid_b, _ = await create(c)
         result = await c.post(f"/persona/sessions/{sid_b}/end", headers=bearer(token_a))
-    assert result.status_code == 401
-    session = await server.store.get(sid_b)
-    assert session and session.status == "active" and tavus.stopped == []
+        assert result.status_code == 401
+        session = await server.store.get(sid_b)
+        assert session and session.status == "active" and tavus.stopped == []
 
 
 @pytest.mark.asyncio
@@ -248,7 +242,7 @@ async def test_end_with_unusable_body_is_unauthorized(content: bytes) -> None:
     async with http(app) as c:
         sid, _ = await create(c)
         result = await c.post(f"/persona/sessions/{sid}/end", content=content)
-    assert result.status_code == 401 and tavus.stopped == []
+        assert result.status_code == 401 and tavus.stopped == []
 
 
 @pytest.mark.asyncio
@@ -498,7 +492,7 @@ async def test_lifespan_shutdown_ends_active_sessions_and_stops_providers() -> N
         events_seen.append((sid, kind))
 
     server._on_event = on_event
-    async with server.lifespan(app), http(app) as c:
+    async with server.lifespan(app), http(app, lifespan=False) as c:
         sid, _ = await create(c)
     session = await server.store.get(sid)
     assert tavus.stopped == ["c1"]
@@ -514,7 +508,7 @@ async def test_lifespan_shutdown_is_bounded_and_logs_what_is_left(
     server._shutdown_timeout_seconds = 0.05
     tavus.stop_gate = asyncio.Event()  # the provider never answers
     with caplog.at_level(logging.ERROR, logger="ixylor_persona"):
-        async with server.lifespan(app), http(app) as c:
+        async with server.lifespan(app), http(app, lifespan=False) as c:
             sid, _ = await create(c)
     incomplete = [
         r for r in caplog.records if getattr(r, "event", None) == "shutdown.drain.incomplete"
@@ -866,43 +860,43 @@ async def test_real_asgi_disconnect_with_async_store_keeps_interrupted_partial()
     app, server, _, _ = build(order=["tavus"], brain=stuck, store=store)
     async with http(app) as c:
         sid, _ = await create(c)
-    body = json.dumps(brain_body(sid)).encode()
-    disconnect = asyncio.Event()
-    sent = False
+        body = json.dumps(brain_body(sid)).encode()
+        disconnect = asyncio.Event()
+        sent = False
 
-    async def receive() -> dict[str, object]:
-        nonlocal sent
-        if not sent:
-            sent = True
-            return {"type": "http.request", "body": body, "more_body": False}
-        await disconnect.wait()
-        return {"type": "http.disconnect"}
+        async def receive() -> dict[str, object]:
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
 
-    async def send(message: dict[str, object]) -> None:
-        if b"partial" in bytes(message.get("body", b"")):  # type: ignore[arg-type]
-            disconnect.set()
+        async def send(message: dict[str, object]) -> None:
+            if b"partial" in bytes(message.get("body", b"")):  # type: ignore[arg-type]
+                disconnect.set()
 
-    scope = {
-        "type": "http",
-        "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": BRAIN,
-        "raw_path": BRAIN.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": [(b"authorization", b"Bearer brain-secret"), (b"host", b"t")],
-        "client": ("127.0.0.1", 1),
-        "server": ("t", 80),
-    }
-    await asyncio.wait_for(app(scope, receive, send), 2)
-    await server._runs.wait_idle()
-    session = await store.get(sid)
-    assert session and (session.history[-1].text, session.history[-1].interrupted) == (
-        "partial",
-        True,
-    )
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": BRAIN,
+            "raw_path": BRAIN.encode(),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [(b"authorization", b"Bearer brain-secret"), (b"host", b"t")],
+            "client": ("127.0.0.1", 1),
+            "server": ("t", 80),
+        }
+        await asyncio.wait_for(app(scope, receive, send), 2)
+        await server._runs.wait_idle()
+        session = await store.get(sid)
+        assert session and (session.history[-1].text, session.history[-1].interrupted) == (
+            "partial",
+            True,
+        )
 
 
 @pytest.mark.asyncio
@@ -1071,17 +1065,17 @@ async def test_heartbeat_sweep_isolates_a_failing_session() -> None:
     async with http(app) as c:
         first, _ = await create(c)
         _second, _ = await create(c)
-    original = server._sweep_session
+        original = server._sweep_session
 
-    async def flaky(sid: str) -> None:
-        if sid == first:
-            raise RuntimeError("store glitch")
-        await original(sid)
+        async def flaky(sid: str) -> None:
+            if sid == first:
+                raise RuntimeError("store glitch")
+            await original(sid)
 
-    server._sweep_session = flaky  # type: ignore[method-assign]
-    clock.now += timedelta(seconds=31)
-    await server.sweep()
-    assert tavus.stopped == ["c2"]
+        server._sweep_session = flaky  # type: ignore[method-assign]
+        clock.now += timedelta(seconds=31)
+        await server.sweep()
+        assert tavus.stopped == ["c2"]
 
 
 def _cli_accounts(*, anam_fails: bool) -> tuple[respx.Route, respx.Route]:

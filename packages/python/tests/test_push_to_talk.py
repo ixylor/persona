@@ -19,6 +19,7 @@ from typing import Literal
 
 import httpx
 import pytest
+from _asgi import asgi_client as http
 from _live_keys import live_marker
 from fastapi import FastAPI
 
@@ -116,13 +117,9 @@ def build(
         clock=clock,
     )
     server._stop_retry_delays = (0.0,)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, recorder, clock
-
-
-def http(app: FastAPI) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
 
 
 async def create(c: httpx.AsyncClient) -> tuple[str, str]:

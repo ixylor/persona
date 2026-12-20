@@ -243,12 +243,12 @@ async def test_sweeper_leaves_known_active_conversation_running() -> None:
         brain_secret="secret",
         adapters={"tavus": adapter},
     )
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     async with client(app) as c:
         await create(c)
         await server.sweep()
-    assert not adapter.stopped
+        assert not adapter.stopped
 
 
 @pytest.mark.asyncio

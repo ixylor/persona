@@ -24,7 +24,7 @@ ixylor-persona setup --personas ./personas --public-base-url https://persona.exa
 | `--dry-run`         | Preview request methods, URLs and bodies with secrets masked. |
 | `--replace`         | Update the registered Anam LLM and Tavus PALs in place.       |
 
-Setup keeps configured IDs by default. With `--replace`, setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any newly printed IDs.
+Live setup checks the brain secret and required provider keys before making provider requests. Dry-run can preview without provider keys. Setup keeps configured IDs by default. With `--replace`, setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any newly printed IDs.
 
 See [Provider setup](/docs/provider-setup) for the IDs to save and the replacement workflow.
 
@@ -44,7 +44,7 @@ ixylor-persona kill-all
 ixylor-persona kill-all --yes
 ```
 
-On a terminal, `kill-all` lists owned sessions and, when there are sessions to end, asks `End N session(s)? [y/N]`. `--yes` skips the prompt. A non-interactive invocation without `--yes` currently lists sessions and prints a deprecation warning. Use `list` for inspection and `kill-all --yes` for scripted cleanup.
+`kill-all` stops every SDK-owned session on the configured provider keys across all deployments. On a terminal, it lists owned sessions and, when there are sessions to end, asks `End N session(s)? [y/N]`. `--yes` skips the prompt. A non-interactive invocation without `--yes` currently lists sessions and prints a deprecation warning. Use `list` for inspection and `kill-all --yes` for scripted cleanup.
 
 ## Export contracts
 
@@ -56,11 +56,13 @@ This writes JSON Schema files for the session grant, error body, transcript turn
 
 ## Environment and exit codes
 
-The CLI reads the process environment. Load or export any values stored in your `.env` before invoking it.
+The CLI loads `.env` from the current directory and preserves variables already set in the process environment. Pass `--env-file PATH` before or after the subcommand to select a different file. Files accept `KEY=VALUE`, `#` comments and optional single or double quotes.
+
+`status`, `list` and `kill-all` report each missing key, for example `Anam: skipped (ANAM_API_KEY not set)`. All three exit with code 2 if neither provider key is set.
 
 | Commands                     | Environment variables                                                                                                                                                                               |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setup`                      | `ANAM_API_KEY`, `TAVUS_API_KEY`, `ANAM_LLM_ID`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET` and any variable named by `providers.tavus.tts.api_key_env`. Pass the public URL as a flag. |
+| `setup`                      | `PERSONA_BRAIN_SECRET`, the keys for the providers you use (`ANAM_API_KEY`, `TAVUS_API_KEY`) and any variable named by `providers.tavus.tts.api_key_env`. Set `ANAM_LLM_ID` to reuse an existing resource. Pass the public URL as a flag. |
 | `status`, `list`, `kill-all` | `ANAM_API_KEY`, `TAVUS_API_KEY` and optional `ANAM_API_KEY_ID`. A provider with no key is skipped.                                                                                                  |
 | `export-contracts`           | No provider or secret variables.                                                                                                                                                                    |
 
@@ -68,4 +70,4 @@ The CLI reads the process environment. Load or export any values stored in your 
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0`       | Command completed successfully.                                                                                                                     |
 | `1`       | Setup or export failed, the operator declined the cleanup prompt, or a non-interactive `kill-all` without `--yes` completed its deprecated listing. |
-| `2`       | CLI usage error, incomplete provider results, or one or more requested provider stops failed.                                                       |
+| `2`       | CLI usage error, no provider keys for a management command, incomplete results, or failed stops.                                                       |

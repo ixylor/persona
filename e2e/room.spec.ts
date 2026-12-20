@@ -17,7 +17,9 @@ test('fake room supports interrupt, automatic and manual failover, PTT, and end'
     throw new Error('Session grant has no client_token');
   const token = String(grant.client_token);
   await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'live');
-  await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('Hello!');
+  // The greeting is still a partial caption while the avatar speaks; partials are shown but
+  // kept out of the screen-reader log until final, so wait on the visible transcript area.
+  await expect(page.locator('.psdk-turns')).toContainText('Hello!');
   await page.locator('.psdk-controls').getByRole('button', { name: 'Interrupt' }).click();
   await expect(page.getByRole('log', { name: 'Transcript' })).toContainText('(interrupted)');
   await page.getByRole('button', { name: 'Simulate provider failure' }).click();
@@ -87,11 +89,13 @@ test('push to talk holds every word until release, then sends one turn and gets 
   await page.keyboard.up('Space');
   await expect(log.locator('p', { hasText: 'You:' })).toHaveText(['You: Hello there how are you']);
   // The reply comes from the server's brain, admitted only by the push-to-talk commit.
-  await expect(log).toContainText('You said: "Hello there how are you". Thanks for sharing', {
+  // The reply streams as a partial caption first (outside the screen-reader log until final).
+  const turns = page.locator('.psdk-turns');
+  await expect(turns).toContainText('You said: "Hello there how are you". Thanks for sharing', {
     timeout: 15000,
   });
   await page.waitForTimeout(1000);
-  await expect(log.locator('p', { hasText: 'You said' })).toHaveCount(1);
+  await expect(turns.locator('p', { hasText: 'You said' })).toHaveCount(1);
   await expect(log.locator('p', { hasText: 'You:' })).toHaveCount(1);
   await page.locator('.psdk-controls').getByRole('button', { name: 'End', exact: true }).click();
   await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'ended');

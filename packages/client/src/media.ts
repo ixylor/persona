@@ -6,6 +6,23 @@ export interface MediaPermissions {
   audio: 'granted' | 'denied' | 'prompt';
   video: 'granted' | 'denied' | 'prompt';
 }
+/**
+ * The browser media API, if present. DOM types claim it always exists, but it is undefined
+ * on insecure origins (e.g. http://192.168.x.x) and in some embedded browsers.
+ */
+function availableMediaDevices(): MediaDevices | undefined {
+  return typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+}
+/** The browser media API, or a typed error on insecure origins and unsupported browsers. */
+function mediaDevices(): MediaDevices {
+  const devices = availableMediaDevices();
+  if (!devices)
+    throw new PersonaError(
+      'media_unsupported',
+      'This browser cannot use the microphone on this page. Open it over HTTPS or localhost.',
+    );
+  return devices;
+}
 /** Owns the user's media stream, independent of provider clones. */
 export class DeviceManager {
   private stream?: MediaStream;
@@ -15,8 +32,8 @@ export class DeviceManager {
   /** Bumped by stop(); acquisitions started under an older epoch are discarded. */
   private epoch = 0;
   /** Enumerate available browser devices. */
-  listDevices(): Promise<MediaDeviceInfo[]> {
-    return navigator.mediaDevices.enumerateDevices();
+  async listDevices(): Promise<MediaDeviceInfo[]> {
+    return mediaDevices().enumerateDevices();
   }
   /** Request media access and keep the original stream owned by this manager. */
   async requestPermissions(options: {
@@ -25,7 +42,7 @@ export class DeviceManager {
   }): Promise<MediaPermissions> {
     const epoch = this.epoch;
     try {
-      const next = this.current(epoch, await navigator.mediaDevices.getUserMedia(options));
+      const next = this.current(epoch, await mediaDevices().getUserMedia(options));
       if (!this.stream) this.stream = next;
       else {
         if (options.audio)
@@ -64,8 +81,10 @@ export class DeviceManager {
   }
   /** Subscribe to device changes. */
   onDeviceChange(callback: () => void): () => void {
-    if (!this.listening) {
-      navigator.mediaDevices.addEventListener('devicechange', this.changed);
+    // Unsupported media (insecure origin): subscribing is a no-op, never a throw.
+    const devices = availableMediaDevices();
+    if (!this.listening && devices) {
+      devices.addEventListener('devicechange', this.changed);
       this.listening = true;
     }
     this.subscribers++;
@@ -111,11 +130,12 @@ export class DeviceManager {
     const epoch = this.epoch;
     let camera: MediaStream;
     try {
-      camera = await navigator.mediaDevices.getUserMedia({
+      camera = await mediaDevices().getUserMedia({
         audio: false,
         video: id ? { deviceId: { exact: id } } : true,
       });
     } catch (cause) {
+      if (cause instanceof PersonaError) throw cause;
       throw new PersonaError(
         'camera_permission_denied',
         'Could not access camera',
@@ -146,7 +166,7 @@ export class DeviceManager {
     const epoch = this.epoch;
     const next = this.current(
       epoch,
-      await navigator.mediaDevices.getUserMedia({
+      await mediaDevices().getUserMedia({
         audio: { deviceId: { exact: id } },
         video: false,
       }),
@@ -158,16 +178,16 @@ export class DeviceManager {
     if (!this.stream) this.stream = next;
     else next.getAudioTracks().forEach((track) => this.stream?.addTrack(track));
   }
-  /** Release owned media and listeners. */
+  /**
+   * Release owned media. Device-change subscriptions stay until their own unsubscribe runs
+   * (the last one removes the browser listener), so a stop() scheduled by an unmount never
+   * drops a subscriber registered by the next mount (React StrictMode re-mounts).
+   */
   stop(): void {
     this.epoch++;
     this.stream?.getTracks().forEach((track) => {
       track.stop();
     });
     this.stream = undefined;
-    if (this.listening) navigator.mediaDevices.removeEventListener('devicechange', this.changed);
-    this.listening = false;
-    this.subscribers = 0;
-    this.events.clear();
   }
 }

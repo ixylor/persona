@@ -20,18 +20,24 @@ Anam and Tavus sessions can accrue charges while they are open. The SDK limits b
 | Explicit stop      | End the session from the room or call `session.end()`. The SDK detaches local media and asks the server to stop the provider. On page exit it attempts a beacon or keepalive request. Failover attempts to stop the old provider before starting its replacement.                                                                                         |
 | Stop confirmation  | `/end` reports `confirmed` or `pending`. Pending stops are retried by the watchdog and continue to count against the budget while an attempt may still be running.                                                                                                                                                                                        |
 | Heartbeat watchdog | The browser sends a heartbeat every 10 seconds. The server checks every 10 seconds and ends active sessions whose heartbeat age exceeds `heartbeat_timeout_seconds`, 30 seconds by default, or whose deadline has passed.                                                                                                                                 |
-| Orphan sweeper     | Runs at startup and every 5 minutes with the FastAPI lifespan. An untracked owned session is stopped once older than the longest registered or live session cap plus 120 seconds. If a loader is configured or there are no registered personas, the registered-cap calculation uses 3,600 seconds. Tracked attempts are reconciled against stored state. |
+| Orphan sweeper     | Runs at startup and every 5 minutes. Startup allows up to 30 seconds for the first sweep. Untracked owned sessions are eligible for a stop once older than the global cap of 3,600 seconds plus 120 seconds. Tracked attempts are reconciled against stored state. |
 | Concurrency budget | `max_concurrent_sessions` defaults to 3. It reserves capacity for each provider attempt that may still cost money, including starts and unconfirmed stops. Exhaustion returns HTTP 429 with `budget_exceeded`.                                                                                                                                            |
+| Per-user budget    | Set `max_sessions_per_user` to limit simultaneous sessions for a string `user_id` returned by `authorize`. Exhaustion returns `429 user_session_limit`. |
+| Manual switches    | `max_switches_per_session` defaults to 3 and returns `429 switch_limit_reached` when spent. Automatic failover is unaffected. |
 | Graceful shutdown  | The lifespan cancels brain work and drains tracked sessions with a 10-second drain budget. Incomplete stops are logged and still subject to provider caps.                                                                                                                                                                                                |
 | Development mode   | `dev_mode` defaults to `False`. Enabling it sends `test_mode` to Tavus, which prevents the conversation from connecting. Anam still uses its normal session path.                                                                                                                                                                                         |
+
+After a hard crash (SIGKILL or OOM) with `InMemoryStore`, live sessions run until their provider-side `max_session_seconds` cap. Use a persistent `SessionStore` for faster recovery.
+
+Apply a session creation rate limit per user or IP in your application's `authorize` hook. The hook has 10 seconds to complete. Request limits also cap session metadata at 8 KiB, client transcript batches at 50 turns of 4,000 characters each and Tavus webhook bodies at 256 KiB. `InMemoryStore` keeps the latest 500 transcript turns. See the [authorization example](/docs/security#authorise-paid-work).
 
 ## Ownership on shared accounts
 
 Cleanup requires matching ownership marks. Anam uses the SDK's client label plus a session marker in the system prompt. Tavus uses the SDK session ID in the conversation name plus a marker in the conversational context. An attempt key lets the server reconcile a particular start. Provider listings leave unmarked sessions alone.
 
 <Callout kind="cost">
-  CLI cleanup can end marked sessions from other deployments using the same provider keys. Run [the
-  list command](/docs/cli#inspect-open-sessions) to review the open sessions before ending them.
+  `kill-all` stops every SDK-owned session on the configured provider keys across all deployments.
+  Run the list command to review the open sessions. See [CLI](/docs/cli#inspect-open-sessions).
 </Callout>
 
 ## Provider plan limits

@@ -133,16 +133,15 @@ export class TavusAdapter implements ClientAdapter {
           participant.tracks.video.persistentTrack ?? event.track,
         ]);
         this.watchFrames(context.videoEl, firstFrame);
-        void context.videoEl.play().catch(() => {
-          this.events.emit('autoplayBlocked', undefined);
-          firstFrame();
+        void context.videoEl.play().catch((cause: unknown) => {
+          if (this.playbackFailed('video', cause)) firstFrame();
         });
       } else if (event.type === 'audio') {
         context.audioEl.srcObject = new MediaStream([
           participant.tracks.audio.persistentTrack ?? event.track,
         ]);
-        void context.audioEl.play().catch(() => {
-          this.events.emit('autoplayBlocked', undefined);
+        void context.audioEl.play().catch((cause: unknown) => {
+          this.playbackFailed('audio', cause);
         });
       }
     });
@@ -153,6 +152,22 @@ export class TavusAdapter implements ClientAdapter {
     // stop() during join already left and destroyed this call; do not report success.
     if (this.isStopping()) throw new Error('Adapter stopped during start');
     await ready;
+  }
+  /**
+   * Classify a rejected play(). Only `NotAllowedError` is the autoplay policy (ask for a
+   * gesture); others, e.g. AbortError on a source change, are logged and the first frame
+   * must still arrive. Returns whether autoplay was blocked.
+   */
+  private playbackFailed(media: 'audio' | 'video', cause: unknown): boolean {
+    if (cause instanceof DOMException && cause.name === 'NotAllowedError') {
+      this.events.emit('autoplayBlocked', undefined);
+      return true;
+    }
+    this.logger.warn('tavus.playback_failed', {
+      media,
+      error_class: cause instanceof DOMException || cause instanceof Error ? cause.name : 'unknown',
+    });
+    return false;
   }
   private fail(kind: string, detail?: string): void {
     if (!this.stopping) this.events.emit('failure', { provider: 'tavus', kind, detail });

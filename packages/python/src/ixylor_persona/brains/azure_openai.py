@@ -48,6 +48,10 @@ class AzureOpenAIBrain:
         self._tokens = max_tokens if max_tokens is not None else openai.omit
         self._temperature = temperature if temperature is not None else openai.omit
 
+    async def aclose(self) -> None:
+        """Close the Azure OpenAI SDK client at server shutdown."""
+        await self._client.close()
+
     async def stream(self, request: LLMRequest) -> AsyncIterator[TextDelta | Finished]:
         """Ignore prompt annotations and non-text deltas."""
         messages: list[ChatCompletionMessageParam] = [{"role": "system", "content": request.system}]

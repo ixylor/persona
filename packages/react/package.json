@@ -1,6 +1,6 @@
 {
   "name": "@ixylor/persona-react",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "React hooks and ready-made room UI for @ixylor/persona",
   "keywords": [
     "react",
@@ -21,6 +21,9 @@
   },
   "author": "Vikas Patel",
   "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -54,6 +57,6 @@
     "react-dom": ">=18"
   },
   "dependencies": {
-    "@ixylor/persona": "0.3.0"
+    "@ixylor/persona": "0.3.1"
   }
 }

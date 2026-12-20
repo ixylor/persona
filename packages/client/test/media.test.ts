@@ -42,6 +42,33 @@ afterEach(() => {
 });
 
 describe('DeviceManager', () => {
+  it('rejects enumeration asynchronously when browser media is unavailable', async () => {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
+
+    await expect(manager.listDevices()).rejects.toMatchObject({ code: 'media_unsupported' });
+  });
+
+  it('subscribes without throwing when browser media is unavailable', () => {
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
+
+    const off = manager.onDeviceChange(vi.fn());
+
+    expect(() => off()).not.toThrow();
+  });
+
+  it('keeps device-change subscribers through stop (StrictMode re-mount)', () => {
+    const changes = vi.fn();
+    const off = manager.onDeviceChange(changes);
+
+    manager.stop();
+    onChange?.();
+
+    expect(changes).toHaveBeenCalledOnce();
+    expect(removeEventListener).not.toHaveBeenCalled();
+    off();
+    expect(removeEventListener).toHaveBeenCalledOnce();
+  });
+
   it('enumerates devices and removes the last device-change listener', async () => {
     const changes = vi.fn();
     const off = manager.onDeviceChange(changes);

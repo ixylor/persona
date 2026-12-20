@@ -6,8 +6,10 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -28,6 +30,26 @@ from .providers.tavus import _PALS_URL, TavusAdapter, _pal_patch
 
 _OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
 _ANAM_LLMS_URL = "https://api.anam.ai/v1/llms"
+_ENV_LINE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
+_ENV_QUOTED = re.compile(r"(?:'([^']*)'|\"([^\"]*)\")\s*(?:#.*)?")
+
+
+def _load_env(path: Path) -> None:
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = _ENV_LINE.fullmatch(line)
+        if match is None:
+            raise ValueError(f"{path}:{number}: expected KEY=VALUE")
+        key, value = match.groups()
+        if value.startswith(("'", '"')):
+            quoted = _ENV_QUOTED.fullmatch(value)
+            if quoted is None:
+                raise ValueError(f"{path}:{number}: invalid quoted value")
+            value = quoted[1] if quoted[1] is not None else quoted[2]
+        else:
+            value = re.split(r"(?:^|\s+)#", value, maxsplit=1)[0].rstrip()
+        os.environ.setdefault(key, value)
 
 
 def _require_https(url: str) -> None:
@@ -65,29 +87,41 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
     default_order = _validate_provider_order(
         _parse_provider_order(env_order) if env_order is not None else None, None
     )
-    if not args.dry_run:
-        default_order = tuple(name for name in default_order if env[_PROVIDERS[name].key_setting])
-
-    def resolve_for_setup(persona: Persona) -> Persona:
-        if not args.dry_run and persona.failover.order is None:
-            # Private voice validation should only see providers eligible for live setup.
-            excluded: dict[str, None] = {
-                name: None for name in _PROVIDERS if name not in default_order
-            }
-            providers = persona.providers.model_copy(update=excluded)
-            persona = persona.model_copy(update={"providers": providers})
-        return _resolve_order(persona, default_order, None)
-
-    personas = _read_personas(args.personas, resolve_for_setup)
-    _check_voices(personas)
     base = args.public_base_url.rstrip("/") + args.prefix
     secret = os.environ.get("PERSONA_BRAIN_SECRET", "")
-    anam_key = env["anam_api_key"] or ""
-    tavus_key = env["tavus_api_key"] or ""
+    keys = {name: (env[spec.key_setting] or "").strip() for name, spec in _PROVIDERS.items()}
+    configured = tuple(name for name in default_order if keys[name])
+    missing: set[str] = set()
+
+    def resolve_for_setup(persona: Persona) -> Persona:
+        if args.dry_run:
+            return _resolve_order(persona, default_order, None)
+        explicit = persona.failover.order
+        if explicit is not None:
+            missing.update(_PROVIDERS[name].key_env for name in explicit if not keys[name])
+            return _resolve_order(persona, default_order, None)
+        candidates = [
+            name for name in default_order if getattr(persona.providers, name) is not None
+        ]
+        if candidates and not any(keys[name] for name in candidates):
+            missing.update(_PROVIDERS[name].key_env for name in candidates)
+            return persona
+        # Voice checks should only see providers eligible for live setup.
+        excluded: dict[str, None] = {name: None for name in _PROVIDERS if name not in configured}
+        persona = persona.model_copy(
+            update={"providers": persona.providers.model_copy(update=excluded)}
+        )
+        return _resolve_order(persona, configured, None)
+
+    personas = _read_personas(args.personas, resolve_for_setup)
     replace = bool(getattr(args, "replace", False))
     if not args.dry_run and not secret.strip():
-        # A resource registered without the secret could never call the brain.
-        raise SystemExit("PERSONA_BRAIN_SECRET must be set before registering provider resources")
+        missing.add("PERSONA_BRAIN_SECRET")
+    if missing:
+        raise SystemExit(
+            "Setup requires these environment variables: " + ", ".join(sorted(missing))
+        )
+    _check_voices(personas)
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
@@ -97,9 +131,9 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
             # Reused as-is: it still calls the URL and secret it was registered with.
             print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to update it)")
         elif uses_anam:
-            await _setup_anam(http, base, secret, anam_key, existing_llm, dry_run=args.dry_run)
+            await _setup_anam(http, base, secret, keys["anam"], existing_llm, dry_run=args.dry_run)
         tavus = TavusAdapter(
-            tavus_key,
+            keys["tavus"],
             secret,
             os.environ.get("PERSONA_TAVUS_CALLBACK_SECRET", ""),
             args.public_base_url,
@@ -173,6 +207,7 @@ def _preview_pal(tavus: TavusAdapter, persona: Persona, pal_id: str | None) -> N
 
 async def _owned_sessions(
     http: httpx.AsyncClient,
+    keys: dict[str, str],
 ) -> tuple[list[_OwnedSession], int | None, list[str]]:
     """Collect this SDK's own open sessions, Anam's account-wide count and listing failures.
 
@@ -182,7 +217,7 @@ async def _owned_sessions(
     owned: list[_OwnedSession] = []
     account_anam: int | None = None
     errors: list[str] = []
-    if key := os.environ.get("ANAM_API_KEY"):
+    if key := keys.get("anam"):
         anam = AnamAdapter(key, "", http, api_key_id=os.environ.get("ANAM_API_KEY_ID") or None)
         try:
             account_anam = await anam.account_active_count()
@@ -192,13 +227,28 @@ async def _owned_sessions(
             owned.extend((anam, item) for item in await anam.list_active())
         except Exception as exc:  # noqa: BLE001 - Tavus is still listed
             errors.append(f"anam listing: {type(exc).__name__}")
-    if key := os.environ.get("TAVUS_API_KEY"):
+    if key := keys.get("tavus"):
         tavus = TavusAdapter(key, "", "", "https://localhost", client=http)
         try:
             owned.extend((tavus, item) for item in await tavus.list_active())
         except Exception as exc:  # noqa: BLE001 - Anam results are still reported
             errors.append(f"tavus listing: {type(exc).__name__}")
     return owned, account_anam, errors
+
+
+def _management_keys() -> dict[str, str]:
+    keys: dict[str, str] = {}
+    for name, spec in _PROVIDERS.items():
+        if key := os.environ.get(spec.key_env, "").strip():
+            keys[name] = key
+        else:
+            print(f"{name.title()}: skipped ({spec.key_env} not set)")
+    if not keys:
+        print(
+            "No provider API keys set. Set ANAM_API_KEY or TAVUS_API_KEY to continue.",
+            file=sys.stderr,
+        )
+    return keys
 
 
 def _report_errors(errors: list[str]) -> None:
@@ -213,15 +263,18 @@ async def status(client: httpx.AsyncClient | None = None) -> int:
 
     Other apps' sessions on a shared account are not counted, except in the
     account-wide Anam figure, which is shown separately for information.
-    Returns 0, or 2 when a provider could not be listed (results incomplete).
+    Returns 0, or 2 when no keys are set or a provider could not be listed.
     """
+    if not (keys := _management_keys()):
+        return 2
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
-        owned, account_anam, errors = await _owned_sessions(http)
-        anam_count = sum(1 for adapter, _ in owned if adapter.name == "anam")
-        tavus_count = sum(1 for adapter, _ in owned if adapter.name == "tavus")
-        print(f"Ours - Anam active: {anam_count}; Tavus active: {tavus_count}")
+        owned, account_anam, errors = await _owned_sessions(http, keys)
+        counts = [
+            f"{name.title()} active: {sum(a.name == name for a, _ in owned)}" for name in keys
+        ]
+        print("Ours - " + "; ".join(counts))
         if account_anam is not None:
             print(f"Anam account-wide active (all apps): {account_anam}")
         _report_errors(errors)
@@ -245,8 +298,10 @@ def _report_listing_only(errors: list[str]) -> int:
 
 async def _list_sessions() -> int:
     """List this SDK's open sessions; exit 0, or 2 when a provider could not be listed."""
+    if not (keys := _management_keys()):
+        return 2
     async with httpx.AsyncClient(timeout=10) as http:
-        owned, _, errors = await _owned_sessions(http)
+        owned, _, errors = await _owned_sessions(http, keys)
     _print_sessions(owned)
     _report_errors(errors)
     return 2 if errors else 0
@@ -259,16 +314,18 @@ async def kill_all(
     isatty: Callable[[], bool] = sys.stdin.isatty,
     input_fn: Callable[[str], str] = input,
 ) -> int:
-    """End every open session this SDK provably created; never other apps' sessions.
+    """End every SDK-owned open session on the configured keys, across all deployments.
 
     Without ``yes``, prompt on a terminal and list only on non-interactive stdin.
     Exit 1 on decline or a successful non-interactive listing, and 2 on partial cleanup
-    or an incomplete listing. Sessions of other SDK servers using the same keys qualify too.
+    or an incomplete listing, or when no provider API key is set.
     """
+    if not (keys := _management_keys()):
+        return 2
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=10)
     try:
-        owned, _, errors = await _owned_sessions(http)
+        owned, _, errors = await _owned_sessions(http, keys)
         _print_sessions(owned)
         if not yes:
             if not isatty():
@@ -308,6 +365,8 @@ async def kill_all(
 def main(argv: Sequence[str] | None = None) -> None:
     """Run the ixylor-persona command line interface."""
     parser = argparse.ArgumentParser(prog="ixylor-persona")
+    env_help = "Load environment variables from PATH (default: .env in the current directory)"
+    parser.add_argument("--env-file", type=Path, metavar="PATH", help=env_help)
     commands = parser.add_subparsers(dest="command", required=True)
     command = commands.add_parser("setup", help="Register Anam LLM and Tavus PALs")
     command.add_argument("--personas", required=True)
@@ -321,13 +380,24 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     list_help = "List this SDK's open sessions"
     kill_help = "End this SDK's open sessions (asks first; --yes to skip)"
-    commands.add_parser("list", help=list_help, description=list_help)
+    listing = commands.add_parser("list", help=list_help, description=list_help)
     kill = commands.add_parser("kill-all", help=kill_help, description=kill_help)
     kill.add_argument("--yes", action="store_true")
-    commands.add_parser("status", help="Show this SDK's open sessions")
+    status_command = commands.add_parser("status", help="Show this SDK's open sessions")
     export = commands.add_parser("export-contracts", help="Write JSON schemas")
     export.add_argument("directory")
+    for subcommand in (command, listing, kill, status_command, export):
+        subcommand.add_argument(
+            "--env-file", type=Path, metavar="PATH", default=argparse.SUPPRESS, help=env_help
+        )
     args = parser.parse_args(argv)
+    try:
+        _load_env(args.env_file or Path(".env"))
+    except FileNotFoundError as exc:
+        if args.env_file is not None:
+            parser.error(str(exc))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     if args.command == "setup":
         asyncio.run(setup(args))
     elif args.command == "status":

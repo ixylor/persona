@@ -50,6 +50,13 @@ class GoogleBrain:
         self._model = model
         self._tokens = max_output_tokens
 
+    async def aclose(self) -> None:
+        """Close both transports of the Google SDK client at server shutdown."""
+        try:
+            await self._client.aio.aclose()
+        finally:
+            self._client.close()
+
     async def stream(self, request: LLMRequest) -> AsyncIterator[TextDelta | Finished]:
         """Stream the first candidate's spoken parts only."""
         system, turns = _alternating(request)

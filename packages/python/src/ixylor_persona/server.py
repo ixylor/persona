@@ -16,6 +16,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
 from ._logging import _install_json_handler
@@ -85,6 +86,9 @@ _CLEANUP_CONCURRENCY = 8
 """Independent sessions the watchdog and sweeper clean up at the same time."""
 _CALLBACK_SECRET_MAX_BYTES = 256
 """Tavus accepts callback secrets of 1..256 UTF-8 bytes."""
+_INITIAL_SWEEP_SECONDS = 30
+_ANAM_LOOKUP_INTERVAL = timedelta(seconds=2)
+_MAX_WEBHOOK_BYTES = 256 * 1024
 
 _T = TypeVar("_T")
 
@@ -105,6 +109,14 @@ class _DeadlineReachedError(Exception):
 
 class _BudgetExceededError(Exception):
     """Another provider attempt would exceed ``max_concurrent_sessions`` outstanding attempts."""
+
+
+@dataclass(frozen=True)
+class _AnamLookup:
+    provider_id: str
+    expires_at: datetime
+    key: str | None = None
+    failed: bool = True
 
 
 class _SessionLocks:
@@ -138,6 +150,13 @@ class _Create(BaseModel):
     """Initial input mode; the persona's ``input.mode`` when omitted. Set before the provider
     starts, so a push-to-talk session never admits an uncommitted brain call."""
 
+    @field_validator("metadata")
+    @classmethod
+    def _limit_metadata(cls, metadata: dict[str, object]) -> dict[str, object]:
+        if len(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode()) > 8192:
+            raise ValueError("metadata must fit in 8192 bytes of compact UTF-8 JSON")
+        return metadata
+
 
 class _Failover(BaseModel):
     # Plain names at this boundary: matched against the session's configured order, so a
@@ -154,13 +173,13 @@ class _ProviderSession(BaseModel):
 
 class _Turn(BaseModel):
     role: Literal["user", "assistant"]
-    text: str
+    text: str = Field(max_length=4000)
     provider: ProviderName
     interrupted: bool = False
 
 
 class _Turns(BaseModel):
-    turns: list[_Turn]
+    turns: list[_Turn] = Field(max_length=50)
 
 
 class _ModeAction(BaseModel):
@@ -188,7 +207,7 @@ class _CancelAction(BaseModel):
 _TurnAction = Annotated[_ModeAction | _CommitAction | _CancelAction, Field(discriminator="action")]
 
 
-AuthHook = Callable[[Request], Awaitable[dict[str, object] | None]]
+AuthHook = Callable[[Request], Awaitable[Mapping[str, object] | None]]
 TranscriptHook = Callable[[str, TranscriptTurn], Awaitable[None]]
 SessionHook = Callable[[str | None, SessionEvent], Awaitable[None]]
 
@@ -226,6 +245,8 @@ class PersonaServer:
         brain_keepalive_seconds: float = 10,
         heartbeat_timeout_seconds: float = 30,
         max_concurrent_sessions: int = 3,
+        max_switches_per_session: int = 3,
+        max_sessions_per_user: int | None = None,
         dev_mode: bool = False,
         log_json: bool = False,
         clock: Callable[[], datetime] = utcnow,
@@ -235,6 +256,9 @@ class PersonaServer:
         ``provider_order`` sets the default for personas without an explicit order. It must
         contain 1..3 unique built-in providers configured by key or injected adapter.
         ``None`` uses built-in registry order filtered to the configured providers.
+
+        ``max_switches_per_session`` limits manual switches. ``max_sessions_per_user``
+        optionally limits concurrent sessions for each string ``user_id`` from ``authorize``.
         """
         tavus_callback_secret = tavus_callback_secret or ""  # from_env passes None when unset
         keys = {"anam_api_key": anam_api_key, "tavus_api_key": tavus_api_key}
@@ -295,8 +319,13 @@ class PersonaServer:
             raise ValueError("heartbeat_timeout_seconds must be positive")
         if max_concurrent_sessions < 1:
             raise ValueError("max_concurrent_sessions must be at least 1")
+        if max_switches_per_session < 1:
+            raise ValueError("max_switches_per_session must be at least 1")
+        if max_sessions_per_user is not None and max_sessions_per_user < 1:
+            raise ValueError("max_sessions_per_user must be at least 1")
         self.store = store or InMemoryStore()
-        self._secret = brain_secret
+        self._secret = brain_secret.encode("utf-8")
+        self._brain_clients = (self._brain,) if brains is None else tuple(brains.values())
         self._callback_secret = tavus_callback_secret
         self._on_transcript = on_transcript
         self._on_event = on_session_event
@@ -304,7 +333,9 @@ class PersonaServer:
         self._clock = clock
         self._heartbeat_timeout_seconds = heartbeat_timeout_seconds
         self._max_concurrent_sessions = max_concurrent_sessions
-        # Serializes "count outstanding attempts + reserve one" across all sessions.
+        self._max_switches_per_session = max_switches_per_session
+        self._max_sessions_per_user = max_sessions_per_user
+        # Serializes counting and reserving provider attempts and per-user sessions.
         # Always taken after a session lock, never before (lock order: session, then budget).
         self._budget_lock = asyncio.Lock()
         self._last_discovery: datetime | None = None
@@ -325,6 +356,7 @@ class PersonaServer:
         self._hooks = _HookDispatcher()
         self._shutdown_timeout_seconds = _SHUTDOWN_TIMEOUT_SECONDS
         self._loop_tasks: set[asyncio.Task[None]] = set()
+        self._logged_not_started = False
         self._json_handler = _install_json_handler() if log_json else None
         if dev_mode:
             _log.warning(
@@ -353,6 +385,7 @@ class PersonaServer:
         self._seen_webhooks: OrderedDict[str, None] = OrderedDict()
         self._webhooks_in_progress: set[str] = set()
         self._background_tasks: set[asyncio.Task[None]] = set()
+        self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
         self.router = APIRouter()
         self._routes()
 
@@ -449,7 +482,24 @@ class PersonaServer:
 
         @router.post("/sessions", response_model=None)
         async def create(payload: _Create, request: Request) -> dict[str, object] | JSONResponse:
-            auth = await self._authorize(request) if self._authorize else {}
+            if not self._loop_tasks or any(task.done() for task in self._loop_tasks):
+                message = (
+                    "Pass lifespan=server.lifespan to FastAPI or enter "
+                    "server.lifespan(app) from your app's lifespan."
+                )
+                if not self._logged_not_started:
+                    self._logged_not_started = True
+                    _log.error(message, extra={"event": "server.not_started"})
+                return JSONResponse({"error": "server_not_started", "message": message}, 503)
+            try:
+                auth = (
+                    await asyncio.wait_for(self._authorize(request), HOOK_TIMEOUT_SECONDS)
+                    if self._authorize
+                    else {}
+                )
+            except TimeoutError as exc:
+                self._log_failure("security.authorize_timeout", exc)
+                return JSONResponse({"error": "authorize_timeout"}, status_code=503)
             if auth is None:
                 raise HTTPException(401, detail={"error": "unauthorized"})
             persona = self.personas.get(payload.persona)
@@ -461,16 +511,17 @@ class PersonaServer:
                     return JSONResponse({"error": "persona_unavailable"}, status_code=503)
                 if persona is None:
                     raise HTTPException(404, detail={"error": "persona_not_found"})
-            # Fast path only; the authoritative check reserves each attempt in _start().
-            if await self._outstanding() >= self._max_concurrent_sessions:
-                return JSONResponse({"error": "budget_exceeded"}, status_code=429)
             sid = "ps_" + uuid.uuid4().hex[:26]
             metadata = {k: v for k, v in payload.metadata.items() if k != "auth"}
             token = secrets.token_urlsafe(32)
             order = persona.failover.order
             assert order is not None  # Registration resolves inherited orders.
             session = Session(
-                sid, persona, order[0], metadata, auth=deepcopy(auth) if self._authorize else None
+                sid,
+                persona,
+                order[0],
+                metadata,
+                auth=deepcopy(dict(auth)) if self._authorize else None,
             )
             session.client_token_hash = _hash_token(token)
             session.input_mode = payload.input_mode or persona.input.mode
@@ -481,7 +532,8 @@ class PersonaServer:
             # Hold the session lock while the provider starts, so the watchdog and /end
             # wait for the start and then act on the provider session it created.
             async with self._locks.hold(sid):
-                await self.store.create(session)
+                if error := await self._admit(session):
+                    return JSONResponse({"error": error}, status_code=429)
                 self._log("session.created", session)
                 failures: list[dict[str, str]] = []
                 try:
@@ -538,16 +590,19 @@ class PersonaServer:
                     return {**session.grants[payload.from_provider].__dict__, "client_token": token}
                 if session.provider != payload.from_provider:
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
+                manual = payload.reason == "manual"
+                if manual and session.manual_switches >= self._max_switches_per_session:
+                    raise HTTPException(429, detail={"error": "switch_limit_reached"})
                 order = session.persona.failover.order
                 assert order is not None
                 index = order.index(session.provider)
                 remaining = order[index + 1 :]
-                if payload.reason == "manual" and not remaining:
+                if manual and not remaining:
                     remaining = list(reversed(order[:index]))
                 if payload.target:
                     allowed = (
                         [name for name in order if name != session.provider]
-                        if payload.reason == "manual"
+                        if manual
                         else remaining
                     )
                     target = next((name for name in allowed if name == payload.target), None)
@@ -558,6 +613,9 @@ class PersonaServer:
                     raise HTTPException(409, detail={"error": "no_provider_left"})
                 if self._seconds_left(session) < _MIN_PROVIDER_SECONDS:
                     raise HTTPException(409, detail={"error": "deadline_reached"})
+                if manual:
+                    session.manual_switches += 1
+                    await self.store.update(session)
                 self._log(
                     "failover.triggered", session, level=logging.WARNING, reason=payload.reason
                 )
@@ -610,19 +668,8 @@ class PersonaServer:
                     return {"ok": True}
                 if not any(a.provider_session_id is None for a in anam_attempts):
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
-                try:
-                    # The provider's own marker names the attempt; the browser's word is
-                    # never used to pick one (a late id must not bind to a newer attempt).
-                    key = await self._adapters["anam"].owned_attempt(provider_id, sid)
-                except Exception as exc:
-                    self._log(
-                        "provider_session.unverifiable",
-                        session,
-                        provider="anam",
-                        level=logging.WARNING,
-                        error_class=type(exc).__name__,
-                    )
-                    raise HTTPException(503, detail={"error": "ownership_unverifiable"}) from exc
+                # The provider's marker ties even a late registration to its original attempt.
+                key = await self._lookup_anam_attempt(session, provider_id)
                 if key is None:
                     self._log(
                         "security.provider_session.foreign_rejected",
@@ -736,7 +783,7 @@ class PersonaServer:
             }
 
         async def brain_route(request: Request) -> object:
-            if not hmac.compare_digest(_bearer(request), self._secret):
+            if not hmac.compare_digest(_bearer(request).encode("utf-8"), self._secret):
                 raise HTTPException(401, detail={"error": "unauthorized"})
             return await handle_brain(
                 request,
@@ -763,9 +810,13 @@ class PersonaServer:
         async def tavus_webhook(request: Request) -> dict[str, bool]:
             if not self._callback_secret.strip():
                 raise HTTPException(404, detail={"error": "not_found"})
-            raw = await request.body()
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > _MAX_WEBHOOK_BYTES:
+                    raise HTTPException(413, detail={"error": "webhook_too_large"})
+                raw.extend(chunk)
             if not verify_signature(
-                raw, request.headers.get("x-tavus-signature"), self._callback_secret
+                bytes(raw), request.headers.get("x-tavus-signature"), self._callback_secret
             ):
                 self._log_webhook_rejected()
                 raise HTTPException(401, detail={"error": "invalid_signature"})
@@ -896,12 +947,63 @@ class PersonaServer:
             raise HTTPException(410, detail={"error": "session_ended"})
         return session
 
+    async def _lookup_anam_attempt(self, session: Session, provider_id: str) -> str | None:
+        # The session lock joins lookups for the same session. Keep the most recent result
+        # (including failures) for the cooldown, bound to the exact id sent to the provider.
+        now = self._clock()
+        while self._anam_lookups:
+            oldest = next(iter(self._anam_lookups.values()))
+            if oldest.expires_at > now:
+                break
+            self._anam_lookups.popitem(last=False)
+        lookup = self._anam_lookups.get(session.id)
+        if lookup is None:
+            key = None
+            failed = True
+            try:
+                key = await self._adapters["anam"].owned_attempt(provider_id, session.id)
+                failed = False
+            except Exception as exc:  # noqa: BLE001 - cache failed ownership checks too
+                self._log(
+                    "provider_session.unverifiable",
+                    session,
+                    provider="anam",
+                    level=logging.WARNING,
+                    error_class=type(exc).__name__,
+                )
+            finally:
+                lookup = _AnamLookup(
+                    provider_id, self._clock() + _ANAM_LOOKUP_INTERVAL, key, failed
+                )
+                self._anam_lookups[session.id] = lookup
+        if lookup.provider_id != provider_id or lookup.failed:
+            raise HTTPException(503, detail={"error": "ownership_unverifiable"})
+        return lookup.key
+
+    async def _admit(
+        self, session: Session
+    ) -> Literal["user_session_limit", "budget_exceeded"] | None:
+        """Check the creation limits and reserve a session before any provider work."""
+        user_id = session.auth.get("user_id") if session.auth is not None else None
+        async with self._budget_lock:
+            active = await self.store.list_active()
+            if self._max_sessions_per_user is not None and isinstance(user_id, str):
+                count = sum(s.auth is not None and s.auth.get("user_id") == user_id for s in active)
+                if count >= self._max_sessions_per_user:
+                    return "user_session_limit"
+            # _reserve repeats this check when it records each attempt.
+            if self._outstanding(active) >= self._max_concurrent_sessions:
+                return "budget_exceeded"
+            await self.store.create(session)
+            return None
+
     def _seconds_left(self, session: Session) -> int:
         if session.deadline_at is None:
             return session.persona.max_session_seconds
         return int((session.deadline_at - self._clock()).total_seconds())
 
-    async def _outstanding(self) -> int:
+    @staticmethod
+    def _outstanding(active: list[Session]) -> int:
         """Provider attempts that may still cost money, across every tracked session.
 
         Counts each attempt that is live or whose stop is not confirmed (including attempts
@@ -910,7 +1012,7 @@ class PersonaServer:
         """
         return sum(
             1
-            for session in await self.store.list_active()
+            for session in active
             for attempt in session.attempts
             if attempt.stop_state in _LIVE_STOP_STATES
         )
@@ -923,7 +1025,7 @@ class PersonaServer:
         attempt is the recoverable intent; cleanup finds it even if the request dies.
         """
         async with self._budget_lock:
-            if await self._outstanding() >= self._max_concurrent_sessions:
+            if self._outstanding(await self.store.list_active()) >= self._max_concurrent_sessions:
                 raise _BudgetExceededError
             attempt = Attempt(provider, started_at=self._clock())
             session.attempts.append(attempt)
@@ -1410,18 +1512,7 @@ class PersonaServer:
                 tracked.id, provider, identifier, key if isinstance(key, str) else None
             )
             return
-        live = await self.store.list_active()
-        # A loader may serve personas this process has not registered, so their cap is unknown.
-        registered_cap = (
-            _MAX_SESSION_SECONDS
-            if self._persona_loader is not None
-            else max(
-                (p.max_session_seconds for p in self.personas.values()),
-                default=_MAX_SESSION_SECONDS,
-            )
-        )
-        live_cap = max((s.persona.max_session_seconds for s in live), default=0)
-        stale_after = max(registered_cap, live_cap) + 120
+        stale_after = _MAX_SESSION_SECONDS + 120
         created = item.get("created_at")
         if (
             not isinstance(created, datetime)
@@ -1548,11 +1639,27 @@ class PersonaServer:
                     "session_ids": left,
                 },
             )
+        tasks = tuple(self._background_tasks)
+        if tasks:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._anam_lookups.clear()
         for adapter in self._owned_adapters:
             try:
                 await adapter.aclose()
             except Exception as exc:  # noqa: BLE001 - closing is best effort
                 self._log_failure("shutdown.client_close.failed", exc, provider=adapter.name)
+        closed_brains: set[int] = set()
+        for brain in self._brain_clients:
+            if id(brain) in closed_brains:
+                continue
+            closed_brains.add(id(brain))
+            try:
+                if callable(close := getattr(brain, "aclose", None)):
+                    await close()
+            except Exception as exc:  # noqa: BLE001 - close the remaining clients
+                self._log_failure("shutdown.brain_close.failed", exc)
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
@@ -1563,7 +1670,7 @@ class PersonaServer:
         """
         try:
             try:
-                await self._sweep_orphans()
+                await asyncio.wait_for(self._sweep_orphans(), _INITIAL_SWEEP_SECONDS)
             except Exception as exc:  # noqa: BLE001 - retain watchdog even if startup sweep fails
                 self._log_failure("sweeper.initial.failed", exc)
             self._loop_tasks = {

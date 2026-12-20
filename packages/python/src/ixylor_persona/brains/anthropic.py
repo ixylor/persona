@@ -43,6 +43,10 @@ class AnthropicBrain:
         self._tokens = max_tokens
         self._options: _Options = {"output_config": {"effort": effort}} if effort else {}
 
+    async def aclose(self) -> None:
+        """Close the Anthropic SDK client at server shutdown."""
+        await self._client.close()
+
     async def stream(self, request: LLMRequest) -> AsyncIterator[TextDelta | Finished]:
         """Read only raw text deltas and the terminal message delta."""
         system, turns = _alternating(request)

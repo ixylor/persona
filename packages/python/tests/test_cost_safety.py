@@ -56,7 +56,7 @@ def server_fixture(
         clock=clock or Clock(),
         **kwargs,
     )
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, tavus, events
 
@@ -200,8 +200,8 @@ async def test_heartbeat_prevents_watchdog_stop() -> None:
         await c.post(f"/persona/sessions/{sid}/heartbeat")
         clock.now += timedelta(seconds=20)
         await server.sweep()
-    session = await server.store.get(sid)
-    assert session and session.status == "active"
+        session = await server.store.get(sid)
+        assert session and session.status == "active"
 
 
 @pytest.mark.asyncio
@@ -209,21 +209,29 @@ async def test_stale_untracked_owned_session_is_ended() -> None:
     clock = Clock()
     _, server, tavus, events = server_fixture(clock)
     tavus.started["orphan"] = "ps_" + "a" * 26
-    tavus.created_at["orphan"] = clock.now - timedelta(hours=1)
+    tavus.created_at["orphan"] = clock.now - timedelta(seconds=3721)
     await server.sweep()
     assert "orphan" in tavus.stopped
     assert (None, "orphan_ended") in events
 
 
 @pytest.mark.asyncio
-async def test_young_untracked_owned_session_is_left_running() -> None:
+@pytest.mark.parametrize("age", [3599, 3720])
+async def test_session_on_shared_keys_can_outlive_this_deployments_persona_cap(
+    age: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     clock = Clock()
     _, server, tavus, events = server_fixture(clock)
     tavus.started["other-instance"] = "ps_" + "b" * 26
-    tavus.created_at["other-instance"] = clock.now - timedelta(seconds=30)
-    await server.sweep()
+    tavus.created_at["other-instance"] = clock.now - timedelta(seconds=age)
+    with caplog.at_level("INFO"):
+        await server.sweep()
     assert tavus.stopped == set()
     assert events == []
+    assert any(
+        getattr(record, "event", None) == "sweeper.untracked_session" for record in caplog.records
+    )
 
 
 @pytest.mark.asyncio
@@ -240,14 +248,14 @@ async def test_tracked_session_is_not_swept() -> None:
     app, server, _, _ = server_fixture(clock)
     async with client(app) as http:
         grant = await create(http)
-    session = await server.store.get(str(grant["session_id"]))
-    assert session is not None
-    fake = server._adapters[session.provider]
-    assert isinstance(fake, FakeProviderAdapter)
-    identifier = next(iter(fake.started))
-    fake.created_at[identifier] = clock.now - timedelta(hours=1)
-    await server._sweep_orphans()
-    assert identifier not in fake.stopped
+        session = await server.store.get(str(grant["session_id"]))
+        assert session is not None
+        fake = server._adapters[session.provider]
+        assert isinstance(fake, FakeProviderAdapter)
+        identifier = next(iter(fake.started))
+        fake.created_at[identifier] = clock.now - timedelta(hours=1)
+        await server._sweep_orphans()
+        assert identifier not in fake.stopped
 
 
 @pytest.mark.asyncio

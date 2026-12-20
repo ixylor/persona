@@ -30,25 +30,24 @@ The demo persona lives in `personas/demo.json`. Register its provider resources 
 URL as in `.env`.
 
 ```sh
-dotenv run -- ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel.example.com
+ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel.example.com
 ```
 
 Copy the printed `ANAM_LLM_ID` and Tavus `PAL_ID` into `.env` as `ANAM_LLM_ID` and `TAVUS_PAL_ID`.
 Run setup again with `--replace` if the URL or brain secret changes.
 
 ```sh
-PERSONA_MODE=real uvicorn app:app --port 8000
+uvicorn app:app --port 8000
 ```
 
-In PowerShell, set `$env:PERSONA_MODE = 'real'` before running `uvicorn app:app --port 8000`.
-Start the Next.js example and enter your `PERSONA_DEMO_ACCESS_KEY` in the room.
+The example defaults to real mode. Start the Next.js example and enter your `PERSONA_DEMO_ACCESS_KEY` in the room.
 
 The example allows one active session, up to five session starts per minute per address, and caps
 each session at 300 seconds. After a session, check the active counts or list individual sessions.
 
 ```sh
-dotenv run -- ixylor-persona status
-dotenv run -- ixylor-persona list
+ixylor-persona status
+ixylor-persona list
 ```
 
 ## Choose a brain

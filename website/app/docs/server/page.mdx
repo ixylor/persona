@@ -33,13 +33,15 @@ All options are keyword-only.
 | `store`                     | `SessionStore` or `None`                                               | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                 |
 | `on_transcript`             | Async callable taking `str, TranscriptTurn`                            | `None`        | Receive final brain turns.                                                                           |
 | `on_session_event`          | Async callable taking `str` or `None`, and `SessionEvent`              | `None`        | Receive lifecycle notifications.                                                                     |
-| `authorize`                 | Async callable from FastAPI `Request` to `dict[str, object]` or `None` | `None`        | Control session creation and expose the result through `ctx.auth`.                              |
+| `authorize`                 | Async callable from FastAPI `Request` to `Mapping[str, object]` or `None` | `None`        | Control session creation and expose the result through `ctx.auth`.                              |
 | `prefix`                    | `str`                                                                  | `"/persona"`  | Build provider callback URLs. Mount the router with the same prefix.                                 |
 | `http_client`               | `httpx.AsyncClient` or `None`                                          | `None`        | Supply the HTTP client used by the built-in adapters. The caller owns an injected client.            |
 | `adapters`                  | `dict[ProviderName, ProviderAdapter]` or `None`                        | `None`        | Replace the built-in adapter map, for example in tests.                                              |
 | `brain_keepalive_seconds`   | `float`                                                                | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                              |
 | `heartbeat_timeout_seconds` | `float`                                                                | `30`          | Positive maximum heartbeat age before the watchdog ends an active session.                           |
 | `max_concurrent_sessions`   | `int`                                                                  | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                    |
+| `max_switches_per_session` | `int` | `3` | Limit manual switches per session. Minimum 1. |
+| `max_sessions_per_user` | `int` or `None` | `None` | Limit simultaneous sessions by a string `user_id` returned from `authorize`. Minimum 1 when enabled. |
 | `dev_mode`                  | `bool`                                                                 | `False`       | Create Tavus test-mode conversations, which cannot connect.                                          |
 | `log_json`                  | `bool`                                                                 | `False`       | Add JSON logging for SDK events.                                                                     |
 | `clock`                     | Callable returning `datetime`                                          | SDK UTC clock | Supply the clock used for server session timing.                                                     |
@@ -54,11 +56,31 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+If your app already has a lifespan, enter the SDK lifespan inside it after your app's startup code.
+
+```python title="Compose an existing lifespan"
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Start application resources here.
+    async with server.lifespan(app):
+        yield
+    # Close application resources here.
+
+
+app = FastAPI(lifespan=lifespan)
+app.include_router(server.router, prefix="/persona")
+```
+
+`POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
+
 The router exposes session, brain and webhook routes. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
 
 ## Session storage
 
-`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. Records awaiting cleanup are kept. Implement the async `SessionStore` protocol to retain sessions across restarts.
+`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Implement the async `SessionStore` protocol to retain sessions across restarts.
 
 | Method                                          | Contract                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------- |

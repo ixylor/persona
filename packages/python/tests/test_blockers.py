@@ -14,6 +14,7 @@ from typing import Literal
 
 import httpx
 import pytest
+from _asgi import asgi_client as http
 from fastapi import FastAPI
 
 from ixylor_persona import BrainContext, PersonaServer
@@ -119,13 +120,9 @@ def build(
     options.update(kwargs)
     server = PersonaServer(**options)  # type: ignore[arg-type]
     server._stop_retry_delays = (0.0, 0.0, 0.0)
-    app = FastAPI()
+    app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     return app, server, anam, tavus
-
-
-def http(app: FastAPI) -> httpx.AsyncClient:
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
 
 
 async def create(c: httpx.AsyncClient) -> dict[str, object]:
@@ -375,9 +372,9 @@ async def test_slow_start_is_not_killed_by_watchdog_and_session_stays_usable() -
         sid = response.json()["session_id"]
         c.headers["Authorization"] = f"Bearer {response.json()['client_token']}"
         state = (await c.get(f"/persona/sessions/{sid}")).json()
-    assert response.status_code == 200
-    assert state["status"] == "active"
-    assert tavus.stopped == []
+        assert response.status_code == 200
+        assert state["status"] == "active"
+        assert tavus.stopped == []
 
 
 @pytest.mark.asyncio

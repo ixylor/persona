@@ -77,6 +77,22 @@ function useValue(): ContextValue {
   return value;
 }
 
+/**
+ * `headers` and `fetch` that read the newest `clientOptions` when a request is sent (never
+ * during render), so the client can outlive re-renders that pass a new options object.
+ */
+function latestRequestOptions(latest: {
+  readonly current: Partial<PersonaClientOptions> | undefined;
+}): Pick<PersonaClientOptions, 'headers' | 'fetch'> {
+  return {
+    headers: () => latest.current?.headers?.() ?? {},
+    fetch: (input, init) => {
+      const custom = latest.current?.fetch;
+      return custom ? custom(input, init) : globalThis.fetch(input, init);
+    },
+  };
+}
+
 /** Owns the PersonaClient and publishes its active session to child hooks. */
 export function PersonaProvider({
   children,
@@ -91,9 +107,28 @@ export function PersonaProvider({
   client?: PersonaClient;
   debug?: boolean;
 }): ReactNode {
+  // Inline `clientOptions={{ headers: ... }}` is a new object every render. Rebuilding the
+  // client for it would end the live call, so the client is built once per client/baseUrl/
+  // debug, and `headers`/`fetch` are read from the latest props at request time.
+  const latestOptions = useRef(clientOptions);
+  useEffect(() => {
+    latestOptions.current = clientOptions;
+  });
   const owned = useMemo(
-    () => client ?? new PersonaClient({ baseUrl, debug, ...clientOptions }),
-    [client, baseUrl, debug, clientOptions],
+    () =>
+      client ??
+      new PersonaClient({
+        baseUrl,
+        debug,
+        ...clientOptions,
+        // The ref is only read inside headers()/fetch(), which run when a request is sent,
+        // never during render; the rule cannot see that across the helper.
+        // eslint-disable-next-line react-hooks/refs
+        ...latestRequestOptions(latestOptions),
+      }),
+    // clientOptions is deliberately excluded: see above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, baseUrl, debug],
   );
   const [session, setSession] = useState<PersonaSession | null>(null);
   const current = useRef<PersonaSession | null>(null);
@@ -582,6 +617,19 @@ export function usePushToTalk({
   };
 }
 
+/** End-user wording for common error codes; the raw code stays in `data-code`. */
+const ERROR_TEXT: Record<string, string> = {
+  network_error: 'Could not reach the server. Check your connection and retry.',
+  unauthorized: 'You are not allowed to start a session.',
+  budget_exceeded: 'All avatar sessions are busy right now. Please try again in a minute.',
+  user_session_limit: 'You already have a session open. End it before starting another.',
+  server_not_started: 'The avatar service is not ready yet. Please try again shortly.',
+};
+function readableError(error: PersonaError | null): string {
+  if (!error) return '';
+  return ERROR_TEXT[error.code] ?? error.message;
+}
+
 /** Accessible default room with startup, live, failover, and ended views. */
 export function PersonaRoom({
   persona,
@@ -635,7 +683,13 @@ export function PersonaRoom({
   const mic = micChoice.from === session ? micChoice.on : true;
   const [camera, setCamera] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+  /** Clock tick while connecting; elapsed is derived, so a new session starts at 0s. */
+  const [now, setNow] = useState(() => Date.now());
+  const elapsed = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+  const primaryButton = useRef<HTMLButtonElement>(null);
+  const endButton = useRef<HTMLButtonElement>(null);
+  /** Whether keyboard/pointer focus was in this room (kept when the focused control unmounts). */
+  const hadFocus = useRef(false);
   const [localError, setLocalError] = useState('');
   const [meterOn, setMeterOn] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -649,12 +703,17 @@ export function PersonaRoom({
   useEffect(() => room.onError((value) => onError?.(value)), [room, onError]);
   useEffect(() => {
     if (!startedAt || state === 'ended' || state === 'idle') return;
-    const id = window.setInterval(
-      () => setElapsed(Math.floor((Date.now() - startedAt) / 1000)),
-      250,
-    );
+    const id = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(id);
   }, [startedAt, state]);
+  useEffect(() => {
+    // When the focused control disappears on a state change (Start → End → Start again),
+    // move focus to the room's next main control so keyboard users are not dropped to <body>.
+    const active = document.activeElement;
+    const lost = !active || active === document.body;
+    if (!hadFocus.current || !lost) return;
+    (endButton.current ?? primaryButton.current)?.focus();
+  }, [state]);
   useEffect(() => {
     if (!collapsed && typeof endOfTranscript.current?.scrollIntoView === 'function')
       endOfTranscript.current.scrollIntoView({ block: 'nearest' });
@@ -760,9 +819,20 @@ export function PersonaRoom({
   // Where a failover goes: the server's answer, else the first provider the grant has left.
   const to = failover?.to || session?.getRemainingProviders()[0] || null;
   return (
-    <section className={`psdk-room ${className}`} data-state={state}>
+    <section
+      className={`psdk-room ${className}`}
+      data-state={state}
+      onFocus={() => {
+        hadFocus.current = true;
+      }}
+      onBlur={(event) => {
+        // Focus moving out of the room; removal of the focused control keeps the flag.
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget))
+          hadFocus.current = false;
+      }}
+    >
       <div className="psdk-stage">
-        <div className="psdk-video" ref={video} aria-label="Avatar video">
+        <div className="psdk-video" ref={video} role="region" aria-label="Avatar video">
           {['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
             <span className="psdk-badge">{name(provider)}</span>
           )}
@@ -807,8 +877,8 @@ export function PersonaRoom({
             {state === 'error' && (
               <>
                 <h2>Could not connect</h2>
-                <p role="alert">
-                  {error?.code}: {error?.message}
+                <p role="alert" data-code={error?.code}>
+                  {readableError(error)}
                 </p>
                 {error?.code === 'mic_permission_denied' && (
                   <p>Allow microphone access in your browser settings, then retry.</p>
@@ -849,7 +919,7 @@ export function PersonaRoom({
                 </button>
               </div>
             )}
-            <button type="button" className="psdk-primary" onClick={start}>
+            <button type="button" className="psdk-primary" ref={primaryButton} onClick={start}>
               {state === 'ended' ? 'Start again' : state === 'error' ? 'Retry' : 'Start'}
             </button>
           </div>
@@ -940,7 +1010,7 @@ export function PersonaRoom({
                 Switch provider
               </button>
             )}
-            <button type="button" onClick={finish}>
+            <button type="button" ref={endButton} onClick={finish}>
               End
             </button>
           </div>
@@ -968,13 +1038,26 @@ export function PersonaRoom({
             Transcript {collapsed ? 'Show' : 'Hide'}
           </button>
           {!collapsed && (
-            <div className="psdk-turns" role="log" aria-label="Transcript" aria-live="polite">
-              {turns.map((turn) => (
-                <p className={turn.final ? 'psdk-turn' : 'psdk-turn psdk-partial'} key={turn.id}>
-                  <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
-                  {turn.interrupted && ' (interrupted)'}
-                </p>
-              ))}
+            <div className="psdk-turns">
+              {/* Only finished turns enter the live region: partial captions change on every
+                  word and would make screen readers chatter. */}
+              <div role="log" aria-label="Transcript" aria-live="polite">
+                {turns
+                  .filter((turn) => turn.final)
+                  .map((turn) => (
+                    <p className="psdk-turn" key={turn.id}>
+                      <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
+                      {turn.interrupted && ' (interrupted)'}
+                    </p>
+                  ))}
+              </div>
+              {turns
+                .filter((turn) => !turn.final)
+                .map((turn) => (
+                  <p className="psdk-turn psdk-partial" key={turn.id} aria-hidden="true">
+                    <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
+                  </p>
+                ))}
               <div ref={endOfTranscript} />
             </div>
           )}
