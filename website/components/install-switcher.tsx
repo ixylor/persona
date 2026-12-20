@@ -51,8 +51,13 @@ function InstallCard({ side, step, title, detail }: (typeof cards)[number]) {
       </div>
       <div role="tabpanel" className="flex items-center justify-between gap-3 py-2 pr-2 pl-4">
         <code className="min-w-0 font-mono text-[0.8125rem] leading-6 break-words sm:text-sm">
-          <span className="text-copper select-none">$ </span>
-          {current.command}
+          {current.command.split(' ').map((word, index) => (
+            // Each word stays whole, so a package name never breaks at its hyphen.
+            <span key={index} className="whitespace-nowrap">
+              {index > 0 ? ' ' : <span className="text-copper select-none">$ </span>}
+              {word}
+            </span>
+          ))}
         </code>
         <CopyButton
           text={current.command}
