@@ -8,7 +8,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -22,10 +22,12 @@ from .config import (
     voice_parity_issues,
 )
 from .providers.anam import AnamAdapter
+from .providers.base import _write_resource
 from .providers.registry import _PROVIDERS
-from .providers.tavus import TavusAdapter
+from .providers.tavus import _PALS_URL, TavusAdapter, _pal_patch
 
 _OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
+_ANAM_LLMS_URL = "https://api.anam.ai/v1/llms"
 
 
 def _require_https(url: str) -> None:
@@ -93,27 +95,9 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
         uses_anam = any("anam" in (p.failover.order or ()) for p in personas)
         if uses_anam and existing_llm and not replace:
             # Reused as-is: it still calls the URL and secret it was registered with.
-            print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to register a new one)")
+            print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to update it)")
         elif uses_anam:
-            llm_body = {
-                "displayName": "Ixylor Persona Brain",
-                "llmFormat": "openai",
-                "urls": [{"url": base + "/brain"}],
-                "modelName": "ixylor-persona-brain",
-                "secret": secret,
-            }
-            if args.dry_run:
-                print(
-                    "POST https://api.anam.ai/v1/llms " + json.dumps({**llm_body, "secret": "***"})
-                )
-            else:
-                response = await http.post(
-                    "https://api.anam.ai/v1/llms",
-                    json=llm_body,
-                    headers={"Authorization": f"Bearer {anam_key}"},
-                )
-                response.raise_for_status()
-                print("ANAM_LLM_ID=" + str(response.json()["id"]))
+            await _setup_anam(http, base, secret, anam_key, existing_llm, dry_run=args.dry_run)
         tavus = TavusAdapter(
             tavus_key,
             secret,
@@ -129,22 +113,62 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
             if cfg.pal_id and not replace:
                 print(
                     f"{persona.name} PAL_ID={cfg.pal_id} kept "
-                    "(in the persona file; pass --replace to register a new one)"
+                    "(in the persona file; pass --replace to update it)"
                 )
                 continue
-            body = tavus.pal_body(persona)
             if args.dry_run:
-                layers = body["layers"]
-                if isinstance(layers, dict) and isinstance(layers.get("llm"), dict):
-                    layers["llm"]["api_key"] = "***"
-                if isinstance(layers, dict) and "api_key" in layers.get("tts", {}):
-                    layers["tts"]["api_key"] = "***"
-                print("POST https://tavusapi.com/v2/pals " + json.dumps(body))
+                _preview_pal(tavus, persona, cfg.pal_id)
+            elif cfg.pal_id and await tavus.update_pal(cfg.pal_id, persona):
+                print(f"{persona.name} PAL_ID={cfg.pal_id} updated")
             else:
                 print(f"{persona.name} PAL_ID=" + await tavus.create_pal(persona))
     finally:
         if owns_client:
             await http.aclose()
+
+
+async def _setup_anam(
+    http: httpx.AsyncClient,
+    base: str,
+    secret: str,
+    api_key: str,
+    llm_id: str | None,
+    *,
+    dry_run: bool,
+) -> None:
+    body: dict[str, object] = {
+        "displayName": "Ixylor Persona Brain",
+        "llmFormat": "openai",
+        "urls": [{"url": base + "/brain"}],
+        "modelName": "ixylor-persona-brain",
+        "secret": secret,
+    }
+    method = "PUT" if llm_id else "POST"
+    url = f"{_ANAM_LLMS_URL}/{quote(llm_id, safe='')}" if llm_id else _ANAM_LLMS_URL
+    if dry_run:
+        print(f"{method} {url} " + json.dumps({**body, "secret": "***"}))
+        return
+    headers = {"Authorization": f"Bearer {api_key}"}
+    response = await _write_resource(http, method, url, body, headers, allow_missing=bool(llm_id))
+    if llm_id and response.status_code != 404:
+        print(f"ANAM_LLM_ID={llm_id} updated")
+        return
+    if llm_id:
+        response = await _write_resource(http, "POST", _ANAM_LLMS_URL, body, headers)
+    print("ANAM_LLM_ID=" + str(response.json()["id"]))
+
+
+def _preview_pal(tavus: TavusAdapter, persona: Persona, pal_id: str | None) -> None:
+    body = tavus.pal_body(persona)
+    layers = body["layers"]
+    if isinstance(layers, dict) and isinstance(layers.get("llm"), dict):
+        layers["llm"]["api_key"] = "***"
+    if isinstance(layers, dict) and "api_key" in layers.get("tts", {}):
+        layers["tts"]["api_key"] = "***"
+    if pal_id:
+        print(f"PATCH {_PALS_URL}/{quote(pal_id, safe='')} " + json.dumps(_pal_patch(body)))
+    else:
+        print(f"POST {_PALS_URL} " + json.dumps(body))
 
 
 async def _owned_sessions(
@@ -293,7 +317,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     command.add_argument(
         "--replace",
         action="store_true",
-        help="Register new resources even when ANAM_LLM_ID or a pal_id is already set",
+        help="Update the registered Anam LLM and Tavus PALs in place (new ones only if missing)",
     )
     list_help = "List this SDK's open sessions"
     kill_help = "End this SDK's open sessions (asks first; --yes to skip)"

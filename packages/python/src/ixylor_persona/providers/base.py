@@ -4,8 +4,37 @@ from __future__ import annotations
 
 from typing import Literal, Protocol
 
+import httpx
+
 from ..config import Persona, ProviderName
 from ..models import Session, TranscriptTurn
+
+
+async def _write_resource(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    body: dict[str, object] | list[dict[str, object]],
+    headers: dict[str, str],
+    *,
+    allow_missing: bool = False,
+) -> httpx.Response:
+    """Write a setup resource and keep provider-provided details out of errors."""
+    try:
+        request = client.build_request(method, url, json=body, headers=headers)
+    except UnicodeEncodeError:
+        raise httpx.LocalProtocolError(f"{method} provider resource has invalid headers") from None
+    try:
+        response = await client.send(request, follow_redirects=False)
+    except httpx.RequestError as exc:
+        raise type(exc)(f"{method} provider resource failed", request=request) from None
+    if not response.is_success and not (allow_missing and response.status_code == 404):
+        raise httpx.HTTPStatusError(
+            f"{method} provider resource failed with HTTP {response.status_code}",
+            request=request,
+            response=response,
+        )
+    return response
 
 
 class AmbiguousStartError(Exception):

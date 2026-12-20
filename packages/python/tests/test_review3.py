@@ -904,6 +904,7 @@ async def test_private_tavus_voice_key_is_read_server_side_and_never_printed(
     monkeypatch.setenv("MY_ELEVEN_KEY", "voice-secret")
     p = persona(
         failover={"order": ["tavus"]},
+        providers__tavus__pal_id=None,
         providers__tavus__tts={
             "engine": "elevenlabs",
             "external_voice_id": "x",

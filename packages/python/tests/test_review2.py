@@ -765,18 +765,18 @@ async def test_real_adapters_report_the_attempt_key_only_for_this_session() -> N
         await tavus.aclose()
 
 
-# --- N23: setup reports reused resources and can replace them --------------------------
+# --- N23: setup reports reused resources ---------------------------------------------
 
 
-def _setup_args(*, dry_run: bool = False, replace: bool = False) -> object:
+def _setup_args() -> object:
     import argparse
 
     return argparse.Namespace(
         personas=FIXTURES,
         public_base_url="https://host",
         prefix="/persona",
-        dry_run=dry_run,
-        replace=replace,
+        dry_run=False,
+        replace=False,
     )
 
 
@@ -794,26 +794,7 @@ async def test_setup_reports_resources_it_keeps(
         await setup(_setup_args())  # type: ignore[arg-type]
     output = capsys.readouterr().out
     assert "ANAM_LLM_ID=llm-old kept" in output
-    assert "PAL_ID=" in output and "kept" in output
-
-
-@pytest.mark.asyncio
-async def test_setup_replace_registers_new_resources(monkeypatch: pytest.MonkeyPatch) -> None:
-    import respx
-
-    from ixylor_persona.cli import setup
-
-    monkeypatch.setenv("PERSONA_BRAIN_SECRET", "secret")
-    monkeypatch.setenv("ANAM_LLM_ID", "llm-old")
-    with respx.mock:
-        anam = respx.post("https://api.anam.ai/v1/llms").mock(
-            return_value=httpx.Response(200, json={"id": "llm-new"})
-        )
-        tavus = respx.post("https://tavusapi.com/v2/pals").mock(
-            return_value=httpx.Response(200, json={"pal_id": "pal-new"})
-        )
-        await setup(_setup_args(replace=True))  # type: ignore[arg-type]
-    assert anam.call_count == 1 and tavus.call_count >= 1
+    assert "coach PAL_ID=p1 kept" in output
 
 
 @pytest.mark.asyncio

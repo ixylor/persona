@@ -177,7 +177,8 @@ ixylor-persona setup --personas ./personas --public-base-url https://your-public
 
 Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona (`providers.tavus.pal_id`). Providers call your
 brain endpoint over the internet, so in development expose the server with a tunnel and re-run
-`setup --replace` whenever the URL or the brain secret changes (without it, existing resources are kept).
+`setup --replace` whenever the URL or the brain secret changes to update registered resources in place.
+Setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any new IDs it prints.
 
 ### 4. Browser
 

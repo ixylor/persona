@@ -390,7 +390,7 @@ async def test_setup_uses_environment_order(
         Namespace(personas=file, public_base_url="https://host", prefix="/persona", dry_run=True)
     )
     assert capsys.readouterr().out == (
-        "coach PAL_ID=p1 kept (in the persona file; pass --replace to register a new one)\n"
+        "coach PAL_ID=p1 kept (in the persona file; pass --replace to update it)\n"
     )
 
 

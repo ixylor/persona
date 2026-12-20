@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from typing import Literal
+from urllib.parse import quote
 
 import httpx
 
@@ -12,7 +13,13 @@ from .._ownership import owned_tavus, owned_tavus_mark, parse_time
 from ..config import Persona
 from ..marker import placeholder
 from ..models import Session, TranscriptTurn
-from .base import AmbiguousStartError
+from .base import AmbiguousStartError, _write_resource
+
+_PALS_URL = "https://tavusapi.com/v2/pals"
+
+
+def _pal_patch(body: dict[str, object]) -> list[dict[str, object]]:
+    return [{"op": "replace", "path": f"/{key}", "value": value} for key, value in body.items()]
 
 
 class TavusAdapter:
@@ -87,11 +94,22 @@ class TavusAdapter:
 
     async def create_pal(self, persona: Persona) -> str:
         """Register a PAL and return its id."""
-        response = await self._client.post(
-            "https://tavusapi.com/v2/pals", json=self.pal_body(persona), headers=self._headers
+        response = await _write_resource(
+            self._client, "POST", _PALS_URL, self.pal_body(persona), self._headers
         )
-        response.raise_for_status()
         return str(response.json()["pal_id"])
+
+    async def update_pal(self, pal_id: str, persona: Persona) -> bool:
+        """Update the PAL in place and return False if it no longer exists."""
+        response = await _write_resource(
+            self._client,
+            "PATCH",
+            f"{_PALS_URL}/{quote(pal_id, safe='')}",
+            _pal_patch(self.pal_body(persona)),
+            self._headers,
+            allow_missing=True,
+        )
+        return response.status_code != 404
 
     def conversation_body(
         self, session: Session, persona: Persona, pal_id: str

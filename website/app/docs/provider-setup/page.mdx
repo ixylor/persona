@@ -29,7 +29,7 @@ Dry run validates the URL and voice settings and prints masked registration requ
 
 ## Replace outdated registrations
 
-Setup keeps an existing `ANAM_LLM_ID` or `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace`, save the new IDs and restart the Python app. Use it also when changing settings stored on a PAL, such as its TTS voice. The flag registers new resources. Existing ones remain in the provider account.
+Setup keeps an existing `ANAM_LLM_ID` or `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace` to update the registered resources in place, then restart the Python app. You can also use `--replace` to update PAL settings such as the TTS voice. If an ID is unset or the provider returns 404 for the update, setup creates a resource and prints a new ID to save.
 
 ## Private Tavus voices
 
