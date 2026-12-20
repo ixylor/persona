@@ -187,17 +187,29 @@ async def test_webhook_dedupe_evicts_oldest_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_authorize_result_reaches_brain_metadata() -> None:
+async def test_authorize_result_is_separate_from_metadata() -> None:
     app, server, _, _, seen, _ = fixture()
 
     async def authorize(request: Request) -> dict[str, object]:
         return {"user_id": "u1"}
 
     server._authorize = authorize
+    server.personas["coach"].metadata["role"] = "coach"
     async with client(app) as c:
-        sid = (await create(c))["session_id"]
+        result = await c.post(
+            "/persona/sessions",
+            json={"persona": "coach", "metadata": {"role": "admin", "auth": "fake", "extra": 1}},
+        )
+        sid = result.json()["session_id"]
         await c.post(URL, json=brain_body(sid), headers=HEADERS)
-    assert seen[0].metadata["auth"] == {"user_id": "u1"}
+        await c.post(
+            f"/persona/sessions/{sid}/end",
+            headers={"Authorization": f"Bearer {result.json()['client_token']}"},
+        )
+    assert seen[0].metadata == {"role": "coach", "extra": 1}
+    assert seen[0].auth == {"user_id": "u1"}
+    with pytest.raises(TypeError):
+        seen[0].auth["user_id"] = "u2"
 
 
 @pytest.mark.asyncio

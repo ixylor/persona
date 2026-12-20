@@ -105,14 +105,15 @@ def create_app() -> FastAPI:
 
     shared: dict[str, object] = {
         "personas": _personas(mode),
-        "brain": get_brain(os.getenv("PERSONA_BRAIN", "demo")),
         "max_concurrent_sessions": 1,
         "dev_mode": False,
         "log_json": os.getenv("PERSONA_LOG_JSON") == "1",
         "authorize": authorize,
     }
+    if "PERSONA_BRAIN_ORDER" not in os.environ:
+        shared["brain"] = get_brain(os.getenv("PERSONA_BRAIN", "demo"))
     if mode == "fake":
-        server = PersonaServer(
+        server = PersonaServer.from_env(
             **shared,
             public_base_url="http://localhost:8000",
             brain_secret=FAKE_BRAIN_SECRET,
@@ -122,7 +123,7 @@ def create_app() -> FastAPI:
         missing = [key for key in REQUIRED_REAL if not os.getenv(key)]
         if missing:
             raise ValueError("Missing real-mode environment variables: " + ", ".join(missing))
-        server = PersonaServer(
+        server = PersonaServer.from_env(
             **shared,
             public_base_url=os.environ["PERSONA_PUBLIC_BASE_URL"],
             brain_secret=os.environ["PERSONA_BRAIN_SECRET"],

@@ -41,6 +41,14 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+### Built-in LLMs
+
+Install the extras you use with `pip install 'ixylor-persona[azure,anthropic,google]'`.
+Set `PERSONA_BRAIN_ORDER=anthropic,google`, `ANTHROPIC_API_KEY`, `PERSONA_GOOGLE_MODEL`
+and `GEMINI_API_KEY` alongside the server settings. Use
+`PersonaServer.from_env(personas="./personas")` to try the models in order.
+Set `PERSONA_BRAIN_EXHAUSTED_LINE=` to end silently if all fail. Keep keys server-side.
+
 ### Personas
 
 `personas` is a folder or file of JSON personas (`.yaml` / `.yml` still work), or a list of
