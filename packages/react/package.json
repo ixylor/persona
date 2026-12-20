@@ -1,6 +1,6 @@
 {
   "name": "@ixylor/persona-react",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "React hooks and ready-made room UI for @ixylor/persona",
   "keywords": [
     "react",
@@ -54,6 +54,6 @@
     "react-dom": ">=18"
   },
   "dependencies": {
-    "@ixylor/persona": "0.2.0"
+    "@ixylor/persona": "0.3.0"
   }
 }
