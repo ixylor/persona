@@ -5,7 +5,7 @@ export const metadata = {
 
 # Failover
 
-A failed provider can be replaced inside the current browser room. Set the preferred order in the persona, with the first entry used for the first attempt.
+A failed provider can be replaced inside the current browser room. The first provider in the effective order handles the first attempt.
 
 ![Two cloud services connected by a synchronisation arrow](/illustrations/cloud-sync.svg)
 
@@ -20,15 +20,23 @@ A failed provider can be replaced inside the current browser room. Set the prefe
 
 A microphone permission failure needs user action. Blocked autoplay enters `needs_user_gesture`, so the user can resume audio. The absolute session deadline remains in force and the server requires at least 15 seconds of remaining time to start a replacement.
 
-## Order and retained state
+## Choosing and ordering providers
 
-```yaml title="Prefer Anam and fall back to Tavus" {2}
+The server default is Anam, then Tavus, filtered to providers configured with an API key or an injected adapter. Set `provider_order=["tavus", "anam"]` on `PersonaServer`, or set `PERSONA_PROVIDER_ORDER=tavus,anam` when using `PersonaServer.from_env`, to try Tavus first. An explicit constructor argument takes precedence over the environment variable. The setup CLI also reads `PERSONA_PROVIDER_ORDER`.
+
+A persona that omits `failover.order` inherits the server order and keeps only providers with a corresponding `providers` block. Registration fails if no providers remain. An explicit `failover.order` overrides the server default for that persona. Every provider in the override must have a persona block and be configured on the server.
+
+Both explicit orders require 1–3 unique built-in names. Today the choices are `anam` and `tavus`. Empty orders, duplicate or unknown names, and unavailable providers raise validation errors. Whitespace around comma-separated names is trimmed, and empty entries are rejected.
+
+```yaml title="Try Tavus first for this persona" {2}
 failover:
-  order: [anam, tavus]
+  order: [tavus, anam]
   start_timeout_ms: 15000
   media_stall_ms: 8000
 ```
 
-Automatic failover moves forward through `failover.order`. `return_to_primary` is fixed at `false`, so the SDK does not automatically switch back. A manual switch can return to a previously used provider. Configure both providers and complete [Provider setup](/docs/provider-setup) before testing a switch.
+## Order and retained state
+
+Automatic failover moves forward through the effective order. `return_to_primary` is fixed at `false`. A manual switch can return to a previously used provider. Configure both providers and complete [Provider setup](/docs/provider-setup) before testing a switch.
 
 The browser keeps the room, displayed transcript, input mode, mute and camera choices, selected devices and buffered push-to-talk turn. The server keeps the session ID, token, persona, metadata, deadline and brain history. It cancels the old generation and attempts to end the old provider before starting the replacement. The replacement receives fresh connection credentials and builds a new media connection. For consistent speech across providers, configure [voice parity](/docs/personas#keep-the-voice-consistent).

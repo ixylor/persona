@@ -430,6 +430,19 @@ it('converts an unexpected client failure into a visible connect error', async (
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('connect_error'));
 });
 
+it('shows a neutral connection status before the server chooses Tavus', async () => {
+  let resolveGrant: (grant: Response) => void = () => undefined;
+  fetcher.mockImplementationOnce(
+    () => new Promise<Response>((resolve) => (resolveGrant = resolve)),
+  );
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalled());
+  expect(screen.getByRole('status')).toHaveTextContent('Connecting…');
+  resolveGrant(Response.json({ ...tavus, attempt: 1, remaining: ['anam'] }));
+  await userEvent.click(await screen.findByRole('button', { name: 'End' }));
+});
+
 it('keeps the permission prompt visible while the browser is deciding', async () => {
   let rejectPermission: (reason: unknown) => void = () => undefined;
   vi.mocked(navigator.mediaDevices.getUserMedia).mockImplementationOnce(

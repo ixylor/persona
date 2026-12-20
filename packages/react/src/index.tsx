@@ -854,17 +854,18 @@ export function PersonaRoom({
             </button>
           </div>
         )}
-        {state === 'requesting_permissions' && (
+        {(state === 'requesting_permissions' || state === 'connecting') && (
           <div className="psdk-status" role="status">
             <span className="psdk-spinner" />
-            Allow microphone access…
-            <small>If denied, allow access in your browser settings and retry.</small>
-          </div>
-        )}
-        {state === 'connecting' && (
-          <div className="psdk-status" role="status">
-            <span className="psdk-spinner" />
-            Connecting to {name(provider ?? 'anam')}…<small>{elapsed}s elapsed</small>
+            {provider ? `Connecting to ${name(provider)}…` : 'Connecting…'}
+            {state === 'requesting_permissions' ? (
+              <small>
+                Allow microphone access if prompted. If denied, check your browser settings and
+                retry.
+              </small>
+            ) : (
+              <small>{elapsed}s elapsed</small>
+            )}
           </div>
         )}
         {state === 'needs_user_gesture' && (

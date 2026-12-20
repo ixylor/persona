@@ -78,14 +78,14 @@ server.set_persona(Persona.model_validate(config))
 
 ## Failover and input
 
-| Field                        | Type                           | Default      | Rules                                                                                                                                           |
-| ---------------------------- | ------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `failover.order`             | List of `anam` or `tavus`      | Required     | Validator allows 1–3 unique entries. The two supported names allow at most two entries today. Each listed provider needs its own configuration. |
-| `failover.start_timeout_ms`  | Integer                        | `15000`      | 1,000–120,000 ms.                                                                                                                               |
-| `failover.media_stall_ms`    | Integer                        | `8000`       | 1,000–60,000 ms.                                                                                                                                |
-| `failover.return_to_primary` | Literal `false`                | `false`      | Automatic failover only moves forward.                                                                                                          |
-| `input.mode`                 | `hands_free` or `push_to_talk` | `hands_free` | Whether the provider detects turns automatically or the user commits them by releasing the talk control.                                        |
-| `input.camera_to_provider`   | Boolean                        | `false`      | Allows sending the camera to a capable provider. If Tavus is in the order, its perception must be enabled.                                      |
+| Field                        | Type                           | Default      | Rules                                                                                                                                                      |
+| ---------------------------- | ------------------------------ | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `failover.order`             | List of `anam` or `tavus`      | Optional     | Inherits the server order filtered to the persona's provider blocks. An explicit override requires 1–3 unique names with persona and server configuration. |
+| `failover.start_timeout_ms`  | Integer                        | `15000`      | 1,000–120,000 ms.                                                                                                                                          |
+| `failover.media_stall_ms`    | Integer                        | `8000`       | 1,000–60,000 ms.                                                                                                                                           |
+| `failover.return_to_primary` | Literal `false`                | `false`      | Automatic failover only moves forward.                                                                                                                     |
+| `input.mode`                 | `hands_free` or `push_to_talk` | `hands_free` | Whether the provider detects turns automatically or the user commits them by releasing the talk control.                                                   |
+| `input.camera_to_provider`   | Boolean                        | `false`      | Allows sending the camera to a capable provider. If Tavus is in the order, its perception must be enabled.                                                 |
 
 ## Anam
 

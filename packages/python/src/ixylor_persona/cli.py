@@ -12,8 +12,17 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .config import Persona, load_personas, voice_parity_issues
+from .config import (
+    Persona,
+    _parse_provider_order,
+    _read_personas,
+    _resolve_order,
+    _validate_provider_order,
+    env_settings,
+    voice_parity_issues,
+)
 from .providers.anam import AnamAdapter
+from .providers.registry import _PROVIDERS
 from .providers.tavus import TavusAdapter
 
 _OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
@@ -46,14 +55,33 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
 
     Refuses non-HTTPS public URLs, impossible voice parity (Fish on Tavus) and private Tavus
     voices whose key variable is unset, before any provider call.
+    Live setup filters inherited orders to providers with API keys.
     """
     _require_https(args.public_base_url)
-    personas = load_personas(args.personas)
+    env = env_settings()
+    env_order = env["provider_order"]
+    default_order = _validate_provider_order(
+        _parse_provider_order(env_order) if env_order is not None else None, None
+    )
+    if not args.dry_run:
+        default_order = tuple(name for name in default_order if env[_PROVIDERS[name].key_setting])
+
+    def resolve_for_setup(persona: Persona) -> Persona:
+        if not args.dry_run and persona.failover.order is None:
+            # Private voice validation should only see providers eligible for live setup.
+            excluded: dict[str, None] = {
+                name: None for name in _PROVIDERS if name not in default_order
+            }
+            providers = persona.providers.model_copy(update=excluded)
+            persona = persona.model_copy(update={"providers": providers})
+        return _resolve_order(persona, default_order, None)
+
+    personas = _read_personas(args.personas, resolve_for_setup)
     _check_voices(personas)
     base = args.public_base_url.rstrip("/") + args.prefix
     secret = os.environ.get("PERSONA_BRAIN_SECRET", "")
-    anam_key = os.environ.get("ANAM_API_KEY", "")
-    tavus_key = os.environ.get("TAVUS_API_KEY", "")
+    anam_key = env["anam_api_key"] or ""
+    tavus_key = env["tavus_api_key"] or ""
     replace = bool(getattr(args, "replace", False))
     if not args.dry_run and not secret.strip():
         # A resource registered without the secret could never call the brain.
@@ -62,10 +90,11 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
     http = client or httpx.AsyncClient(timeout=10)
     try:
         existing_llm = os.environ.get("ANAM_LLM_ID")
-        if any("anam" in p.failover.order for p in personas) and existing_llm and not replace:
+        uses_anam = any("anam" in (p.failover.order or ()) for p in personas)
+        if uses_anam and existing_llm and not replace:
             # Reused as-is: it still calls the URL and secret it was registered with.
             print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to register a new one)")
-        elif any("anam" in p.failover.order for p in personas):
+        elif uses_anam:
             llm_body = {
                 "displayName": "Ixylor Persona Brain",
                 "llmFormat": "openai",
@@ -95,7 +124,7 @@ async def setup(args: argparse.Namespace, client: httpx.AsyncClient | None = Non
         )
         for persona in personas:
             cfg = persona.providers.tavus
-            if cfg is None or "tavus" not in persona.failover.order:
+            if cfg is None or "tavus" not in (persona.failover.order or ()):
                 continue
             if cfg.pal_id and not replace:
                 print(

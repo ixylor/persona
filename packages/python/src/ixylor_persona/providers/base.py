@@ -1,5 +1,7 @@
 """Provider adapter contract."""
 
+from __future__ import annotations
+
 from typing import Literal, Protocol
 
 from ..config import Persona, ProviderName

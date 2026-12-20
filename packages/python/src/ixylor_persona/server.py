@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
@@ -27,11 +27,12 @@ from ._logging import _install_json_handler
 from .brain import Brain, BrainRuns, handle_brain
 from .config import (
     _MAX_SESSION_SECONDS,
-    SUPPORTED_PROVIDERS,
     Persona,
     ProviderName,
-    _check_persona,
+    _parse_provider_order,
     _read_personas,
+    _resolve_order,
+    _validate_provider_order,
     env_settings,
 )
 from .models import (
@@ -44,11 +45,15 @@ from .models import (
     TranscriptTurn,
     utcnow,
 )
-from .providers.anam import ANAM_TOKEN_SECONDS, AnamAdapter, voice_detection_sets
+from .providers.anam import ANAM_TOKEN_SECONDS
 from .providers.base import AmbiguousStartError, ProviderAdapter
-from .providers.tavus import TavusAdapter, transcript_turns
+from .providers.registry import _PROVIDERS, _AdapterSettings
+from .providers.tavus import transcript_turns
 from .store import InMemoryStore, SessionStore
 from .webhooks import verify_signature
+
+if TYPE_CHECKING:
+    from .providers.registry import _OwnedAdapter
 
 _log = logging.getLogger(__name__)
 
@@ -196,6 +201,7 @@ class PersonaServer:
         public_base_url: str,
         anam_api_key: str | None = None,
         tavus_api_key: str | None = None,
+        provider_order: Sequence[str] | None = None,
         brain_secret: str,
         tavus_callback_secret: str = "",
         anam_llm_id: str | None = None,
@@ -214,18 +220,34 @@ class PersonaServer:
         log_json: bool = False,
         clock: Callable[[], datetime] = utcnow,
     ) -> None:
-        """Configure personas, provider adapters and routes."""
+        """Configure personas, provider adapters and routes.
+
+        ``provider_order`` sets the default for personas without an explicit order. It must
+        contain 1..3 unique built-in providers configured by key or injected adapter.
+        ``None`` uses built-in registry order filtered to the configured providers.
+        """
         tavus_callback_secret = tavus_callback_secret or ""  # from_env passes None when unset
-        keys: dict[str, str | None] = {"anam": anam_api_key, "tavus": tavus_api_key}
+        keys = {"anam_api_key": anam_api_key, "tavus_api_key": tavus_api_key}
+        provider_keys = {name: keys[spec.key_setting] for name, spec in _PROVIDERS.items()}
         self._available_providers: set[str] = (
             set(adapters)
             if adapters is not None
-            else {name for name in SUPPORTED_PROVIDERS if keys.get(name)}
+            else {name for name, key in provider_keys.items() if key}
         )
+        self._default_order = _validate_provider_order(provider_order, self._available_providers)
         self._real_providers = adapters is None
-        self._anam_llm_id = anam_llm_id
+        self._adapter_settings = _AdapterSettings(
+            public_base_url=public_base_url,
+            prefix=prefix,
+            brain_secret=brain_secret,
+            tavus_callback_secret=tavus_callback_secret,
+            anam_llm_id=anam_llm_id,
+            anam_api_key_id=anam_api_key_id,
+            http_client=http_client,
+            dev_mode=dev_mode,
+        )
         self._persona_loader = persona_loader
-        loaded_personas = _read_personas(personas, self._validate_persona)
+        loaded_personas = _read_personas(personas, self._prepare_persona)
         if not loaded_personas and persona_loader is None:
             raise ValueError("personas: at least one persona is required")
         self.personas = {p.name: p for p in loaded_personas}
@@ -255,7 +277,7 @@ class PersonaServer:
         # Always taken after a session lock, never before (lock order: session, then budget).
         self._budget_lock = asyncio.Lock()
         self._last_discovery: datetime | None = None
-        if authorize is None and adapters is None and (anam_api_key or tavus_api_key):
+        if authorize is None and adapters is None and self._available_providers:
             _log.warning(
                 "No authorize hook: anyone who can reach POST /sessions can start paid "
                 "provider sessions. Pass authorize= to require application auth.",
@@ -284,27 +306,15 @@ class PersonaServer:
                 },
             )
         self._brain_keepalive_seconds = brain_keepalive_seconds
-        self._owned_adapters: list[AnamAdapter | TavusAdapter] = []
+        self._owned_adapters: list[_OwnedAdapter] = []
         if adapters is None:
             self._adapters: dict[ProviderName, ProviderAdapter] = {}
-            if anam_api_key and anam_llm_id:
-                anam = AnamAdapter(
-                    anam_api_key, anam_llm_id, http_client, api_key_id=anam_api_key_id
-                )
-                self._adapters["anam"] = anam
-                self._owned_adapters.append(anam)
-            if tavus_api_key:
-                tavus = TavusAdapter(
-                    tavus_api_key,
-                    brain_secret,
-                    tavus_callback_secret,
-                    public_base_url,
-                    prefix,
-                    http_client,
-                    dev_mode,
-                )
-                self._adapters["tavus"] = tavus
-                self._owned_adapters.append(tavus)
+            for name, key in provider_keys.items():
+                if key and (
+                    adapter := _PROVIDERS[name].create_adapter(key, self._adapter_settings)
+                ):
+                    self._adapters[name] = adapter
+                    self._owned_adapters.append(adapter)
         else:
             self._adapters = adapters
         self._locks = _SessionLocks()
@@ -323,31 +333,32 @@ class PersonaServer:
         brain: Brain,
         **kwargs: object,
     ) -> PersonaServer:
-        """Create a server from PERSONA_* and provider environment variables."""
-        settings = env_settings()
-        settings.update(kwargs)  # type: ignore[arg-type]
+        """Create a server from environment variables, overridden by explicit keyword arguments.
+
+        ``PERSONA_PROVIDER_ORDER`` accepts a comma-separated list of provider names.
+        Whitespace around each name is ignored, and empty entries are rejected.
+        """
+        env = env_settings()
+        settings: dict[str, object] = {**env, **kwargs}
         if not settings.get("public_base_url") or not settings.get("brain_secret"):
             raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
+        if "provider_order" not in kwargs and (order := env["provider_order"]) is not None:
+            settings["provider_order"] = _parse_provider_order(order)
         return cls(personas=personas, brain=brain, **settings)  # type: ignore[arg-type]
 
-    def _validate_persona(self, persona: Persona) -> None:
-        _check_persona(persona, self._available_providers)
-        if not self._real_providers:
-            return
-        order = persona.failover.order
-        if "anam" in order and not self._anam_llm_id:
-            raise ValueError("anam_llm_id missing; run ixylor-persona setup")
-        tavus = persona.providers.tavus
-        if "tavus" in order and (tavus is None or not tavus.pal_id):
-            raise ValueError(
-                f"persona {persona.name}: providers.tavus.pal_id missing; run "
-                "ixylor-persona setup and save the printed PAL_ID in the persona config"
-            )
+    def _prepare_persona(self, persona: Persona) -> Persona:
+        resolved = _resolve_order(persona, self._default_order, self._available_providers)
+        if self._real_providers:
+            order = resolved.failover.order
+            assert order is not None
+            for name, spec in _PROVIDERS.items():
+                if name in order:
+                    spec.check_readiness(resolved, self._adapter_settings)
+        return resolved.model_copy(deep=True)
 
     def set_persona(self, persona: Persona | Mapping[str, object]) -> Persona:
         """Validate and register a persona for new sessions, replacing any with the same name."""
-        validated = Persona.model_validate(persona)
-        self._validate_persona(validated)
+        validated = self._prepare_persona(Persona.model_validate(persona))
         self.personas[validated.name] = validated
         return validated
 
@@ -390,7 +401,9 @@ class PersonaServer:
             sid = "ps_" + uuid.uuid4().hex[:26]
             metadata = {**payload.metadata, "auth": auth} if self._authorize else payload.metadata
             token = secrets.token_urlsafe(32)
-            session = Session(sid, persona, persona.failover.order[0], metadata)
+            order = persona.failover.order
+            assert order is not None  # Registration resolves inherited orders.
+            session = Session(sid, persona, order[0], metadata)
             session.client_token_hash = _hash_token(token)
             session.input_mode = payload.input_mode or persona.input.mode
             session.status = "starting"
@@ -404,7 +417,7 @@ class PersonaServer:
                 self._log("session.created", session)
                 failures: list[dict[str, str]] = []
                 try:
-                    for provider in persona.failover.order:
+                    for provider in order:
                         try:
                             grant = await self._start(session, provider)
                         except _BudgetExceededError:
@@ -457,7 +470,8 @@ class PersonaServer:
                     return {**session.grants[payload.from_provider].__dict__, "client_token": token}
                 if session.provider != payload.from_provider:
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
-                order: list[ProviderName] = session.persona.failover.order
+                order = session.persona.failover.order
+                assert order is not None
                 index = order.index(session.provider)
                 remaining = order[index + 1 :]
                 if payload.reason == "manual" and not remaining:
@@ -881,6 +895,7 @@ class PersonaServer:
         attempt.provider_session_id = credentials.get("conversation_id")
         attempt.started_at = self._clock()
         order = session.persona.failover.order
+        assert order is not None
         grant = SessionGrant(
             session.id,
             session.persona.name,
@@ -1008,16 +1023,12 @@ class PersonaServer:
 
     @staticmethod
     def _ptt_config(persona: Persona) -> dict[str, object]:
-        """Return provider tuning for push-to-talk."""
-        ptt: dict[str, object] = {}
-        if "anam" in persona.failover.order:
-            # Both camelCase voiceDetectionOptions sets; the browser sends the one for the
-            # current mode through Anam's persona_config data message.
-            cfg = persona.providers.anam
-            ptt["anam"] = voice_detection_sets(cfg.voice_detection if cfg else None)
-        if "tavus" in persona.failover.order:
-            ptt["tavus"] = {"participant_pause_sensitivity": "high"}
-        return ptt
+        """Return push-to-talk tuning for the providers in the resolved order."""
+        order = persona.failover.order
+        assert order is not None
+        return {
+            name: spec.ptt_config(persona) for name, spec in _PROVIDERS.items() if name in order
+        }
 
     async def _stop_current(self, session: Session, reason: str) -> None:
         """Request a confirmed stop of the current attempt; never blocks on provider outages."""

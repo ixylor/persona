@@ -2,8 +2,6 @@ import { Api } from './api';
 import type { InputMode } from './turn';
 import type { SessionGrant } from './api';
 import type { AdapterFactory } from './adapters/types';
-import { AnamAdapter } from './adapters/anam';
-import { TavusAdapter } from './adapters/tavus';
 import { DeviceManager } from './media';
 import type { MediaPermissions } from './media';
 import { PersonaSession } from './session';
@@ -12,7 +10,7 @@ import type { Clock } from './timers';
 import { PersonaError } from './errors';
 import { createLogger } from './logger';
 import type { Logger } from './logger';
-import type { ProviderName } from './providers';
+import { defaultAdapterFactories, type ProviderName } from './providers';
 
 function aborted(): PersonaError {
   return new PersonaError('aborted', 'Connection was aborted');
@@ -61,10 +59,8 @@ export class PersonaClient {
     );
     this.clock = options.clock ?? browserClock;
     this.logger = options.logger ?? createLogger(options.debug);
-    // The adapter registry: one entry per provider, looked up by the grant's provider name.
     this.factories = {
-      anam: () => new AnamAdapter(undefined, this.logger),
-      tavus: () => new TavusAdapter(undefined, this.logger),
+      ...defaultAdapterFactories(this.logger),
       ...options.adapterFactories,
     };
   }

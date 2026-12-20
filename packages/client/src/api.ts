@@ -1,5 +1,5 @@
 import { PersonaError } from './errors';
-import { CREDENTIAL_FIELDS, isProviderName } from './providers';
+import { PROVIDER_REGISTRY, isProviderName } from './providers';
 import type { ProviderName } from './providers';
 import type { InputMode, TurnRequest } from './turn';
 
@@ -76,7 +76,9 @@ function validateGrant(value: unknown): SessionGrant {
   const credentials = value.credentials;
   if (
     credentials.type !== value.provider ||
-    !CREDENTIAL_FIELDS[value.provider].every((field) => typeof credentials[field] === 'string')
+    !PROVIDER_REGISTRY[value.provider].credentialFields.every(
+      (field) => typeof credentials[field] === 'string',
+    )
   )
     throw new PersonaError('invalid_grant', 'Server returned invalid provider credentials');
   const config = value.client_config;

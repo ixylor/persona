@@ -24,7 +24,9 @@ def unset_pal(monkeypatch: pytest.MonkeyPatch) -> None:
     personas = load_personas(FIXTURES)
     assert personas[0].providers.tavus is not None
     personas[0].providers.tavus.pal_id = None
-    monkeypatch.setattr("ixylor_persona.cli.load_personas", lambda _: personas)
+    monkeypatch.setattr(
+        "ixylor_persona.cli._read_personas", lambda _, resolve: [resolve(p) for p in personas]
+    )
 
 
 @pytest.mark.asyncio

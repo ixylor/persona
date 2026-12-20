@@ -1,20 +1,38 @@
-/**
- * The one list of avatar providers the browser client knows. Every other module (grant
- * validation, adapter registry, manual switch targets, React) derives from it, so adding a
- * provider is a change here plus its adapter, never a new binary `anam ? … : …` branch.
- * Wire values are unchanged ("anam", "tavus").
- */
-export const PROVIDER_NAMES = ['anam', 'tavus'] as const;
+import { AnamAdapter } from './adapters/anam';
+import { TavusAdapter } from './adapters/tavus';
+import type { AdapterFactory, ClientAdapter } from './adapters/types';
+import type { Logger } from './logger';
+
+/** Built-in providers, with their required credential fields and default adapters. */
+export const PROVIDER_REGISTRY = {
+  anam: {
+    credentialFields: ['session_token'],
+    createAdapter: (logger: Logger) => new AnamAdapter(undefined, logger),
+  },
+  tavus: {
+    credentialFields: ['conversation_id', 'room_url', 'meeting_token'],
+    createAdapter: (logger: Logger) => new TavusAdapter(undefined, logger),
+  },
+} satisfies Record<
+  string,
+  { credentialFields: readonly string[]; createAdapter: (logger: Logger) => ClientAdapter }
+>;
+
 /** A provider wire name. */
-export type ProviderName = (typeof PROVIDER_NAMES)[number];
-/**
- * String fields each provider's grant credentials must carry (besides `type`, which equals
- * the provider name). Internal: used by grant validation.
- */
-export const CREDENTIAL_FIELDS: Readonly<Record<ProviderName, readonly string[]>> = {
-  anam: ['session_token'],
-  tavus: ['conversation_id', 'room_url', 'meeting_token'],
-};
+export type ProviderName = keyof typeof PROVIDER_REGISTRY;
+/** The wire names in registry order. */
+export const PROVIDER_NAMES: readonly ProviderName[] = Object.keys(
+  PROVIDER_REGISTRY,
+) as ProviderName[];
+
+/** Bind the client logger while deferring adapter creation until a provider is selected. */
+export function defaultAdapterFactories(
+  logger: Logger,
+): Partial<Record<ProviderName, AdapterFactory>> {
+  return Object.fromEntries(
+    PROVIDER_NAMES.map((name) => [name, () => PROVIDER_REGISTRY[name].createAdapter(logger)]),
+  );
+}
 /** True when `value` is one of {@link PROVIDER_NAMES}. */
 export function isProviderName(value: unknown): value is ProviderName {
   return typeof value === 'string' && (PROVIDER_NAMES as readonly string[]).includes(value);

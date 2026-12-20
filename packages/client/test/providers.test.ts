@@ -7,16 +7,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeAdapter, PersonaClient } from '../src';
 import type { AdapterFactory, PersonaSession, ProviderName, SessionGrant } from '../src';
-import { PROVIDER_NAMES } from '../src/providers';
+import { AnamAdapter } from '../src/adapters/anam';
+import { TavusAdapter } from '../src/adapters/tavus';
+import { PROVIDER_NAMES, defaultAdapterFactories } from '../src/providers';
 
-vi.mock('../src/providers', () => {
+vi.mock('../src/providers', async (importOriginal) => {
+  const registry = await importOriginal<typeof import('../src/providers')>();
   const names = ['anam', 'tavus', 'synthetic'] as const;
   return {
+    ...registry,
     PROVIDER_NAMES: names,
-    CREDENTIAL_FIELDS: {
-      anam: ['session_token'],
-      tavus: ['conversation_id', 'room_url', 'meeting_token'],
-      synthetic: ['ticket'],
+    PROVIDER_REGISTRY: {
+      ...registry.PROVIDER_REGISTRY,
+      synthetic: { credentialFields: ['ticket'] },
     },
     isProviderName: (value: unknown) =>
       typeof value === 'string' && (names as readonly string[]).includes(value),
@@ -94,6 +97,12 @@ function client(factories: Record<string, AdapterFactory>): PersonaClient {
 }
 
 describe('R18: provider names come from one module', () => {
+  it('constructs the default adapter registered for each built-in provider', () => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const factories = defaultAdapterFactories(logger);
+    expect(factories.anam?.()).toBeInstanceOf(AnamAdapter);
+    expect(factories.tavus?.()).toBeInstanceOf(TavusAdapter);
+  });
   it('knows the third provider only through the mocked list', () => {
     expect(PROVIDER_NAMES).toContain('synthetic');
   });

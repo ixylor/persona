@@ -199,6 +199,10 @@ Not using React? `@ixylor/persona` exposes the same features through `PersonaCli
 
 ## Configuration
 
+`failover.order` is optional. If omitted, the persona inherits `PersonaServer(provider_order=...)`,
+or `PERSONA_PROVIDER_ORDER=tavus,anam` when using `PersonaServer.from_env`. The built-in default tries Anam
+before Tavus. Inherited orders keep only providers configured on both the server and the persona.
+
 Environment variables used by the server (see [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example)):
 
 | Variable                        | Purpose                                                 |

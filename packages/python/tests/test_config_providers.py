@@ -1,16 +1,27 @@
 """Configuration and REST adapter behavior."""
 
 from pathlib import Path
+from typing import get_type_hints
 
 import httpx
 import pytest
 from pydantic import ValidationError
 
 from ixylor_persona.config import Persona, env_settings, load_personas
+from ixylor_persona.models import Session
 from ixylor_persona.providers.anam import AnamAdapter
+from ixylor_persona.providers.base import ProviderAdapter
 from ixylor_persona.providers.tavus import TavusAdapter
 
 FIXTURES = Path(__file__).parent / "personas"
+
+
+def test_provider_adapter_start_type_hints_are_resolvable() -> None:
+    assert get_type_hints(ProviderAdapter.start) == {
+        "session": Session,
+        "persona": Persona,
+        "return": dict[str, str],
+    }
 
 
 def persona_data() -> dict[str, object]:

@@ -7,14 +7,16 @@ import os
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import yaml
 from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
-ProviderName = Literal["anam", "tavus"]
-SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = ("anam", "tavus")
-"""Every built-in provider, in one place; other modules import it instead of repeating names."""
+from .providers.registry import _PROVIDERS, _ProviderName
+
+ProviderName = _ProviderName
+SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = tuple(_PROVIDERS)
+"""Every built-in provider, in registry order."""
 
 VoiceVendor = Literal["elevenlabs", "cartesia", "fish"]
 ParityIssue = tuple[Literal["error", "warning"], str]
@@ -26,7 +28,8 @@ _MAX_SESSION_SECONDS = 3600
 class Failover(BaseModel):
     """Ordered provider policy."""
 
-    order: list[ProviderName]
+    order: list[ProviderName] | None = None
+    """Explicit provider order, or ``None`` to inherit the server order at registration."""
     start_timeout_ms: int = Field(default=15000, ge=1000, le=120_000)
     media_stall_ms: int = Field(default=8000, ge=1000, le=60_000)
     return_to_primary: Literal[False] = False
@@ -133,32 +136,68 @@ class Persona(BaseModel):
     def validate_policy(self) -> Persona:
         """Reject invalid provider order and camera policy."""
         order = self.failover.order
+        if order is None:
+            if not any(getattr(self.providers, name) is not None for name in SUPPORTED_PROVIDERS):
+                raise ValueError("providers: configure at least one provider")
+        else:
+            self._validate_order(order)
+        return self
+
+    def _validate_order(self, order: list[ProviderName]) -> None:
         if not 1 <= len(order) <= 3 or len(set(order)) != len(order):
             raise ValueError("failover.order must contain 1..3 unique providers")
         for name in order:
             if getattr(self.providers, name) is None:
                 raise ValueError(f"providers.{name} required by failover.order")
-        if (
-            self.input.camera_to_provider
-            and "tavus" in order
-            and (self.providers.tavus is None or self.providers.tavus.perception == "off")
-        ):
-            raise ValueError("input.camera_to_provider requires tavus.perception")
-        return self
+        for name in order:
+            if check := _PROVIDERS[name].check_policy:
+                check(self)
 
 
 def load_personas(
     source: str | Path | Sequence[Persona | Mapping[str, object]],
     *,
     available: set[str] | None = None,
+    provider_order: Sequence[str] | None = None,
 ) -> list[Persona]:
-    """Load personas from JSON or YAML files, model instances, or mappings."""
-    return _read_personas(source, lambda persona: _check_persona(persona, available))
+    """Load personas from JSON or YAML files, model instances, or mappings.
+
+    Resolve missing orders from ``provider_order`` (built-in registry order by default),
+    using only providers with a persona block and, when supplied, present in ``available``.
+    An explicit persona order must use available providers.
+    """
+    default_order = _validate_provider_order(provider_order, available)
+    return _read_personas(source, lambda persona: _resolve_order(persona, default_order, available))
+
+
+def _validate_provider_order(
+    order: Sequence[str] | None, available: set[str] | None
+) -> tuple[ProviderName, ...]:
+    if order is None:
+        return tuple(name for name in SUPPORTED_PROVIDERS if available is None or name in available)
+    if not isinstance(order, Sequence) or isinstance(order, str):
+        # Use the same configuration error for invalid shapes and invalid values.
+        raise ValueError("provider_order: expected 1..3 unique providers in a sequence")  # noqa: TRY004
+    if not all(isinstance(name, str) for name in order):
+        raise ValueError("provider_order: entries must be strings")
+    if not 1 <= len(order) <= 3 or len(set(order)) != len(order):
+        raise ValueError("provider_order: expected 1..3 unique providers")
+    validated: list[ProviderName] = []
+    for name in order:
+        if name not in _PROVIDERS:
+            raise ValueError(f"provider_order: unknown provider {name!r}")
+        provider = cast(ProviderName, name)  # Membership above narrows to a registry key.
+        if available is not None and provider not in available:
+            raise ValueError(
+                f"provider_order: {name} is not configured (set {_PROVIDERS[provider].key_env})"
+            )
+        validated.append(provider)
+    return tuple(validated)
 
 
 def _read_personas(
     source: str | Path | Sequence[Persona | Mapping[str, object]],
-    check: Callable[[Persona], None],
+    resolve: Callable[[Persona], Persona],
 ) -> list[Persona]:
     if isinstance(source, (str, Path)):
         path = Path(source)
@@ -184,7 +223,7 @@ def _read_personas(
             persona = value if isinstance(value, Persona) else Persona.model_validate(value)
             if persona.name in names:
                 raise ValueError(f"name: duplicate persona {persona.name}")
-            check(persona)
+            persona = resolve(persona)
         except ValueError as exc:
             raise ValueError(f"{location}: {exc}") from exc
         names.add(persona.name)
@@ -205,14 +244,30 @@ def _read_persona_file(file: Path) -> list[tuple[object, str]]:
     return [(data, str(file))]
 
 
-def _check_persona(persona: Persona, available: set[str] | None) -> None:
-    for name in persona.failover.order:
+def _resolve_order(
+    persona: Persona, default_order: Sequence[ProviderName], available: set[str] | None
+) -> Persona:
+    order = persona.failover.order
+    if order is None:
+        order = [name for name in default_order if getattr(persona.providers, name) is not None]
+        if not order:
+            providers = ", ".join(default_order)
+            raise ValueError(
+                f"failover.order: none of the server's providers ({providers}) "
+                "is configured in this persona"
+            )
+        failover = persona.failover.model_copy(update={"order": order})
+        persona = persona.model_copy(update={"failover": failover})
+        # model_copy bypasses validation, including camera policy against the effective order.
+        persona._validate_order(order)
+    for name in order:
         if available is not None and name not in available:
             raise ValueError(f"failover.order: missing server key for {name}")
     # Without a declared source voice nothing can be compared; `setup` reports that case.
     declared = persona.providers.anam and persona.providers.anam.voice_source
     for _, message in voice_parity_issues(persona) if declared else []:
         warnings.warn(message, stacklevel=3)
+    return persona
 
 
 def voice_parity_issues(persona: Persona) -> list[ParityIssue]:
@@ -226,7 +281,13 @@ def voice_parity_issues(persona: Persona) -> list[ParityIssue]:
     anam = persona.providers.anam
     tavus = persona.providers.tavus
     order = persona.failover.order
-    if anam is None or tavus is None or "anam" not in order or "tavus" not in order:
+    if (
+        order is None
+        or anam is None
+        or tavus is None
+        or "anam" not in order
+        or "tavus" not in order
+    ):
         return []
     source = anam.voice_source
     if source is None:
@@ -247,11 +308,18 @@ def env_settings() -> dict[str, str | None]:
         key: os.environ.get(env)
         for key, env in {
             "public_base_url": "PERSONA_PUBLIC_BASE_URL",
-            "anam_api_key": "ANAM_API_KEY",
-            "tavus_api_key": "TAVUS_API_KEY",
+            **{spec.key_setting: spec.key_env for spec in _PROVIDERS.values()},
+            "provider_order": "PERSONA_PROVIDER_ORDER",
             "brain_secret": "PERSONA_BRAIN_SECRET",
             "tavus_callback_secret": "PERSONA_TAVUS_CALLBACK_SECRET",
             "anam_llm_id": "ANAM_LLM_ID",
             "anam_api_key_id": "ANAM_API_KEY_ID",
         }.items()
     }
+
+
+def _parse_provider_order(value: str) -> list[str]:
+    order = [entry.strip() for entry in value.split(",")]
+    if not all(order):
+        raise ValueError("provider_order: empty entry in PERSONA_PROVIDER_ORDER")
+    return order
