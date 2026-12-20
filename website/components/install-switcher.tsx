@@ -33,9 +33,15 @@ export function InstallSwitcher() {
             )}
           >
             {item.label}
+            <span className="sr-only"> ({item.side})</span>
           </button>
         ))}
       </div>
+      <p className="px-4 pt-2 text-xs text-ink-muted">
+        {current.side === 'backend'
+          ? 'Backend · on your Python server'
+          : 'Frontend · in your browser app'}
+      </p>
       <div role="tabpanel" className="flex items-center justify-between gap-3 py-2 pr-2 pl-4">
         <code className="overflow-x-auto font-mono text-sm whitespace-nowrap">
           <span className="text-copper select-none">$ </span>

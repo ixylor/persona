@@ -1,22 +1,26 @@
 import {
   ArrowRight,
   BookOpen,
+  Code2,
   Gauge,
   HeartPulse,
   KeyRound,
   Radar,
   RotateCcw,
   ShieldCheck,
+  Shuffle,
   TimerOff,
 } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { BrandIcon, type BrandName } from '@/components/brand-icon';
 import { BundleDiagram } from '@/components/bundle-diagram';
+import { CodeBlock } from '@/components/code-block';
 import { CodeTour } from '@/components/code-tour';
 import { HeroCall } from '@/components/hero-call';
 import { InstallSwitcher } from '@/components/install-switcher';
 import { site } from '@/lib/site';
+import { brainSnippets } from '@/lib/snippets';
 
 const steps = [
   {
@@ -29,7 +33,7 @@ const steps = [
   },
   {
     title: 'The provider asks your brain',
-    body: 'Anam and Tavus both call one OpenAI-compatible endpoint on your server. Your async generator streams tokens and the avatar speaks them.',
+    body: 'Anam and Tavus both call one OpenAI-compatible endpoint on your server. Your own async generator, or the built-in Azure OpenAI, Claude and Gemini chain, streams tokens and the avatar speaks them.',
   },
   {
     title: 'A broken call moves on',
@@ -74,30 +78,46 @@ const safety = [
   },
 ];
 
-const packages: { name: string; href: string; registry: string; icon: BrandName; body: string }[] =
-  [
-    {
-      name: 'ixylor-persona',
-      href: site.pypi,
-      registry: 'PyPI',
-      icon: 'pypi',
-      body: 'FastAPI server SDK: personas, sessions, brain endpoint, failover, webhooks, CLI.',
-    },
-    {
-      name: '@ixylor/persona',
-      href: site.npmClient,
-      registry: 'npm',
-      icon: 'npm',
-      body: 'Framework-agnostic browser client: adapters, failover, devices, push to talk.',
-    },
-    {
-      name: '@ixylor/persona-react',
-      href: site.npmReact,
-      registry: 'npm',
-      icon: 'npm',
-      body: 'React hooks and the themable, accessible <PersonaRoom/>.',
-    },
-  ];
+const packages: {
+  name: string;
+  href: string;
+  registry: string;
+  icon: BrandName;
+  side: 'Backend' | 'Frontend';
+  body: string;
+}[] = [
+  {
+    name: 'ixylor-persona',
+    href: site.pypi,
+    registry: 'PyPI',
+    icon: 'pypi',
+    side: 'Backend',
+    body: 'FastAPI server SDK: personas, sessions, brain endpoint, built-in LLMs, failover, webhooks, CLI.',
+  },
+  {
+    name: '@ixylor/persona',
+    href: site.npmClient,
+    registry: 'npm',
+    icon: 'npm',
+    side: 'Frontend',
+    body: 'Framework-agnostic browser client: adapters, failover, devices, push to talk.',
+  },
+  {
+    name: '@ixylor/persona-react',
+    href: site.npmReact,
+    registry: 'npm',
+    icon: 'npm',
+    side: 'Frontend',
+    body: 'React hooks and the themable, accessible <PersonaRoom/>.',
+  },
+];
+
+const llmFailures = [
+  'Connection error or 5xx',
+  'No first word in time',
+  'Refusal',
+  'Content filter',
+];
 
 const stack: { name: string; icon: BrandName }[] = [
   { name: 'Python', icon: 'python' },
@@ -124,7 +144,7 @@ export default function Home() {
           aria-hidden="true"
         />
         <div className="relative mx-auto grid max-w-7xl items-center gap-14 px-5 py-16 sm:px-8 lg:grid-cols-[1.05fr_1fr] lg:py-24">
-          <div>
+          <div className="min-w-0">
             <a
               href={site.releases}
               target="_blank"
@@ -134,7 +154,7 @@ export default function Home() {
               <span className="rounded-full bg-copper px-1.5 py-0.5 font-semibold text-ink-deep">
                 v{site.version}
               </span>
-              JSON personas, personas from code, safer kill-all
+              Built-in Azure OpenAI, Claude and Gemini with LLM fallback
             </a>
             <h1 className="mt-6 font-display text-[clamp(2.75rem,6.2vw,5.25rem)] leading-[0.95] font-extrabold tracking-[-0.045em] [font-stretch:92%]">
               Talking avatars that don’t drop the call.
@@ -165,7 +185,7 @@ export default function Home() {
               </a>
             </div>
           </div>
-          <div className="flex justify-center lg:justify-end">
+          <div className="flex min-w-0 justify-center lg:justify-end">
             <HeroCall videos={heroVideos} />
           </div>
         </div>
@@ -266,6 +286,83 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Brain: custom or built-in */}
+      <section id="brain" className="mx-auto max-w-7xl px-5 py-20 sm:px-8 lg:py-28">
+        <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr] lg:items-end">
+          <h2 className="font-display text-[clamp(2rem,4vw,3.25rem)] leading-[1.02] font-extrabold tracking-[-0.035em]">
+            Bring your own brain, or use ours.
+          </h2>
+          <p className="max-w-xl text-lg leading-8 text-muted-foreground">
+            The avatar speaks whatever your server streams. Write that logic yourself, or point the
+            SDK at hosted LLMs and let it fall back from one to the next. Both run on your backend,
+            and your keys never reach the browser.
+          </p>
+        </div>
+        <div className="mt-14 grid gap-6 lg:grid-cols-2">
+          <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-6 sm:p-8">
+            <span className="flex items-center gap-2 text-sm font-semibold text-copper">
+              <Code2 className="size-5" aria-hidden="true" /> Custom brain
+            </span>
+            <h3 className="mt-3 font-display text-2xl font-bold tracking-tight">
+              Any LLM, agent or RAG pipeline
+            </h3>
+            <p className="mt-3 leading-7 text-muted-foreground">
+              One async Python generator. You get the persona prompt and the SDK-owned history, and
+              you yield text. Tools, retrieval and your own guardrails stay in your code.
+            </p>
+            <CodeBlock
+              code={brainSnippets.custom}
+              lang="python"
+              title="app.py · backend"
+              className="mt-6"
+            />
+            <Link
+              href="/docs/brain"
+              className="mt-6 inline-flex items-center gap-1.5 self-start font-semibold underline decoration-copper underline-offset-4"
+            >
+              Write your brain <ArrowRight className="size-4" aria-hidden="true" />
+            </Link>
+          </div>
+          <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-6 sm:p-8">
+            <span className="flex items-center gap-2 text-sm font-semibold text-copper">
+              <Shuffle className="size-5" aria-hidden="true" /> Built-in LLMs with fallback
+            </span>
+            <h3 className="mt-3 font-display text-2xl font-bold tracking-tight">
+              Azure OpenAI, Claude and Gemini
+            </h3>
+            <p className="mt-3 leading-7 text-muted-foreground">
+              No brain code. Set the order in one environment variable. The first words are held
+              back for a moment, so a failed reply is replaced before the avatar speaks.
+            </p>
+            <CodeBlock
+              code={brainSnippets.builtin}
+              lang="python"
+              title="app.py · backend"
+              className="mt-6"
+            />
+            <ul
+              className="mt-6 flex flex-wrap gap-2"
+              aria-label="Failures that move to the next LLM"
+            >
+              {llmFailures.map((failure) => (
+                <li
+                  key={failure}
+                  className="rounded-full border border-dashed px-3 py-1 text-sm text-muted-foreground"
+                >
+                  {failure}
+                </li>
+              ))}
+            </ul>
+            <Link
+              href="/docs/llm-fallback"
+              className="mt-6 inline-flex items-center gap-1.5 self-start font-semibold underline decoration-copper underline-offset-4"
+            >
+              Set up LLM fallback <ArrowRight className="size-4" aria-hidden="true" />
+            </Link>
+          </div>
+        </div>
+      </section>
+
       {/* Failover + cost safety */}
       <section className="mx-auto max-w-7xl px-5 py-20 sm:px-8 lg:py-28">
         <div className="grid items-center gap-12 lg:grid-cols-2">
@@ -311,6 +408,10 @@ export default function Home() {
           <h2 className="font-display text-[clamp(2rem,4vw,3rem)] font-extrabold tracking-[-0.035em]">
             Three packages, one release.
           </h2>
+          <p className="mt-4 max-w-2xl text-lg leading-8 text-muted-foreground">
+            One backend package for your Python server, and two frontend packages for the browser.
+            Install each where it runs.
+          </p>
           <div className="mt-10 grid gap-4 lg:grid-cols-3">
             {packages.map((pkg) => (
               <a
@@ -322,6 +423,15 @@ export default function Home() {
               >
                 <span className="flex items-center gap-2 text-sm text-muted-foreground">
                   <BrandIcon name={pkg.icon} brand size={18} /> {pkg.registry}
+                  <span
+                    className={
+                      pkg.side === 'Backend'
+                        ? 'ml-auto rounded-full border border-copper/50 bg-copper/10 px-2.5 py-0.5 text-xs font-semibold text-foreground'
+                        : 'ml-auto rounded-full border border-ink/25 bg-ink/5 px-2.5 py-0.5 text-xs font-semibold text-foreground dark:border-skin/30 dark:bg-skin/5'
+                    }
+                  >
+                    {pkg.side}
+                  </span>
                 </span>
                 <span className="mt-3 block font-mono text-lg font-semibold">{pkg.name}</span>
                 <span className="mt-2 block leading-7 text-muted-foreground">{pkg.body}</span>

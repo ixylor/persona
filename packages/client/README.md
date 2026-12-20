@@ -49,24 +49,31 @@ short-lived session credentials.
 
 ## How it works
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant B as Browser<br/>(@ixylor/persona)
-    participant S as Your server<br/>(ixylor-persona)
-    participant P as Provider<br/>(Anam or Tavus)
-    B->>S: POST /sessions {persona}
-    S->>P: start a capped provider session (server-side API key)
-    S-->>B: short-lived grant + per-session token
-    B->>P: connect directly over WebRTC (video, audio, mic)
-    P->>S: POST /brain/chat/completions (brain secret)
-    S-->>P: your brain streams the reply
-    P-->>B: the avatar speaks it
-    loop every 10 s
-        B->>S: heartbeat
-    end
-    B->>S: end / failover / page close
-    S->>P: stop the provider session
+```text
+ Browser                       Your server                    Provider
+ @ixylor/persona               ixylor-persona                 Anam or Tavus
+    |                              |                              |
+    |  1. POST /sessions           |                              |
+    |----------------------------->|  2. start a capped session   |
+    |                              |     (server-side API key)    |
+    |                              |----------------------------->|
+    |  3. short-lived grant        |                              |
+    |     + per-session token      |                              |
+    |<-----------------------------|                              |
+    |  4. video, audio and mic over the provider's WebRTC         |
+    |<===========================================================>|
+    |                              |  5. POST /brain/...          |
+    |                              |     (brain secret)           |
+    |                              |<-----------------------------|
+    |                              |  6. your brain (or the       |
+    |                              |     built-in LLMs) streams   |
+    |                              |----------------------------->|
+    |  7. the avatar speaks the reply                             |
+    |<------------------------------------------------------------|
+    |  heartbeat every 10 s        |                              |
+    |----------------------------->|                              |
+    |  end, failover or tab close  |  stop the provider session   |
+    |----------------------------->|----------------------------->|
 ```
 
 1. **The browser asks your server for a session.** Your server checks your `authorize` hook and the concurrency
@@ -177,7 +184,8 @@ ixylor-persona setup --personas ./personas --public-base-url https://your-public
 
 Save the printed `ANAM_LLM_ID` in your environment and each Tavus `pal_id` in its persona (`providers.tavus.pal_id`). Providers call your
 brain endpoint over the internet, so in development expose the server with a tunnel and re-run
-`setup --replace` whenever the URL or the brain secret changes (without it, existing resources are kept).
+`setup --replace` whenever the URL or the brain secret changes to update registered resources in place.
+Setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any new IDs it prints.
 
 ### 4. Browser
 
@@ -198,6 +206,10 @@ Not using React? `@ixylor/persona` exposes the same features through `PersonaCli
 [npm page](https://www.npmjs.com/package/@ixylor/persona).
 
 ## Configuration
+
+`failover.order` is optional. If omitted, the persona inherits `PersonaServer(provider_order=...)`,
+or `PERSONA_PROVIDER_ORDER=tavus,anam` when using `PersonaServer.from_env`. The built-in default tries Anam
+before Tavus. Inherited orders keep only providers configured on both the server and the persona.
 
 Environment variables used by the server (see [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example)):
 

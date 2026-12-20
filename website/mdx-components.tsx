@@ -3,6 +3,7 @@ import Link from 'next/link';
 import type { ComponentProps } from 'react';
 import { Callout } from '@/components/callout';
 import { MdxPre } from '@/components/mdx-pre';
+import { SideBadge } from '@/components/side-badge';
 
 function Anchor({ href = '', ...props }: ComponentProps<'a'>) {
   if (href.startsWith('/') || href.startsWith('#')) return <Link href={href} {...props} />;
@@ -18,6 +19,7 @@ const components: MDXComponents = {
     </div>
   ),
   Callout,
+  SideBadge,
 };
 
 /** Components MDX pages render with (required by @next/mdx in the App Router). */

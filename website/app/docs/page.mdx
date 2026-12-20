@@ -5,6 +5,8 @@ export const metadata = {
 
 # Introduction
 
+<SideBadge side={['backend', 'frontend']} />
+
 Ixylor Persona runs real-time conversations with talking avatars on **Anam** and **Tavus**, with
 **your own LLM** writing every reply. If one provider fails, the conversation moves to the next one in
 the same room, and the transcript, input mode and devices come along.
@@ -19,10 +21,17 @@ the same room, and the transcript, input mode and devices come along.
 | `@ixylor/persona`       | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
 | `@ixylor/persona-react` | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
 
-```sh title="Install"
+The backend and the frontend are installed separately, each in its own project.
+
+```sh title="Backend · Python server (FastAPI)"
 pip install ixylor-persona
+```
+
+```sh title="Frontend · browser app (React)"
 npm install @ixylor/persona @ixylor/persona-react
 ```
+
+Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI, Claude or Gemini for you, add the matching backend extra, such as `pip install 'ixylor-persona[azure]'`. See [Built-in LLMs and fallback](/docs/llm-fallback).
 
 <Callout kind="cost">
   Provider sessions are billed by the minute. Every session the SDK starts has a hard length cap and
@@ -34,3 +43,4 @@ npm install @ixylor/persona @ixylor/persona-react
 - [Quick start](/docs/quick-start): a working room in about ten minutes.
 - [How it works](/docs/how-it-works): the request flow, step by step.
 - [Your brain](/docs/brain): plug in any LLM that can stream tokens.
+- [Built-in LLMs and fallback](/docs/llm-fallback): Azure OpenAI, Claude or Gemini with automatic fallback.
