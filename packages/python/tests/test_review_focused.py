@@ -105,6 +105,11 @@ async def test_stopped_anam_attempt_fetches_transcript_in_background(action: str
         yield "ok"
 
     with respx.mock:
+        for resource in ("avatars/a1", "voices/v1"):
+            respx.get(f"https://api.anam.ai/v1/{resource}").respond(json={})
+        respx.get("https://api.anam.ai/v1/llms/llm").respond(
+            json={"urls": [{"url": "https://host/persona/brain"}]}
+        )
         respx.post("https://api.anam.ai/v1/auth/session-token").mock(
             return_value=httpx.Response(200, json={"sessionToken": "tok"})
         )
@@ -448,6 +453,11 @@ async def test_anam_429_falls_back_to_tavus() -> None:
         yield "ok"
 
     with respx.mock:
+        for resource in ("avatars/a1", "voices/v1"):
+            respx.get(f"https://api.anam.ai/v1/{resource}").respond(json={})
+        respx.get("https://api.anam.ai/v1/llms/llm").respond(
+            json={"urls": [{"url": "https://host/persona/brain"}]}
+        )
         respx.post("https://api.anam.ai/v1/auth/session-token").mock(
             return_value=httpx.Response(429)
         )

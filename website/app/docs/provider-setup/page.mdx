@@ -7,31 +7,34 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
-Run `ixylor-persona setup` before serving real sessions. It reads the persona files and registers the provider resources required by `failover.order`.
+Run `ixylor-persona setup` once per deployment before serving real sessions. Supply `--personas` to check static voice parity and manage any explicit PAL IDs saved in those files.
 
 ## What setup registers
 
 | Provider | Resource                                                                                                                                          | Where to save the ID                                          |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | Anam     | One custom LLM using the OpenAI format, with the `/brain` base URL under the mount prefix and the brain secret.                                   | Set `ANAM_LLM_ID` in the server environment.                  |
-| Tavus    | A full-mode PAL for each Tavus persona. It uses `/brain/v1` for the custom LLM and configures the face, TTS, perception and turn-taking settings. | Set `providers.tavus.pal_id` in that persona's configuration. |
+| Tavus    | One default full-mode PAL using `/brain/v1`, Tavus-managed TTS, perception off and medium turn-taking patience. | Set `TAVUS_PAL_ID` in the server environment. |
 
 Tavus conversation creation separately sets the webhook URL and the callback secret from the running server configuration.
+
+Tavus requires a default face on PAL creation. Set `TAVUS_DEFAULT_FACE_ID` to a face available to your Tavus account, or pass `--personas` to use the first eligible Tavus face in those files. Each session can override the face and greeting. The SDK caches PALs on demand for custom voices and other PAL-level settings. An explicit `providers.tavus.pal_id` takes precedence over the deployment default. [Runtime personas](/docs/runtime-personas) · [Tavus Create PAL](https://docs.tavus.io/api-reference/pals/create-pal)
 
 ## Preview and register
 
 Use the public HTTPS origin of your Python server, without the `/persona` mount prefix. For development, use an HTTPS tunnel to the local FastAPI port. If you changed the mount prefix, pass `--prefix` to setup and use the same value in the server and router mount.
 
 ```sh title="Preview and register provider resources" {1}
-ixylor-persona setup --personas ./personas --public-base-url https://persona.example.com --dry-run
-ixylor-persona setup --personas ./personas --public-base-url https://persona.example.com
+ixylor-persona setup --public-base-url https://persona.example.com --dry-run
+ixylor-persona setup --public-base-url https://persona.example.com
+ixylor-persona check --public-base-url https://persona.example.com
 ```
 
-Dry run validates the URL and voice settings and prints masked registration requests without calling providers. Export `PERSONA_BRAIN_SECRET` and the relevant provider keys before registering. See [CLI](/docs/cli) for the variables each command reads.
+Start the FastAPI app before live setup so the public `/persona/health` route can answer. During initial setup, use the [Quick start](/docs/quick-start#mount-the-server) bootstrap. Setup waits up to 60 seconds for DNS and HTTPS readiness by default. Dry run validates the URL and voice settings and prints masked registration requests without making network calls. Export `PERSONA_BRAIN_SECRET` and the relevant provider keys before registering. Setup verifies SDK ownership before replacing existing resources. Session pre-flight verifies that the Anam LLM uses this deployment's `/brain` URL and that the Tavus PAL uses its `/brain/v1` base URL, including the mount prefix. Save the IDs and restart the app before running `check`. [CLI](/docs/cli)
 
 ## Replace outdated registrations
 
-Setup keeps an existing `ANAM_LLM_ID` or `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace` to update the registered resources in place, then restart the Python app. You can also use `--replace` to update PAL settings such as the TTS voice. If an ID is unset or the provider returns 404 for the update, setup creates a resource and prints a new ID to save.
+Setup keeps an existing `ANAM_LLM_ID`, `TAVUS_PAL_ID` or explicit `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace` to update the registrations in place, then restart the Python app. Pass `--personas` to update an explicit PAL's settings as well. If an ID is unset or the provider returns 404 for an update, setup creates the resource and prints a new ID to save.
 
 ## Private Tavus voices
 
@@ -47,6 +50,7 @@ providers:
 ```
 
 <Callout kind="security">
-  Set the named variable in the process that runs setup. Setup checks that it is set even in dry
-  runs, masks it in previews and sends its value to Tavus only when registering the PAL.
+  Set the named variable in the process that registers the PAL. For on-demand PALs, that is the
+  running FastAPI server. Setup checks the declared variables when you pass `--personas` and masks
+  the values in previews and provider error bodies.
 </Callout>

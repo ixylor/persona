@@ -1,4 +1,4 @@
-import { Api } from './api';
+import { Api, customerGrant, validateCustomerGrant } from './api';
 import type { InputMode } from './turn';
 import type { SessionGrant } from './api';
 import type { AdapterFactory } from './adapters/types';
@@ -45,7 +45,12 @@ export interface PersonaClientOptions {
 }
 /** Options for {@link PersonaClient.connect}. */
 export interface ConnectOptions {
-  persona: string;
+  /** A server-registered persona for the SDK route. */
+  persona?: string;
+  /** JSON from a customer endpoint, validated before any SDK call. */
+  grant?: unknown;
+  /** Request a customer grant after microphone permission. Return a Response or its JSON. */
+  createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
   metadata?: Record<string, unknown>;
   container?: HTMLElement;
   signal?: AbortSignal;
@@ -115,9 +120,30 @@ export class PersonaClient {
   }
   private async connectOnce(options: ConnectOptions): Promise<PersonaSession> {
     const { signal } = options;
-    if (signal?.aborted) throw aborted();
-    const acquired = await this.acquireMicrophone(signal, options.devices?.mic);
-    const creating = this.api.create(options.persona, options.metadata, options.inputMode);
+    const provided = options.grant === undefined ? undefined : validateCustomerGrant(options.grant);
+    const disposeGrant = (late: SessionGrant): void => {
+      void this.api.end(late.session_id, late.client_token).catch((cleanup: unknown) => {
+        this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+      });
+    };
+    let acquired = false;
+    try {
+      if (signal?.aborted) throw aborted();
+      acquired = await this.acquireMicrophone(signal, options.devices?.mic);
+      if (signal?.aborted) throw aborted();
+    } catch (cause) {
+      if (acquired) this.devices.stop();
+      if (provided) disposeGrant(provided);
+      throw cause;
+    }
+    const createSession = options.createSession;
+    const creating = provided
+      ? Promise.resolve(provided)
+      : createSession
+        ? Promise.resolve()
+            .then(() => createSession({ inputMode: options.inputMode }))
+            .then(customerGrant)
+        : this.api.create(options.persona, options.metadata, options.inputMode);
     let grant: SessionGrant;
     try {
       grant = await untilAborted(creating, signal);
@@ -125,11 +151,9 @@ export class PersonaClient {
       if (acquired) this.devices.stop();
       if (signal?.aborted) {
         // The server may still create the session: end it as soon as its id is known.
-        creating
-          .then((late) => this.api.end(late.session_id, late.client_token))
-          .catch((cleanup: unknown) => {
-            this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
-          });
+        creating.then(disposeGrant).catch((cleanup: unknown) => {
+          this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+        });
         throw aborted();
       }
       throw cause;
@@ -144,6 +168,7 @@ export class PersonaClient {
       options.container,
       this.logger,
       options.devices,
+      options.inputMode,
     );
     try {
       options.onSession?.(session);

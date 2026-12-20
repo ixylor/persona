@@ -33,6 +33,16 @@ const tavus: SessionGrant = {
     meeting_token: 'short-lived',
   },
 };
+function currentGrant(grant: SessionGrant) {
+  return {
+    ...grant,
+    session_id: 'ps_' + 'a'.repeat(26),
+    client_token: 'a'.repeat(43),
+    deadline_at: new Date(Date.now() + 900_000).toISOString(),
+    max_session_seconds: 900,
+    client_config: { ...grant.client_config, ptt: {} },
+  };
+}
 const response = (value: unknown, status = 200): Response =>
   ({ ok: status < 400, status, json: () => Promise.resolve(value) }) as Response;
 let fetcher: ReturnType<typeof vi.fn>;
@@ -102,6 +112,127 @@ function directSession(a: FakeAdapter, t = new FakeAdapter(), grant = anam): Per
 }
 
 describe('PersonaClient', () => {
+  it('connects with a customer grant without requesting another grant', async () => {
+    const instance = client().client;
+    const session = await instance.connect({ grant: currentGrant(anam) });
+    await session.end();
+    expect(fetcher).not.toHaveBeenCalledWith('/persona/sessions', expect.anything());
+  });
+
+  it.each([anam, tavus])('starts a delayed $provider customer session muted', async (grant) => {
+    const adapter = new FakeAdapter();
+    const start = adapter.start.bind(adapter);
+    let signalEntered: () => void = () => undefined;
+    let releaseStart: () => void = () => undefined;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    const ready = new Promise<void>((resolve) => {
+      releaseStart = resolve;
+    });
+    vi.spyOn(adapter, 'start').mockImplementation(async (credentials, context) => {
+      await start(credentials, context);
+      signalEntered();
+      await ready;
+    });
+    const instance = client(adapter, adapter).client;
+    const createSession = vi.fn(async () => currentGrant(grant));
+    const connecting = instance.connect({ createSession, inputMode: 'push_to_talk' });
+    await entered;
+    const initial = adapter.contexts[0];
+    releaseStart();
+    const session = await connecting;
+    await session.end();
+
+    expect(createSession).toHaveBeenCalledWith({ inputMode: 'push_to_talk' });
+    expect(initial).toMatchObject({ inputMode: 'push_to_talk', micMuted: true });
+  });
+
+  it('starts a supplied hands-free grant muted when the caller requests push to talk', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({
+      grant: currentGrant(anam),
+      inputMode: 'push_to_talk',
+    });
+    await session.end();
+    expect(a.contexts[0]).toMatchObject({ inputMode: 'push_to_talk', micMuted: true });
+  });
+
+  it.each([undefined, 123, 'too-short', ' '.repeat(43)])(
+    'rejects a customer capability of %s before starting the adapter',
+    async (client_token) => {
+      const { client: instance, a } = client();
+      const result = await instance
+        .connect({ createSession: async () => ({ ...currentGrant(anam), client_token }) })
+        .then(
+          async (session) => {
+            await session.end();
+            return undefined;
+          },
+          (cause: unknown) => cause,
+        );
+      expect(result).toMatchObject({ code: 'invalid_grant' });
+      expect(a.contexts).toHaveLength(0);
+      expect(fetcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { session_id: 'bad-id' },
+    { max_session_seconds: undefined },
+    { deadline_at: undefined },
+    { client_config: anam.client_config },
+  ])('rejects an incomplete current customer grant %j before startup', async (patch) => {
+    const { client: instance, a } = client();
+    const result = await instance.connect({ grant: { ...currentGrant(anam), ...patch } }).then(
+      async (session) => {
+        await session.end();
+        return undefined;
+      },
+      (cause: unknown) => cause,
+    );
+    expect(result).toMatchObject({ code: 'invalid_grant' });
+    expect(a.contexts).toHaveLength(0);
+  });
+
+  it('rejects a malformed customer grant without any requests', async () => {
+    await expect(client().client.connect({ grant: {} })).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('preserves the SDK code in a customer error body passed as a grant', async () => {
+    await expect(
+      client().client.connect({ grant: { detail: { error: 'anam_voice_not_found' } } }),
+    ).rejects.toMatchObject({ code: 'anam_voice_not_found' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('reads the SDK error and status from a failed response from the customer endpoint', async () => {
+    const createSession = vi.fn(
+      async () => new Response(JSON.stringify({ error: 'preflight_unavailable' }), { status: 503 }),
+    );
+    await expect(client().client.connect({ createSession })).rejects.toMatchObject({
+      code: 'preflight_unavailable',
+      status: 503,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('exposes a read-only session id across provider switches', async () => {
+    const instance = client().client;
+    const session = await instance.connect({ persona: 'coach' });
+    try {
+      expect(session.id).toBe(anam.session_id);
+      expect(Reflect.set(session, 'id', 'wrong')).toBe(false);
+      await session.switchProvider('tavus');
+      expect(session.id).toBe(anam.session_id);
+    } finally {
+      await session.end();
+    }
+  });
+
   it('uses the current global fetch with its browser receiver for create, heartbeat and end', async () => {
     const checkReceiver = function (this: unknown, url: string) {
       if (this !== globalThis && this !== undefined) throw new TypeError('Illegal invocation');

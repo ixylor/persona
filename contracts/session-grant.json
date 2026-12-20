@@ -3,6 +3,7 @@
     "_AnamCredentials": {
       "properties": {
         "session_token": {
+          "minLength": 1,
           "title": "Session Token",
           "type": "string"
         },
@@ -67,14 +68,17 @@
     "_TavusCredentials": {
       "properties": {
         "conversation_id": {
+          "minLength": 1,
           "title": "Conversation Id",
           "type": "string"
         },
         "meeting_token": {
+          "minLength": 1,
           "title": "Meeting Token",
           "type": "string"
         },
         "room_url": {
+          "minLength": 1,
           "title": "Room Url",
           "type": "string"
         },
@@ -94,6 +98,7 @@
       "type": "object"
     }
   },
+  "description": "Browser-safe credentials and connection settings for one validated attempt.",
   "properties": {
     "attempt": {
       "title": "Attempt",
@@ -170,6 +175,6 @@
     "deadline_at",
     "client_token"
   ],
-  "title": "_SessionGrant",
+  "title": "SessionGrant",
   "type": "object"
 }

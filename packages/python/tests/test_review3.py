@@ -902,6 +902,7 @@ async def test_setup_prints_parity_warnings(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("setup_dns")
 @respx.mock
 async def test_private_tavus_voice_key_is_read_server_side_and_never_printed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -911,7 +912,7 @@ async def test_private_tavus_voice_key_is_read_server_side_and_never_printed(
     monkeypatch.setenv("MY_ELEVEN_KEY", "voice-secret")
     p = persona(
         failover={"order": ["tavus"]},
-        providers__tavus__pal_id=None,
+        providers__tavus__pal_id="private-pal",
         providers__tavus__tts={
             "engine": "elevenlabs",
             "external_voice_id": "x",
@@ -921,12 +922,27 @@ async def test_private_tavus_voice_key_is_read_server_side_and_never_printed(
     path = write_persona(tmp_path, p)
     await setup(setup_args(path, dry_run=True))  # type: ignore[arg-type]
     assert "voice-secret" not in capsys.readouterr().out
-    route = respx.post("https://tavusapi.com/v2/pals").mock(
+    respx.get("https://host/persona/health").respond(json={"ok": True})
+    respx.post("https://tavusapi.com/v2/pals").respond(json={"pal_id": "deployment"})
+    respx.get("https://tavusapi.com/v2/pals/private-pal").respond(
+        json={
+            "layers": {
+                "llm": {
+                    "model": "ixylor-persona-brain",
+                    "base_url": "https://host/persona/brain/v1",
+                }
+            }
+        }
+    )
+    route = respx.patch("https://tavusapi.com/v2/pals/private-pal").mock(
         return_value=httpx.Response(200, json={"pal_id": "pal"})
     )
     await setup(setup_args(path))  # type: ignore[arg-type]
     sent = json.loads(route.calls[0].request.content)
-    assert sent["layers"]["tts"]["api_key"] == "voice-secret"
+    assert (
+        next(op["value"] for op in sent if op["path"] == "/layers")["tts"]["api_key"]
+        == "voice-secret"
+    )
     assert "voice-secret" not in capsys.readouterr().out
 
 

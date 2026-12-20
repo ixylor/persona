@@ -108,7 +108,7 @@ def test_real_mode_refuses_sessions_without_the_access_key_and_mode(
     assert response.status_code == 401
 
 
-def test_real_mode_takes_the_tavus_pal_from_the_environment(
+def test_example_supports_deployment_pal_on_current_and_standalone_sdk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app import _personas
@@ -116,7 +116,12 @@ def test_real_mode_takes_the_tavus_pal_from_the_environment(
     _real_env(monkeypatch)
     (persona,) = _personas("real")
     assert persona.providers.tavus is not None
-    assert persona.providers.tavus.pal_id == "pal_from_env"
+    assert persona.providers.tavus.pal_id is None
+
+    monkeypatch.setattr("app.env_settings", lambda: {})
+    (legacy,) = _personas("real")
+    assert legacy.providers.tavus is not None
+    assert legacy.providers.tavus.pal_id == "pal_from_env"
 
 
 def test_example_persona_ships_no_account_specific_pal() -> None:

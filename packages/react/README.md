@@ -103,6 +103,12 @@ other apps.
 
 ## Quick start
 
+Build the persona in your authenticated FastAPI endpoint and send the resulting grant to the
+browser. The [Quick start guide](https://ixylor-persona.vercel.app/docs/quick-start) walks through
+deployment, setup and connecting `PersonaRoom` with `createSession`.
+
+## Optional static persona workflow
+
 ### 1. Persona (`personas/coach.json`)
 
 ```json
@@ -145,22 +151,27 @@ server = PersonaServer(personas=[], persona_loader=load_persona, ...)
 Every persona is validated with the same rules, wherever it comes from. Sessions that are already running keep
 the persona they started with.
 
-### 2. Register provider resources (once per public URL)
+### 2. Register provider resources (once per deployment)
 
 Set `ANAM_API_KEY`, `TAVUS_API_KEY`, `PERSONA_PUBLIC_BASE_URL` and separate random values for
 `PERSONA_BRAIN_SECRET` and `PERSONA_TAVUS_CALLBACK_SECRET`. The CLI also reads these values from
-`.env` in the current directory. Use the same HTTPS URL as `PERSONA_PUBLIC_BASE_URL` below.
+`.env` in the current directory. Start FastAPI with a public HTTPS tunnel before registering so the
+CLI can reach `/persona/health`. Use the same HTTPS URL as `PERSONA_PUBLIC_BASE_URL`.
+The [Quick start](https://ixylor-persona.vercel.app/docs/quick-start) shows how to mount health before
+you have provider IDs.
 
 ```sh
 ixylor-persona setup --personas ./personas --public-base-url https://your-public-url --dry-run
 ixylor-persona setup --personas ./personas --public-base-url https://your-public-url
 ```
 
-Save the printed `ANAM_LLM_ID` in your server environment and each printed Tavus `PAL_ID` as
-`providers.tavus.pal_id` in its persona. Providers call your
-brain endpoint over the internet, so in development expose the server with a tunnel and re-run
-`setup --replace` whenever the URL or the brain secret changes to update registered resources in place.
-Setup creates a resource if its ID is unset or the provider returns 404 for the update. Save any new IDs it prints.
+Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` in your server environment. `--personas` is optional.
+Without it, set `TAVUS_DEFAULT_FACE_ID` when creating or replacing the deployment PAL. Explicit
+`providers.tavus.pal_id` values take precedence. Re-run `setup --replace` if the public URL or brain
+secret changes. Setup keeps retrying health readiness for up to `--wait-seconds` (60 by default) and
+reports provider registration failures with a masked error body. After restarting FastAPI, run
+`ixylor-persona check` to verify the deployment. Add `--brain` to make one test call to your primary
+built-in model.
 
 ### 3. Server
 
@@ -186,6 +197,7 @@ server = PersonaServer(
     brain_secret=os.environ["PERSONA_BRAIN_SECRET"],
     tavus_callback_secret=os.environ["PERSONA_TAVUS_CALLBACK_SECRET"],
     anam_llm_id=os.environ["ANAM_LLM_ID"],
+    tavus_pal_id=os.environ["TAVUS_PAL_ID"],
 )
 app = FastAPI(lifespan=server.lifespan)  # runs the watchdog, sweeper and shutdown drain
 app.include_router(server.router, prefix="/persona")
@@ -337,13 +349,28 @@ minutes per session.
 2. Expose port 8000 with an HTTPS tunnel and fill in `.env` next to `app.py` from
    [`.env.example`](https://github.com/ixylor/persona/blob/main/.env.example): the provider keys, the brain and
    webhook secrets, `PERSONA_PUBLIC_BASE_URL` (the tunnel URL) and `PERSONA_DEMO_ACCESS_KEY` (the page asks for it).
-3. Register the provider resources and save the printed ids (`ANAM_LLM_ID`, `TAVUS_PAL_ID`) in `.env`:
+3. Start the server with `PERSONA_MODE=fake` for the first setup so the tunnel can reach health.
+   Register the provider resources and save the printed IDs (`ANAM_LLM_ID`, `TAVUS_PAL_ID`) in `.env`:
    `ixylor-persona setup --personas ./personas --public-base-url https://your-tunnel-url`.
-4. Start the server with `uvicorn app:app --port 8000` and the web app with `npm run dev`, then open
+4. Restart the server in real mode with `uvicorn app:app --port 8000` and start the web app with `npm run dev`, then open
    <http://localhost:3000>.
 5. Afterwards, `ixylor-persona list` should show no open sessions.
 
 Each example's README has the details.
+
+## Runtime personas
+
+In your authenticated endpoint, call `build_persona(prompt=..., anam=AnamSettings(...))`
+with settings from an allow-list or your database. Call
+`await server.create_session(persona, user_id=...)` and return `grant.model_dump(mode="json")`.
+Map `SessionStartError` with `HTTPException(e.http_status, e.to_dict())`. The SDK validates
+the provider order and brain before billable startup. Call
+`await server.validate_persona(persona, check="strict")` to validate a saved draft.
+
+Wire your endpoint to `PersonaRoom` with `createSession={() => fetch(...)}`, or pass a
+successful grant to `client.connect({ grant })`. Keep the SDK router and lifespan mounted.
+The SDK start route still accepts a registered persona name.
+[Runtime personas guide](https://ixylor-persona.vercel.app/docs/runtime-personas)
 
 ## Development
 

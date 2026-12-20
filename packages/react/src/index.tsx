@@ -33,11 +33,18 @@ type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
 /** Session options known before connecting. */
 export interface ConnectOptions {
+  /** Request a customer grant on Start. Return the fetch Response or decoded JSON. */
+  createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
   /** Input mode from the first moment (a push-to-talk mic never opens before a hold). */
   inputMode?: InputMode;
   /** Devices chosen before connecting; empty ids mean the browser default. */
   devices?: { mic?: string; camera?: string; speaker?: string };
 }
+type SessionConnectOptions = ConnectOptions & {
+  persona?: string;
+  metadata?: Record<string, unknown>;
+  container?: HTMLElement;
+};
 /** Drop empty device ids (the "Default" choice). */
 function chosenDevices(devices: ConnectOptions['devices']): ConnectOptions['devices'] {
   if (!devices) return undefined;
@@ -57,7 +64,7 @@ interface ContextValue {
   endedAt: number | null;
   usedProviders: Provider[];
   connect: (
-    persona: string,
+    persona?: string | SessionConnectOptions,
     metadata?: Record<string, unknown>,
     container?: HTMLElement,
     options?: ConnectOptions,
@@ -160,11 +167,18 @@ export function PersonaProvider({
   }, []);
   const connect = useCallback(
     async (
-      persona: string,
+      personaOrOptions?: string | SessionConnectOptions,
       metadata?: Record<string, unknown>,
       container?: HTMLElement,
       options: ConnectOptions = {},
     ) => {
+      const settings =
+        typeof personaOrOptions === 'object'
+          ? personaOrOptions
+          : { ...options, persona: personaOrOptions, metadata, container };
+      const previous = current.current;
+      current.current = null;
+      setSession(null);
       setError(null);
       setTranscript([]);
       setSpeaking(false);
@@ -233,15 +247,18 @@ export function PersonaProvider({
         });
       };
       try {
+        if (previous) await previous.end();
+        if (controller.signal.aborted) return;
         // The core acquires the microphone (and releases it if connecting fails) before it
         // asks the server for a session; the stages are represented locally.
         const next = await owned.connect({
-          persona,
-          metadata,
-          container,
+          persona: settings.persona,
+          metadata: settings.metadata,
+          container: settings.container,
+          createSession: settings.createSession,
           signal: controller.signal,
-          inputMode: options.inputMode,
-          devices: chosenDevices(options.devices),
+          inputMode: settings.inputMode,
+          devices: chosenDevices(settings.devices),
           onSession: attach,
         });
         setTranscript(next.getTranscript());
@@ -349,6 +366,7 @@ export function usePersonaSession() {
   } = useValue();
   return {
     session,
+    sessionId: session?.id ?? null,
     state,
     provider,
     error,
@@ -633,6 +651,7 @@ function readableError(error: PersonaError | null): string {
 /** Accessible default room with startup, live, failover, and ended views. */
 export function PersonaRoom({
   persona,
+  createSession,
   metadata,
   onEnd,
   onError,
@@ -648,7 +667,9 @@ export function PersonaRoom({
   showInterrupt = true,
   initialInputMode,
 }: {
-  persona: string;
+  persona?: string;
+  /** Request a customer grant on Start. Return the fetch Response or decoded JSON. */
+  createSession?: ConnectOptions['createSession'];
   metadata?: Record<string, unknown>;
   onEnd?: () => void;
   onError?: (error: PersonaError) => void;
@@ -769,6 +790,7 @@ export function PersonaRoom({
     setLocalError('');
     act(
       room.connect(persona, metadata, video.current ?? undefined, {
+        createSession,
         inputMode: chosenMode.current,
         devices: devices.selected,
       }),

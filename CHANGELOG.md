@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.0 — 2026-12-20
+
+- Verify that existing provider resources point to this deployment's brain. Pre-flight provisions and verifies the effective Tavus runtime PAL before starting either provider and keeps it fixed for the session.
+- Keep ambiguous Tavus starts reserved until cleanup settles, including decoding failures and disconnects. Compensate any started conversation if saving its grant fails. Store TTL evicts only settled, ended sessions.
+- Revalidate persona snapshots at both start entry points. Public settings constructors and PAL cache failures return sanitized SDK errors. Brain readiness checks each configured entry and strict probes include a user message.
+- Require the current grant contract on customer connections. Pass the chosen input mode to the customer callback and start push-to-talk sessions muted on both providers.
+
+- Build validated runtime personas with `build_persona`, create sessions from your own endpoint with `create_session`, and validate drafts with `validate_persona`. Grants serialize as browser-safe JSON and failures include typed codes and HTTP statuses.
+- Pre-flight checks the whole provider order and brain before billable startup. Strict mode also tests the Tavus face and PAL for free and probes the primary LLM.
+- Connect using a customer grant or fetch one after microphone permission with `createSession`. React clears the previous session ID on reconnect.
+- Setup verifies ownership before replacing resources, rejects conflicting PAL settings, redacts nested credentials and supports Anam-only previews. `check` shares server config validation.
+- Cancelling runtime PAL provisioning releases the conversation reservation. Tavus checks HTTPS before registration, uses the absolute deadline before conversation creation and passes the remaining start budget to the browser.
+- Setup registers one Anam LLM and one Tavus PAL per deployment. `TAVUS_PAL_ID` supplies the default, explicit PAL IDs take precedence, and Tavus voice, perception and turn-taking variants are provisioned on demand with a bounded, optionally persistent cache.
+- Runtime Tavus PALs are reused by exact SDK-generated name after restarts. The 128-entry cache evicts the least recently used ID when full, leaving existing PALs untouched.
+- Setup waits for public DNS and HTTPS health before registering and reports masked provider error bodies with the operation, resource and HTTP status. `ixylor-persona check` validates the deployment without opening a room, and `--brain` probes the primary built-in model once.
+- The browser exposes the read-only `session.id`, and `usePersonaSession()` exposes `sessionId`. The docs now cover runtime choices, `ctx.auth`, the harmless Vite directive warning and the required Azure API version variable.
+
 ## 0.3.1 — 2026-12-20
 
 A patch release that fixes the browser client and hardens cost safety. Upgrade all three packages together.

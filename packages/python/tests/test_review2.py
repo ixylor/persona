@@ -665,12 +665,12 @@ async def test_angle_bracket_text_is_not_stripped_on_anam() -> None:
 
 
 @pytest.mark.asyncio
-async def test_budget_refusal_after_an_ambiguous_first_provider_ends_the_session() -> None:
+async def test_unsettled_first_provider_prevents_fallback_and_ends_the_session() -> None:
     app, server, anam, tavus, _ = build(order=["tavus", "anam"], max_concurrent_sessions=1)
     tavus.start_errors = [AmbiguousStartError("timeout")]
     async with http(app) as c:
         response = await c.post("/persona/sessions", json={"persona": "coach"})
-    assert response.status_code == 429
+    assert response.status_code == 502
     assert anam.counter == 0
     (session,) = await server.store.list_active()
     assert session.status == "ended" and session.needs_cleanup
@@ -793,8 +793,14 @@ async def test_setup_reports_resources_it_keeps(
     monkeypatch.setenv("ANAM_LLM_ID", "llm-old")
     monkeypatch.setenv("ANAM_API_KEY", "ak")
     monkeypatch.setenv("TAVUS_API_KEY", "tk")
+    monkeypatch.setenv("TAVUS_PAL_ID", "deployment-old")
+
+    async def resolve(host: str, port: int) -> None:
+        assert (host, port) == ("host", 443)
+
     with respx.mock:  # any provider request would fail: nothing is registered
-        await setup(_setup_args())  # type: ignore[arg-type]
+        respx.get("https://host/persona/health").respond(json={"ok": True})
+        await setup(_setup_args(), resolve_host=resolve)  # type: ignore[arg-type]
     output = capsys.readouterr().out
     assert "ANAM_LLM_ID=llm-old kept" in output
     assert "coach PAL_ID=p1 kept" in output

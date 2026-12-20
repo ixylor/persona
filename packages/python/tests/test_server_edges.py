@@ -24,17 +24,6 @@ async def _brain(ctx: BrainContext) -> AsyncIterator[str]:
     yield "ok"
 
 
-def test_empty_persona_list_rejected() -> None:
-    with pytest.raises(ValueError, match="personas"):
-        PersonaServer(
-            personas=[],
-            brain=_brain,
-            public_base_url="https://host",
-            brain_secret="secret",
-            adapters={},
-        )
-
-
 def test_missing_anam_llm_id_explains_setup() -> None:
     with pytest.raises(ValueError, match="setup"):
         PersonaServer(

@@ -20,14 +20,36 @@ Wrap your React room in `PersonaProvider` and import the package stylesheet. Use
 | `client`        | `PersonaClient`                 | Created by the provider | Supply an existing browser client.                                                                                                                                                                      |
 | `debug`         | `boolean`                       | Unset                   | Enable the client's debug logging.                                                                                                                                                                      |
 
-The provider ends its active session and releases devices when it unmounts. For a custom room, the `connect` method takes a persona name, optional metadata, a media container and optional `ConnectOptions` with `inputMode` and `devices` (`mic`, `camera` and `speaker` IDs).
+The provider ends its active session and releases devices when it unmounts. For a registered persona, use `connect({ persona, metadata, container, inputMode, devices })` or `connect(persona, metadata, container, { inputMode, devices })`.
+
+For a customer endpoint, include the requested mode and any application metadata the endpoint needs in its request body. Call this hook under `PersonaProvider` and invoke its returned function from your Start button.
+
+```tsx
+import type { InputMode } from '@ixylor/persona';
+import { usePersonaSession } from '@ixylor/persona-react';
+
+export function useStartCoach(container: HTMLElement, mic: string) {
+  const { connect } = usePersonaSession();
+  const inputMode: InputMode = 'push_to_talk';
+  const devices = { mic };
+  const createSession = ({ inputMode }: { inputMode?: InputMode }) =>
+    fetch('/api/avatar/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset: 'coach', input_mode: inputMode }),
+    });
+
+  return () => connect({ createSession, inputMode, devices, container });
+}
+```
 
 ## PersonaRoom
 
 | Prop                 | Type                                         | Default  | Purpose                                                                |
 | -------------------- | -------------------------------------------- | -------- | ---------------------------------------------------------------------- |
-| `persona`            | `string`                                     | Required | Name registered on the server.                                         |
-| `metadata`           | `Record<string, unknown>`                    | Unset    | Application metadata to send when starting the session.                |
+| `persona`            | `string`                                     | Unset    | Registered persona name for the SDK start route. |
+| `createSession`      | `(options: { inputMode?: InputMode }) => Promise<unknown>`                    | Unset    | Start callback returning the customer API Response or decoded JSON. [Runtime personas](/docs/runtime-personas) |
+| `metadata`           | `Record<string, unknown>`                    | Unset    | Application metadata sent to the SDK start route.                |
 | `initialInputMode`   | `InputMode`                                  | Unset    | Override the persona's initial mode.                                   |
 | `className`          | `string`                                     | `""`     | Extra class on the room root.                                          |
 | `labels`             | `Record<string, string>`                     | `{}`     | Override `title`, `waiting`, `missed`, `listening` and `sending` text. |
@@ -43,6 +65,8 @@ The provider ends its active session and releases devices when it unmounts. For 
 | `onInterrupt`        | `() => void`                                 | Unset    | Called when the room's interrupt control is used.                      |
 
 ## Exported hooks
+
+`usePersonaSession().sessionId` returns the SDK session ID as a string once a grant is available, or `null` when there is no session. The ID stays stable across provider switches and is also available as `session.id`.
 
 | Hook                              | Returns                                                                                                                                                                                                                                                                                                              |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

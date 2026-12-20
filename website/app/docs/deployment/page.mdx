@@ -29,9 +29,9 @@ Mount `server.router` at the same prefix used for provider setup and supply `ser
 | `PERSONA_PUBLIC_BASE_URL`                           | Public HTTPS origin reachable by the providers. Keep it stable and use the same origin during setup. |
 | `PERSONA_BRAIN_SECRET`                              | Required for brain authentication. Use the value configured during setup.                            |
 | `ANAM_API_KEY` and `ANAM_LLM_ID`                    | With Anam. `ANAM_API_KEY_ID` is optional for narrowing session listings.                             |
-| `TAVUS_API_KEY` and `PERSONA_TAVUS_CALLBACK_SECRET` | With Tavus. Also save each PAL ID as `providers.tavus.pal_id`.                                       |
+| `TAVUS_API_KEY` and `PERSONA_TAVUS_CALLBACK_SECRET` | With Tavus. Set `TAVUS_PAL_ID` to the deployment PAL from setup. Explicit persona PAL IDs take precedence. |
 | Application LLM and authentication settings         | As required by your own `brain` and `authorize` functions.                                           |
-| Private voice key variables                         | During Tavus setup if a persona uses `tts.api_key_env`.                                              |
+| Private voice key variables                         | In the server for on-demand PALs and in setup for explicit PALs when `tts.api_key_env` is set. |
 
 Expose the mounted brain and callback routes over HTTPS. Configure your proxy to pass through authentication, preserve raw webhook bodies and stream SSE without buffering. Apply an application access policy to session creation with `authorize`.
 

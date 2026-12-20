@@ -10,65 +10,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from .config import ProviderName
-
-
-class _AnamCredentials(BaseModel):
-    type: Literal["anam"]
-    session_token: str
-
-
-class _TavusCredentials(BaseModel):
-    type: Literal["tavus"]
-    conversation_id: str
-    room_url: str
-    meeting_token: str
-
-
-class _ClientConfig(BaseModel):
-    start_timeout_ms: int
-    media_stall_ms: int
-    input_mode: Literal["hands_free", "push_to_talk"]
-    camera_to_provider: bool
-    ptt: dict[str, object] = Field(
-        description=(
-            "Provider push-to-talk tuning. 'anam': {push_to_talk, hands_free}, each a camelCase "
-            "Anam voiceDetectionOptions object (endOfSpeechSensitivity?, "
-            "silenceBeforeAutoEndTurnSeconds, silenceBeforeSkipTurnSeconds) to send via the "
-            "persona_config data message when that mode becomes effective. 'tavus': "
-            "{participant_pause_sensitivity}. Unknown or missing entries mean no tuning."
-        )
-    )
-    greeting: bool = Field(
-        default=False,
-        description=(
-            "True only when this attempt speaks the persona greeting (no earlier attempt of the "
-            "session was created). Missing means false."
-        ),
-    )
-
-
-class _SessionGrant(BaseModel):
-    session_id: str = Field(pattern=r"^ps_[a-f0-9]{26}$")
-    persona: str
-    provider: ProviderName
-    attempt: int
-    remaining: list[ProviderName]
-    credentials: _AnamCredentials | _TavusCredentials
-    client_config: _ClientConfig
-    max_session_seconds: int = Field(ge=0)
-    deadline_at: datetime
-    client_token: str = Field(
-        min_length=32,
-        description=(
-            "Per-session capability token. Send as 'Authorization: Bearer <token>' on every "
-            'later session route; /end also accepts it as {"client_token": ...} in the body. '
-            "Unchanged across failover."
-        ),
-    )
+from .models import SessionGrant
 
 
 class _ErrorBody(BaseModel):
     error: str
+    message: str | None = None
+    provider: ProviderName | None = None
+    field: str | None = None
     details: list[dict[str, str]] | None = None
 
 
@@ -155,7 +104,7 @@ class _TurnResponse(BaseModel):
 
 
 SCHEMAS: dict[str, dict[str, object]] = {
-    "session-grant": _SessionGrant.model_json_schema(),
+    "session-grant": SessionGrant.model_json_schema(),
     "error-body": _ErrorBody.model_json_schema(),
     "transcript-turn": _TranscriptTurn.model_json_schema(),
     "session-get": _SessionGet.model_json_schema(),

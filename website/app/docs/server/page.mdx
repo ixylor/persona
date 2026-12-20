@@ -9,46 +9,51 @@ export const metadata = {
 
 Mount `PersonaServer.router` in a FastAPI app and run `PersonaServer.lifespan` with the app. The server owns the persona registry, provider attempts and conversation state.
 
+The SDK start route cancels creation if the client disconnects. For a customer-owned route, watch ASGI disconnects after parsing the request body and cancel the creation task. [Runtime personas](/docs/runtime-personas#own-the-start-endpoint)
+
 ## Constructor options
 
-All options are keyword-only.
+Use `build_persona` and `server.create_session` from your own endpoint. Use `tavus_pal_id` for
+the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 
-| Option                      | Type                                                                   | Default       | What it does                                                                                         |
-| --------------------------- | ---------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
-| `personas`                  | `str`, `Path` or sequence of `Persona` / mappings                      | `()`          | Load initial personas from a file, directory or sequence. Supply at least one or configure a loader. |
-| `persona_loader`            | Async callable from `str` to `Persona`, mapping or `None`              | `None`        | Resolve unregistered persona names on demand.                                                        |
-| `brain` | Callable from `BrainContext` to `AsyncIterator[str]` | `None` | Supply exactly one of `brain` and `brains`. |
-| `brains` | Mapping of names to adapters or brain functions | `None` | Build a shared [fallback chain](/docs/brain#built-in-llms-and-fallback). |
-| `brain_order` | Sequence of names | `None` | Try configured built-ins in Azure, Anthropic, Google order, then custom names in insertion order. |
-| `brain_options` | Mapping | `None` | Pass options to `FallbackBrain`. |
-| `brain_first_token_timeout_seconds` | Positive float | `None` | Limit time to the first non-empty reply chunk. |
-| `brain_idle_timeout_seconds` | Positive float | `None` | Limit time between subsequent chunks. |
-| `public_base_url`           | `str`                                                                  | Required      | Public HTTPS origin for provider callbacks. The mount prefix is separate.                            |
-| `anam_api_key`              | `str` or `None`                                                        | `None`        | Authenticate server calls to Anam.                                                                   |
-| `tavus_api_key`             | `str` or `None`                                                        | `None`        | Authenticate server calls to Tavus.                                                                  |
-| `brain_secret`              | `str`                                                                  | Required      | Non-blank bearer secret for the brain endpoint.                                                      |
-| `tavus_callback_secret`     | `str`                                                                  | `""`          | Verify Tavus webhooks. Required with the built-in Tavus adapter and key. Maximum 256 UTF-8 bytes.    |
-| `anam_llm_id`               | `str` or `None`                                                        | `None`        | Use the Anam custom LLM ID from setup. Required for real Anam personas.                              |
-| `anam_api_key_id`           | `str` or `None`                                                        | `None`        | Narrow Anam session listings to one key ID.                                                          |
-| `store`                     | `SessionStore` or `None`                                               | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                 |
-| `on_transcript`             | Async callable taking `str, TranscriptTurn`                            | `None`        | Receive final brain turns.                                                                           |
-| `on_session_event`          | Async callable taking `str` or `None`, and `SessionEvent`              | `None`        | Receive lifecycle notifications.                                                                     |
-| `authorize`                 | Async callable from FastAPI `Request` to `Mapping[str, object]` or `None` | `None`        | Control session creation and expose the result through `ctx.auth`.                              |
-| `prefix`                    | `str`                                                                  | `"/persona"`  | Build provider callback URLs. Mount the router with the same prefix.                                 |
-| `http_client`               | `httpx.AsyncClient` or `None`                                          | `None`        | Supply the HTTP client used by the built-in adapters. The caller owns an injected client.            |
-| `adapters`                  | `dict[ProviderName, ProviderAdapter]` or `None`                        | `None`        | Replace the built-in adapter map, for example in tests.                                              |
-| `brain_keepalive_seconds`   | `float`                                                                | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                              |
-| `heartbeat_timeout_seconds` | `float`                                                                | `30`          | Positive maximum heartbeat age before the watchdog ends an active session.                           |
-| `max_concurrent_sessions`   | `int`                                                                  | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                    |
-| `max_switches_per_session` | `int` | `3` | Limit manual switches per session. Minimum 1. |
-| `max_sessions_per_user` | `int` or `None` | `None` | Limit simultaneous sessions by a string `user_id` returned from `authorize`. Minimum 1 when enabled. |
-| `dev_mode`                  | `bool`                                                                 | `False`       | Create Tavus test-mode conversations, which cannot connect.                                          |
-| `log_json`                  | `bool`                                                                 | `False`       | Add JSON logging for SDK events.                                                                     |
-| `clock`                     | Callable returning `datetime`                                          | SDK UTC clock | Supply the clock used for server session timing.                                                     |
+| Option                              | Type                                                                      | Default       | What it does                                                                                                              |
+| ----------------------------------- | ------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `personas`                          | Path or sequence of `Persona` or mappings                                 | Empty         | Static registry for the optional SDK start route.                                                                         |
+| `persona_loader`                    | Async callable from `str` to `Persona`, mapping or `None`                 | `None`        | Resolve unregistered persona names on demand.                                                                             |
+| `brain`                             | Callable from `BrainContext` to `AsyncIterator[str]`                      | `None`        | Supply exactly one of `brain` and `brains`.                                                                               |
+| `brains`                            | Mapping of names to adapters or brain functions                           | `None`        | Build a shared [fallback chain](/docs/brain#built-in-llms-and-fallback).                                                  |
+| `brain_order`                       | Sequence of names                                                         | `None`        | Try configured built-ins in Azure, Anthropic, Google order, then custom names in insertion order.                         |
+| `brain_options`                     | Mapping                                                                   | `None`        | Pass options to `FallbackBrain`.                                                                                          |
+| `brain_first_token_timeout_seconds` | Positive float                                                            | `None`        | Limit time to the first non-empty reply chunk.                                                                            |
+| `brain_idle_timeout_seconds`        | Positive float                                                            | `None`        | Limit time between subsequent chunks.                                                                                     |
+| `public_base_url`                   | `str`                                                                     | Required      | Public HTTPS origin for provider callbacks. The mount prefix is separate.                                                 |
+| `anam_api_key`                      | `str` or `None`                                                           | `None`        | Authenticate server calls to Anam.                                                                                        |
+| `tavus_api_key`                     | `str` or `None`                                                           | `None`        | Authenticate server calls to Tavus.                                                                                       |
+| `brain_secret`                      | `str`                                                                     | Required      | Non-blank bearer secret for the brain endpoint.                                                                           |
+| `tavus_callback_secret`             | `str`                                                                     | `""`          | Verify Tavus webhooks. Required with the built-in Tavus adapter and key. Maximum 256 UTF-8 bytes.                         |
+| `anam_llm_id`                       | `str` or `None`                                                           | `None`        | Use the Anam custom LLM ID from setup. Required for real Anam personas.                                                   |
+| `anam_api_key_id`                   | `str` or `None`                                                           | `None`        | Narrow Anam session listings to one key ID.                                                                               |
+| `store`                             | `SessionStore` or `None`                                                  | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                                      |
+| `on_transcript`                     | Async callable taking `str, TranscriptTurn`                               | `None`        | Receive final brain turns.                                                                                                |
+| `on_session_event`                  | Async callable taking `str` or `None`, and `SessionEvent`                 | `None`        | Receive lifecycle notifications.                                                                                          |
+| `authorize`                         | Async callable from FastAPI `Request` to `Mapping[str, object]` or `None` | `None`        | Control session creation and expose the result through `ctx.auth`.                                                        |
+| `prefix`                            | `str`                                                                     | `"/persona"`  | Build provider callback URLs. Mount the router with the same prefix.                                                      |
+| `http_client`                       | `httpx.AsyncClient` or `None`                                             | `None`        | Supply the HTTP client used by the built-in adapters. The caller owns an injected client.                                 |
+| `adapters`                          | `dict[ProviderName, ProviderAdapter]` or `None`                           | `None`        | Replace the built-in adapter map, for example in tests.                                                                   |
+| `brain_keepalive_seconds`           | `float`                                                                   | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                                                   |
+| `heartbeat_timeout_seconds`         | `float`                                                                   | `30`          | Positive maximum heartbeat age before the watchdog ends an active session.                                                |
+| `max_concurrent_sessions`           | `int`                                                                     | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                                         |
+| `max_switches_per_session`          | `int`                                                                     | `3`           | Limit manual switches per session. Minimum 1.                                                                             |
+| `max_sessions_per_user`             | `int` or `None`                                                           | `None`        | Limit simultaneous sessions by `user_id` passed to `create_session` or returned from `authorize`. Minimum 1 when enabled. |
+| `dev_mode`                          | `bool`                                                                    | `False`       | Create Tavus test-mode conversations, which cannot connect.                                                               |
+| `log_json`                          | `bool`                                                                    | `False`       | Add JSON logging for SDK events.                                                                                          |
+| `clock`                             | Callable returning `datetime`                                             | SDK UTC clock | Supply the clock used for server session timing.                                                                          |
+| `tavus_pal_id`                      | `str` or `None`                                                           | `None`        | Deployment default PAL. `from_env` also reads `TAVUS_PAL_ID`.                                                             |
+| `preflight_timeout_seconds`         | `float`                                                                   | `8`           | Overall time limit for pre-flight provider and brain checks.                                                              |
 
 ## Environment and FastAPI mounting
 
-`PersonaServer.from_env(personas=..., brain=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID` and `TAVUS_API_KEY`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. The public URL and brain secret are required.
+`PersonaServer.from_env(personas=..., brain=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. The public URL and brain secret are required.
 
 ```python title="Mount the SDK on FastAPI" {2-3}
 server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)
@@ -76,7 +81,7 @@ app.include_router(server.router, prefix="/persona")
 
 `POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
 
-The router exposes session, brain and webhook routes. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
+The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
 
 ## Session storage
 
@@ -91,7 +96,12 @@ The router exposes session, brain and webhook routes. The lifespan starts the wa
 | `find_by_provider_session(provider_session_id)` | Find the session that owns a provider attempt, or return `None`.                        |
 | `list_active()`                                 | Return sessions still active or in progress and ended sessions that still need cleanup. |
 
+Pass `tavus_pal_cache_path` to `InMemoryStore` for a SQLite cache of on-demand PAL IDs that survives restarts. Custom stores can support the cache by implementing `async load_tavus_pals() -> dict[str, str]` and `async save_tavus_pal(digest: str, pal_id: str) -> None`. The SDK calls `save_tavus_pal` on each use. Keep the 128 most recently used entries. Stores without those methods use a process-local PAL cache.
+
 ## Change personas at runtime
+
+Call `await server.create_session(persona)` from your authenticated endpoint to start a session
+from a request-scoped persona. [Runtime personas](/docs/runtime-personas)
 
 `set_persona(persona)` validates a model or mapping, registers or replaces it by name and returns the validated `Persona`. `remove_persona(name)` reports whether it removed a registered persona. Existing sessions keep the persona they started with.
 

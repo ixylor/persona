@@ -50,7 +50,7 @@ export interface EndResult {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-function validateGrant(value: unknown): SessionGrant {
+export function validateGrant(value: unknown): SessionGrant {
   if (
     !isRecord(value) ||
     typeof value.session_id !== 'string' ||
@@ -77,7 +77,7 @@ function validateGrant(value: unknown): SessionGrant {
   if (
     credentials.type !== value.provider ||
     !PROVIDER_REGISTRY[value.provider].credentialFields.every(
-      (field) => typeof credentials[field] === 'string',
+      (field) => typeof credentials[field] === 'string' && credentials[field].length > 0,
     )
   )
     throw new PersonaError('invalid_grant', 'Server returned invalid provider credentials');
@@ -120,11 +120,71 @@ const SERVER_CODE = /^[a-z][a-z0-9_]{0,63}$/;
  * from the HTTP status, so actionable failures (`budget_exceeded`, `deadline_reached`,
  * `session_ended`, …) reach the application unchanged.
  */
-function errorCode(body: unknown, status: number): string {
+function sdkErrorCode(body: unknown): string | undefined {
   const holder = isRecord(body) && isRecord(body.detail) ? body.detail : body;
   const code = isRecord(holder) ? holder.error : undefined;
-  if (typeof code === 'string' && SERVER_CODE.test(code)) return code;
-  return status === 401 ? 'unauthorized' : status === 409 ? 'no_provider_left' : 'server_error';
+  return typeof code === 'string' && SERVER_CODE.test(code) ? code : undefined;
+}
+function errorCode(body: unknown, status?: number): string {
+  return (
+    sdkErrorCode(body) ??
+    (status === 401 ? 'unauthorized' : status === 409 ? 'no_provider_left' : 'server_error')
+  );
+}
+/** Validate a decoded customer body and preserve SDK errors. */
+export function validateCustomerGrant(body: unknown, status?: number): SessionGrant {
+  const code = sdkErrorCode(body);
+  if (code)
+    throw new PersonaError(
+      code,
+      'Customer endpoint could not start the session',
+      undefined,
+      undefined,
+      status,
+    );
+  const grant = validateGrant(body);
+  if (
+    !/^ps_[a-f0-9]{26}$/.test(grant.session_id) ||
+    !grant.client_token ||
+    !/^[A-Za-z0-9_-]{32,}$/.test(grant.client_token) ||
+    grant.max_session_seconds === undefined ||
+    grant.deadline_at === undefined ||
+    !Number.isInteger(grant.client_config.start_timeout_ms) ||
+    !Number.isInteger(grant.client_config.media_stall_ms) ||
+    grant.client_config.ptt === undefined
+  )
+    throw new PersonaError('invalid_grant', 'Customer endpoint returned an invalid session grant');
+  return grant;
+}
+/** Parse a customer API's Response or already-decoded body. */
+export async function customerGrant(result: unknown): Promise<SessionGrant> {
+  let body = result;
+  let status: number | undefined;
+  if (result instanceof Response) {
+    status = result.status;
+    try {
+      body = await result.json();
+    } catch (cause) {
+      if (result.ok) {
+        throw new PersonaError(
+          'invalid_response',
+          'Customer endpoint returned invalid JSON',
+          undefined,
+          cause,
+        );
+      }
+      body = undefined;
+    }
+    if (!result.ok)
+      throw new PersonaError(
+        errorCode(body, status),
+        `Customer endpoint returned ${status}`,
+        undefined,
+        undefined,
+        status,
+      );
+  }
+  return validateCustomerGrant(body, status);
 }
 /** Answer of `POST /end`: `{ok: true, stop: "confirmed" | "pending"}`. */
 function endResult(value: unknown): EndResult {
@@ -199,7 +259,7 @@ export class Api {
   }
   /** Create a session; `inputMode` (when given) applies before the provider starts. */
   async create(
-    persona: string,
+    persona?: string,
     metadata?: Record<string, unknown>,
     inputMode?: InputMode,
   ): Promise<SessionGrant> {

@@ -3,11 +3,27 @@
 from __future__ import annotations
 
 from typing import Literal, Protocol
+from urllib.parse import quote
 
 import httpx
 
 from ..config import Persona, ProviderName
 from ..models import Session, TranscriptTurn
+
+
+async def _read_resource(
+    client: httpx.AsyncClient,
+    url: str,
+    identifier: str,
+    headers: dict[str, str],
+) -> httpx.Response:
+    # HTTP clients normalize dot segments, even though they are opaque IDs to this SDK.
+    segment = (
+        quote(identifier, safe="")
+        if identifier not in (".", "..")
+        else identifier.replace(".", "%2E")
+    )
+    return await client.get(f"{url}/{segment}", headers=headers, follow_redirects=False)
 
 
 async def _write_resource(

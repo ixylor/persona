@@ -8,9 +8,12 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     import httpx
 
     from ..config import Persona
+    from ..store import _TavusPalStore
     from .base import ProviderAdapter
 
     class _OwnedAdapter(ProviderAdapter, Protocol):
@@ -32,6 +35,9 @@ class _AdapterSettings:
     anam_api_key_id: str | None
     http_client: httpx.AsyncClient | None
     dev_mode: bool
+    tavus_pal_id: str | None = None
+    pal_store: _TavusPalStore | None = None
+    clock: Callable[[], datetime] | None = None
 
 
 @dataclass(frozen=True)
@@ -78,15 +84,18 @@ def _create_tavus(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
         settings.prefix,
         settings.http_client,
         settings.dev_mode,
+        default_pal_id=settings.tavus_pal_id,
+        pal_store=settings.pal_store,
+        clock=settings.clock,
     )
 
 
 def _check_tavus_readiness(persona: Persona, settings: _AdapterSettings) -> None:
     tavus = persona.providers.tavus
-    if tavus is None or not tavus.pal_id:
+    if tavus is None or not (tavus.pal_id or settings.tavus_pal_id):
         raise ValueError(
             f"persona {persona.name}: providers.tavus.pal_id missing; run "
-            "ixylor-persona setup and save the printed PAL_ID in the persona config"
+            "ixylor-persona setup and set TAVUS_PAL_ID to the printed deployment PAL id"
         )
 
 

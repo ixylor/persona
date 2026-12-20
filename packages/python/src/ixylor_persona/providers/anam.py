@@ -12,7 +12,7 @@ from .._ownership import CLIENT_LABEL, owned_anam, owned_anam_mark, parse_time
 from ..config import Persona, VoiceDetection
 from ..marker import placeholder
 from ..models import InputMode, Session, TranscriptTurn
-from .base import StopUnconfirmedError
+from .base import StopUnconfirmedError, _read_resource
 
 ANAM_TOKEN_SECONDS = 120
 """Anam session-token lifetime (Anam's minimum); an unused token cannot start a session after it."""
@@ -86,6 +86,14 @@ class AnamAdapter:
         if self._owns_client:
             await self._client.aclose()
 
+    async def _check_id(self, resource: str, identifier: str) -> httpx.Response:
+        return await _read_resource(
+            self._client,
+            f"https://api.anam.ai/v1/{resource}",
+            identifier,
+            {"Authorization": f"Bearer {self._key}"},
+        )
+
     def token_body(self, session: Session, persona: Persona) -> dict[str, object]:
         """Build the ephemeral token request."""
         cfg = persona.providers.anam
@@ -108,6 +116,8 @@ class AnamAdapter:
             body["initialMessage"] = persona.greeting
         if cfg.avatar_model:
             body["avatarModel"] = cfg.avatar_model
+        if cfg.language:
+            body["languageCode"] = cfg.language
         mode: InputMode = session.input_mode
         detection: dict[str, float] = dict(voice_detection_sets(cfg.voice_detection)[mode])
         end = (
@@ -137,7 +147,11 @@ class AnamAdapter:
             headers={"Authorization": f"Bearer {self._key}"},
         )
         response.raise_for_status()
-        return {"type": "anam", "session_token": str(response.json()["sessionToken"])}
+        data = response.json()
+        token = data.get("sessionToken") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise ValueError("Anam returned no session token")
+        return {"type": "anam", "session_token": token}
 
     async def stop(self, provider_session_id: str) -> None:
         """Stop a billable Anam session; return only once Anam confirmed it.
