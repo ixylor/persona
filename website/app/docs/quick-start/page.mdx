@@ -9,11 +9,22 @@ export const metadata = {
 
 Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
 
-The React room calls your own FastAPI start endpoint. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
+On Start, the React room first obtains a working microphone (and camera, when you set `camera="required"`), then calls your own FastAPI start endpoint, then connects with its grant. Permission denial leaves the endpoint untouched. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
 
 ![A developer building a browser app](/illustrations/building-a-website.svg)
 
 The guide has two parts: the **backend**, a Python FastAPI server that holds your keys and talks to the avatar provider and your LLM, and the **frontend**, a React app that shows the avatar room in the browser.
+
+## How configuration works
+
+| Step                          | Where it lives                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One-time setup per deployment | For the SDK brain, put provider keys, the public HTTPS URL and secrets in the server environment. Run `ixylor-persona setup` once. It creates the Anam LLM and Tavus PAL for the providers you use and prints `ANAM_LLM_ID` and `TAVUS_PAL_ID` to add to the environment. Run `ixylor-persona check` to verify readiness. Rerun setup with `--replace` only if the public URL changes. This is the only integration step that uses the CLI. Provider-hosted deployments skip setup. |
+| Everything else at runtime    | Pass deployment settings to `PersonaServer(...)` or read the same environment with `PersonaServer.from_env()`. Configure your own brain function or `brains=` and `brain_order` in code. Build each persona with `build_persona(...)` and start it with `create_session(...)`. Resolve prompt, provider order, avatar or face, voice, greeting and limits from your customer's request or database. Persona files and environment-based demo persona IDs are optional.              |
+
+**A. Your own LLM through the SDK brain.** The echo example below uses this path. You can replace it with Azure OpenAI, Anthropic, Google or your own brain function and configure model fallback.
+
+**B. The provider's own LLM.** Start the server with `brain_mode="provider"` and build each persona with an Anam LLM ID, saved Anam persona ID or hosted Tavus PAL. This path needs provider keys and resource IDs. The provider supplies transcripts. You give up the SDK LLM fallback chain and server-side brain hooks. [Provider setup](/docs/provider-setup#b-the-providers-own-llm)
 
 ## Part 1 · Backend (Python server)
 
@@ -72,8 +83,8 @@ async def start(request: Request):
             greeting="Hello. Say something and I will repeat it.",
             providers=["anam"],
             anam=AnamSettings(
-                avatar_id=os.environ["DEMO_ANAM_AVATAR_ID"],
-                voice_id=os.environ["DEMO_ANAM_VOICE_ID"],
+                avatar_id="your-avatar-id",
+                voice_id="your-voice-id",
             ),
             max_session_seconds=120,
         )
@@ -83,12 +94,12 @@ async def start(request: Request):
     return grant.model_dump(mode="json")
 ```
 
-<Callout title="Prefer a hosted LLM?">
+<Callout title="Prefer a built-in SDK brain?">
   Swap the echo brain for Azure OpenAI, Claude or Gemini with automatic fallback, with no brain code
   to write. See [Built-in LLMs and fallback](/docs/llm-fallback).
 </Callout>
 
-### Configure and register Anam
+### Configure and register the SDK brain for Anam
 
 Point an HTTPS tunnel at local port 8000. Put its public URL in `.env` along with your Anam key and two independently generated random secrets. Run these commands from the directory containing `.env`.
 
@@ -98,8 +109,6 @@ ANAM_API_KEY=your-anam-key
 PERSONA_BRAIN_SECRET=replace-with-a-long-random-secret
 PERSONA_DEMO_ACCESS_KEY=replace-with-another-long-random-secret
 ANAM_LLM_ID=
-DEMO_ANAM_AVATAR_ID=your-avatar-id
-DEMO_ANAM_VOICE_ID=your-voice-id
 ```
 
 Start FastAPI so the tunnel can reach `/persona/health`. Leave it running during setup and run the CLI in a second terminal.
@@ -114,6 +123,10 @@ ixylor-persona setup --public-base-url https://your-tunnel.example
 ```
 
 Copy the printed `ANAM_LLM_ID` into `.env`, restart FastAPI, then run `ixylor-persona check`. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
+
+### Use a provider-hosted brain instead
+
+For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `PersonaServer.from_env(brain_mode="provider", authorize=disable_sdk_start)`. In the Start handler, use `build_persona(anam=AnamSettings(persona_id="your-saved-persona"), max_session_seconds=120)`. Use `uvicorn app:app --port 8000 --workers 1` with those variables exported. The saved persona supplies its own prompt and greeting; the persona `prompt` is never sent to it. Skip the tunnel, deployment registration and brain secret. With push to talk, a provider-hosted LLM may reply on pauses because the browser only mutes and unmutes the microphone.
 
 ## Part 2 · Frontend (React app)
 
@@ -164,7 +177,7 @@ export function DemoRoom() {
 
 ## Part 3 · Run both and check cleanup
 
-In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for it to be repeated. Select **End** when finished.
+In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. The room displays `Allow microphone` before it asks the backend to create a session. Say a short phrase and listen for the reply. The echo brain repeats it. Select **End** when finished.
 
 ```sh title="Backend · check open provider sessions"
 ixylor-persona list

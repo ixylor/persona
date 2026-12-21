@@ -3,6 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { FakeAdapter, PersonaClient, type SessionGrant } from '@ixylor/persona';
 import { PersonaProvider, PersonaRoom, usePersonaSession, usePushToTalk } from '../src';
+import {
+  ConformanceStream,
+  ConformanceTrack,
+} from '../../client/test/conformance/adapter.conformance';
 import { answer } from './turn-answer';
 
 const grant: SessionGrant = {
@@ -25,18 +29,13 @@ let turnBodies: unknown[];
 beforeEach(() => {
   adapter = new FakeAdapter({ reply: 'Nice to meet you.' });
   turnBodies = [];
-  const stream = {
-    clone: () => ({ getTracks: () => [], getAudioTracks: () => [], getVideoTracks: () => [] }),
-    getTracks: () => [],
-    getAudioTracks: () => [],
-    getVideoTracks: () => [],
-    addTrack: vi.fn(),
-    removeTrack: vi.fn(),
-  } as unknown as MediaStream;
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: vi.fn(async () => stream),
+      getUserMedia: vi.fn(
+        async ({ audio }: MediaStreamConstraints) =>
+          new ConformanceStream(audio ? [new ConformanceTrack()] : []) as unknown as MediaStream,
+      ),
       enumerateDevices: vi.fn(async () => []),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -70,6 +69,7 @@ async function startRoom(props: Partial<React.ComponentProps<typeof PersonaRoom>
   );
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
   const hold = await screen.findByRole('button', { name: 'Hold to talk' });
+  await act(async () => {});
   adapter.calls.length = 0;
   return hold;
 }

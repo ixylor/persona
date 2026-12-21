@@ -7,13 +7,13 @@ export const metadata = {
 
 <SideBadge side={['backend', 'frontend']} />
 
-Your FastAPI server creates and owns the conversation. The browser and avatar provider exchange media over WebRTC, while your brain function writes the replies.
+Your FastAPI server creates and owns the conversation. The browser and avatar provider exchange media over WebRTC, while your SDK brain or the provider's hosted model writes the replies.
 
 ## The five steps
 
-1. **Request a session.** The browser acquires the microphone, then posts the persona name to your server. The server checks application authorisation and the concurrency budget, starts a provider attempt and returns scoped connection credentials and a session bearer token.
+1. **Request a session.** The browser acquires the microphone (and the camera when the persona requires it), then calls your authenticated Start endpoint, where your application selects the persona settings. The server checks application authorisation and the concurrency budget, starts a provider attempt and returns scoped connection credentials and a session bearer token.
 2. **Connect over WebRTC.** The browser joins Anam or the Tavus Daily room directly. Microphone audio and the avatar's audio and video travel over that connection.
-3. **Call your brain.** The provider transcribes speech and calls the server's OpenAI-compatible brain endpoint. The server authenticates the callback, resolves the session, assembles history and streams the text your brain yields. The provider speaks the reply.
+3. **Call your brain.** The provider transcribes speech and calls the server's OpenAI-compatible brain endpoint. The server authenticates the callback, resolves the session, assembles history and streams the text your brain yields. The provider speaks the reply. In provider mode the provider runs its model directly and supplies its transcript.
 4. **Fail over when needed.** The browser releases the old connection and asks the server for the next provider. The server cancels the old brain run and attempts to stop the old provider before issuing new credentials. The room keeps its session identity, transcript, device choices and input mode.
 5. **Clean up.** The browser asks the server to end the session and releases its media. The heartbeat watchdog, orphan sweeper and provider time caps cover interrupted exits.
 

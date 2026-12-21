@@ -280,6 +280,14 @@ describe('session recovery and cleanup paths', () => {
     );
   });
   it('interrupts speaking on press and reapplies camera selection to an active stream', async () => {
+    const withCamera = { ...grant, client_config: { ...grant.client_config, camera: 'optional' } };
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: url.endsWith('/sessions') || url.endsWith('/turn') ? 200 : 204,
+        json: () => Promise.resolve(url.endsWith('/turn') ? turnAnswer(init) : withCamera),
+      } as Response),
+    );
     const current = await connect();
     await current.setInputMode('push_to_talk');
     adapter.emit('speaking', { role: 'assistant', speaking: true });

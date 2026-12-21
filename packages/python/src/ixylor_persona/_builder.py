@@ -11,6 +11,8 @@ from pydantic import BaseModel, ModelWrapValidatorHandler, ValidationError, mode
 from ._errors import PersonaConfigError
 from .config import (
     AnamConfig,
+    BrainMode,
+    CameraMode,
     Persona,
     ProviderName,
     TavusConfig,
@@ -39,21 +41,38 @@ class _PublicSettings(BaseModel):
             raise _persona_error(exc) from None
 
 
-class AnamSettings(AnamConfig, _PublicSettings):
+# The typed-error wrapper comes first so it also wraps the base model's own validators.
+class AnamSettings(_PublicSettings, AnamConfig):
     """Anam settings with SDK-typed validation errors."""
 
 
-class TavusSettings(TavusConfig, _PublicSettings):
+class TavusSettings(_PublicSettings, TavusConfig):
     """Tavus settings with SDK-typed validation errors, including nested voice settings."""
 
+    @model_validator(mode="after")
+    def _check_pal(self) -> Self:
+        _reject_pal_overrides(self)
+        return self
 
-class TavusVoice(TavusTTS, _PublicSettings):
+
+def _reject_pal_overrides(config: TavusConfig) -> None:
+    if config.pal_id and config._has_runtime_settings():
+        raise PersonaConfigError(
+            "providers.tavus.pal_id",
+            "An explicit PAL already defines its voice, perception and turn-taking. "
+            "Remove pal_id or omit tts, perception and turn_taking_patience overrides.",
+            "tavus",
+        )
+
+
+class TavusVoice(_PublicSettings, TavusTTS):
     """Tavus voice settings with SDK-typed validation errors."""
 
 
 def build_persona(
     *,
-    prompt: str,
+    prompt: str | None = None,
+    brain: BrainMode | None = None,
     greeting: str | None = None,
     providers: Sequence[ProviderName] | None = None,
     anam: AnamConfig | None = None,
@@ -63,11 +82,16 @@ def build_persona(
     camera_to_provider: bool = False,
     perception_to_brain: bool = False,
     name: str | None = None,
+    camera: CameraMode | None = None,
 ) -> Persona:
     """Build a validated persona for a customer-owned session endpoint.
 
     Args:
-        prompt (str): Required system prompt for the server brain. Example: "Coach sales calls."
+        prompt (str | None): System prompt for the SDK brain or an ephemeral Anam LLM. Never
+            sent to a saved Anam persona (use AnamSettings.prompt_override) or a hosted Tavus
+            PAL. Built-in model adapters require it; a custom brain may leave it empty.
+            Example: "Coach sales calls."
+        brain (BrainMode | None): "sdk" or "provider". None inherits the server default (SDK).
         greeting (str | None): First spoken line. Defaults to None (silent). Example: "Hi!"
         providers (Sequence[ProviderName] | None): Unique "anam"/"tavus" names in primary-first
             order, each with settings. Defaults to None (inherit the server order).
@@ -80,12 +104,17 @@ def build_persona(
         max_session_seconds (int): Whole session limit, 30 through 3600. Defaults to 900.
             Example: 300.
         input_mode (InputMode): "hands_free" (default) or "push_to_talk". Example: "push_to_talk".
-        camera_to_provider (bool): Allow the user's camera with Tavus perception enabled.
-            Defaults to False. Example: True with perception="raven-2".
+        camera_to_provider (bool): Deprecated alias: True means camera="optional".
+            Defaults to False.
         perception_to_brain (bool): Pass current-turn Tavus perception to the brain.
             Defaults to False. Example: True.
         name (str | None): Lowercase letters, digits and hyphens. Defaults to None (generate
             a name). Example: "sales-coach".
+        camera (CameraMode | None): "off", "optional" or "required". Camera attempts need
+            Tavus with perception (runtime perception or an explicit PAL whose perception is
+            verified in pre-flight). "required" needs every provider in the order to accept
+            the camera; Anam does not. Defaults to None (derive from camera_to_provider).
+            Example: "optional".
 
     Returns:
         Persona: Validated configuration for this session.
@@ -94,15 +123,17 @@ def build_persona(
         PersonaConfigError: A field or combination of settings is invalid.
     """
     try:
-        return Persona.model_validate(
+        persona = Persona.model_validate(
             {
                 "name": "persona-" + uuid.uuid4().hex if name is None else name,
-                "prompt": prompt,
+                "prompt": "" if prompt is None else prompt,
+                "brain_mode": brain,
                 "greeting": greeting,
                 "max_session_seconds": max_session_seconds,
                 "failover": {"order": providers},
                 "input": {
                     "mode": input_mode,
+                    "camera": camera,
                     "camera_to_provider": camera_to_provider,
                     "perception_to_brain": perception_to_brain,
                 },
@@ -118,3 +149,6 @@ def build_persona(
         )
     except ValidationError as exc:
         raise _persona_error(exc) from None
+    if persona.providers.tavus is not None:
+        _reject_pal_overrides(persona.providers.tavus)
+    return persona

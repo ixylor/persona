@@ -1,56 +1,49 @@
 export const metadata = {
   title: 'Provider setup',
-  description: 'Register the Anam custom LLM and Tavus PALs that call your brain.',
+  description: 'Set up your SDK brain once or use an LLM hosted by Anam or Tavus.',
 };
 
 # Provider setup
 
 <SideBadge side="backend" />
 
-Run `ixylor-persona setup` once per deployment before serving real sessions. Supply `--personas` to check static voice parity and manage any explicit PAL IDs saved in those files.
+[How configuration works](/docs/quick-start#how-configuration-works) explains what belongs in deployment setup and what your application supplies at runtime.
 
-## What setup registers
+## A. Your own LLM through the SDK brain
 
-| Provider | Resource                                                                                                                                          | Where to save the ID                                          |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Anam     | One custom LLM using the OpenAI format, with the `/brain` base URL under the mount prefix and the brain secret.                                   | Set `ANAM_LLM_ID` in the server environment.                  |
-| Tavus    | One default full-mode PAL using `/brain/v1`, Tavus-managed TTS, perception off and medium turn-taking patience. | Set `TAVUS_PAL_ID` in the server environment. |
+Use your own brain function, or configure Azure OpenAI, Anthropic or Google through `brains=` and `brain_order`. Put provider keys, `PERSONA_PUBLIC_BASE_URL` and `PERSONA_BRAIN_SECRET` in the server environment. With Tavus, also set `PERSONA_TAVUS_CALLBACK_SECRET`. Mount the SDK router and start FastAPI so the public HTTPS origin can reach `/persona/health`.
 
-Tavus conversation creation separately sets the webhook URL and the callback secret from the running server configuration.
+| Provider | Resource                                                         | Where to save the ID |
+| -------- | ---------------------------------------------------------------- | -------------------- |
+| Anam     | Custom LLM pointing at the SDK's `/brain` base URL               | `ANAM_LLM_ID`        |
+| Tavus    | Default full-mode PAL pointing at the SDK's `/brain/v1` base URL | `TAVUS_PAL_ID`       |
 
-Tavus requires a default face on PAL creation. Set `TAVUS_DEFAULT_FACE_ID` to a face available to your Tavus account, or pass `--personas` to use the first eligible Tavus face in those files. Each session can override the face and greeting. The SDK caches PALs on demand for custom voices and other PAL-level settings. An explicit `providers.tavus.pal_id` takes precedence over the deployment default. [Runtime personas](/docs/runtime-personas) · [Tavus Create PAL](https://docs.tavus.io/api-reference/pals/create-pal)
+For Tavus setup only, supply `TAVUS_DEFAULT_FACE_ID` or pass `--personas` with a Tavus face to seed the default PAL. Each session chooses its face and greeting in code. The SDK provisions a reusable PAL at runtime for SDK-mode voice, perception or turn-taking variants.
 
-## Preview and register
-
-Use the public HTTPS origin of your Python server, without the `/persona` mount prefix. For development, use an HTTPS tunnel to the local FastAPI port. If you changed the mount prefix, pass `--prefix` to setup and use the same value in the server and router mount.
-
-```sh title="Preview and register provider resources" {1}
-ixylor-persona setup --public-base-url https://persona.example.com --dry-run
+```sh title="One-time deployment setup"
 ixylor-persona setup --public-base-url https://persona.example.com
-ixylor-persona check --public-base-url https://persona.example.com
+# Save the printed IDs in the server environment and restart FastAPI.
+ixylor-persona check
 ```
 
-Start the FastAPI app before live setup so the public `/persona/health` route can answer. During initial setup, use the [Quick start](/docs/quick-start#mount-the-server) bootstrap. Setup waits up to 60 seconds for DNS and HTTPS readiness by default. Dry run validates the URL and voice settings and prints masked registration requests without making network calls. Export `PERSONA_BRAIN_SECRET` and the relevant provider keys before registering. Setup verifies SDK ownership before replacing existing resources. Session pre-flight verifies that the Anam LLM uses this deployment's `/brain` URL and that the Tavus PAL uses its `/brain/v1` base URL, including the mount prefix. Save the IDs and restart the app before running `check`. [CLI](/docs/cli)
+Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` only when the public URL changes. Setup verifies SDK ownership before writing an existing resource, and `--replace` refuses any LLM or PAL that a persona marks as provider-hosted, before any provider request. [CLI](/docs/cli)
 
-## Replace outdated registrations
+Use `PersonaServer(...)` or `PersonaServer.from_env()` and build your persona in code per session. For private Tavus voices, `TavusVoice(api_key_env="ELEVENLABS_API_KEY", ...)` names a server environment variable holding the private voice key. [Runtime personas](/docs/runtime-personas)
 
-Setup keeps an existing `ANAM_LLM_ID`, `TAVUS_PAL_ID` or explicit `pal_id` by default. If your tunnel URL, mount prefix or brain secret changes, run setup with `--replace` to update the registrations in place, then restart the Python app. Pass `--personas` to update an explicit PAL's settings as well. If an ID is unset or the provider returns 404 for an update, setup creates the resource and prints a new ID to save.
+## B. The provider's own LLM
 
-## Private Tavus voices
+Set the provider API keys and use `PersonaServer.from_env(brain_mode="provider")`, or pass the corresponding arguments to `PersonaServer(...)`. Supply the provider's resource IDs when building each persona with `brain="provider"` or inherit the server default.
 
-Set `tts.api_key_env` to the **name** of a server environment variable containing the vendor key.
+| Provider               | Resource settings                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anam ephemeral persona | `AnamSettings(avatar_id=..., voice_id=..., llm_id=...)` plus your runtime `prompt`, or `prompt_override` when set                                       |
+| Anam saved persona     | `AnamSettings(persona_id=...)`. The saved persona keeps its own prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it       |
+| Tavus                  | `TavusSettings(face_id=..., pal_id=...)`. The PAL supplies its own LLM and prompt. The conversation receives only the SDK's ownership marker as context |
 
-```yaml title="Tavus TTS configuration" {5}
-providers:
-  tavus:
-    tts:
-      engine: elevenlabs
-      api_key_env: ELEVENLABS_API_KEY
-      external_voice_id: your-private-voice-id
-```
+For a saved Anam persona, you may override avatar or voice for an individual session. To replace its prompt for a session, set `AnamSettings(prompt_override=...)`. After failover to a saved Anam persona, its saved greeting is suppressed so the conversation does not restart.
 
-<Callout kind="security">
-  Set the named variable in the process that registers the PAL. For on-demand PALs, that is the
-  running FastAPI server. Setup checks the declared variables when you pass `--personas` and masks
-  the values in previews and provider error bodies.
-</Callout>
+This path needs no `setup` and no public URL for the brain. `PERSONA_BRAIN_MODE=provider ixylor-persona check` confirms the provider keys and order are configured. Each persona's pre-flight confirms the IDs exist; provider-owned resources are read only. A server without a public URL creates Tavus conversations without callbacks.
+
+The provider supplies transcripts. This mode gives up the SDK LLM fallback chain and server-side brain hooks. Avatar failover, heartbeat, limits and cleanup still apply. With push to talk, the browser only mutes and unmutes the microphone, so the avatar may reply during a pause while the key is held. [Push to talk](/docs/push-to-talk#provider-hosted-llms)
+
+To combine modes, set `brain=` on an individual provider's settings and follow path A for any provider using the SDK brain. In a mixed persona, the persona `prompt` holds the SDK brain's private instructions. `PersonaServer.from_env(brain_mode="provider")` still loads built-in models from `PERSONA_BRAIN_ORDER` for providers that use the SDK brain. Each grant carries `client_config.brain_mode` for its attempt. [Runtime personas](/docs/runtime-personas#hosted-provider-resources)

@@ -27,14 +27,23 @@ const grant: SessionGrant = {
 class Track {
   static all: Track[] = [];
   stopped = false;
-  constructor(readonly kind: 'audio' | 'video') {
+  constructor(
+    readonly kind: 'audio' | 'video',
+    private readonly deviceId?: string,
+  ) {
     Track.all.push(this);
+  }
+  get readyState(): MediaStreamTrackState {
+    return this.stopped ? 'ended' : 'live';
+  }
+  getSettings(): MediaTrackSettings {
+    return { deviceId: this.deviceId };
   }
   stop(): void {
     this.stopped = true;
   }
   clone(): Track {
-    return new Track(this.kind);
+    return new Track(this.kind, this.deviceId);
   }
 }
 class Stream {
@@ -71,7 +80,10 @@ beforeEach(() => {
   Object.defineProperty(globalThis, 'MediaStream', { configurable: true, value: Stream });
   getUserMedia = vi.fn(async (constraints: { audio: unknown; video: unknown }) => {
     const tracks: Track[] = [];
-    if (constraints.audio) tracks.push(new Track('audio'));
+    if (constraints.audio) {
+      const selected = constraints.audio as { deviceId?: { exact?: string } };
+      tracks.push(new Track('audio', selected.deviceId?.exact));
+    }
     if (constraints.video) tracks.push(new Track('video'));
     return new Stream(tracks);
   });
@@ -144,7 +156,7 @@ it('N7: a failed start releases the microphone it opened', async () => {
 });
 
 it('N7: turning the prejoin camera off stops it and its preview clone', async () => {
-  mount();
+  mount({ camera: 'optional' });
   await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
   await screen.findByRole('button', { name: 'Turn camera off' });
   expect(Track.all.filter((track) => track.kind === 'video').length).toBeGreaterThanOrEqual(2);
@@ -156,7 +168,7 @@ it('N7: turning the prejoin camera off stops it and its preview clone', async ()
 });
 
 it('N7: unmounting the room releases a prejoin camera and microphone', async () => {
-  const view = mount();
+  const view = mount({ camera: 'optional' });
   await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
   await screen.findByRole('button', { name: 'Turn camera off' });
   view.unmount();

@@ -7,6 +7,8 @@ export const metadata = {
 
 Your application's endpoint authenticates the caller, selects the prompt and provider settings, and calls the SDK. The mounted SDK router handles heartbeat, turn control, failover, provider-session registration, end, brain requests, and webhooks.
 
+Deployment setup happens once for the SDK brain. At runtime your app chooses the persona and the provider order in code. [How configuration works](/docs/quick-start#how-configuration-works)
+
 ## Own the start endpoint
 
 The browser sends a preset name. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's `require_user` import with your application's authentication dependency.
@@ -29,8 +31,10 @@ async def disable_sdk_start(_request: Request) -> None:
     return None
 
 
-# Configure PERSONA_BRAIN_ORDER and provider credentials in the server environment.
-server = PersonaServer.from_env(authorize=disable_sdk_start, max_sessions_per_user=1)
+# Import the app's async brain or supply configured SDK adapters via brains=.
+from myapp.brains import brain
+
+server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start, max_sessions_per_user=1)
 app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 
@@ -102,6 +106,8 @@ async def start(
     return grant.model_dump(mode="json")
 ```
 
+FastAPI's default 422 response for an invalid request body echoes the submitted values. Add an exception handler for `RequestValidationError` that returns only `{"error": "invalid_request", "field": ...}`, as in the [Python README example](https://github.com/ixylor/persona/tree/main/packages/python#add-a-start-endpoint). The SDK's own routes already answer `422 {"detail": {"error": "invalid_request", "message", "field"}}` and never echo the input.
+
 The disconnect watcher reads ASGI messages after FastAPI has parsed the body. If the browser leaves during startup, it cancels creation and lets the SDK reconcile any provider request already dispatched. Use the SDK lifespan so the watchdog can finish pending cleanup. The `authorize` hook above disables the optional SDK start route while your endpoint owns authentication. The session capability still authorizes the rest of the SDK's session routes. Use a server-side allow-list for provider identifiers and settings such as `tts.api_key_env`.
 
 ## Connect on Start
@@ -123,7 +129,27 @@ Set `PersonaProvider.baseUrl` to the mounted SDK router. The callback runs after
 </PersonaProvider>
 ```
 
-With the browser core, pass the same `createSession` callback to `client.connect`, or pass an existing successful grant as `await client.connect({ grant, container, signal })`. Both forms require the full server grant, including `client_token`. Forward `inputMode` to `create_session(input_mode=...)` so both sides agree from the start. When push-to-talk is requested, the browser starts the provider muted even if the grant says hands-free. It preserves SDK error codes in `PersonaError.code`, including FastAPI's `{ detail: { error } }` envelope. For a registered persona, use `<PersonaRoom persona="coach" />` or `client.connect({ persona: 'coach' })`.
+With the browser core, pass the same `createSession` callback to `client.connect`. For a direct grant flow, call `await client.prepareMicrophone({ signal })` (and `await client.prepareCamera({ signal })` when the persona requires the camera) before fetching the grant from your endpoint, then call `await client.connect({ grant, container, signal })`. The browser ends a supplied grant if its prepared microphone is missing, or if the grant requires a camera that was not prepared (`camera_not_ready`). Call `client.releaseMicrophone()` and `client.releaseCamera()` if the user cancels before connecting. Both forms require the full server grant, including `client_token`. The Start order is microphone (and camera when required) permission, your endpoint creating the session, then connection. Forward `inputMode` to `create_session(input_mode=...)` so both sides agree from the start. When push-to-talk is requested, the browser starts the provider muted even if the grant says hands-free. It preserves SDK error codes in `PersonaError.code`, including FastAPI's `{ detail: { error } }` envelope. For a registered persona, use `<PersonaRoom persona="coach" />` or `client.connect({ persona: 'coach' })`.
+
+## Camera
+
+Set `camera` on the persona: `"off"` (default), `"optional"` or `"required"`. Camera input works only with Tavus and perception: use runtime `TavusSettings(perception="raven-1")` or `"raven-2"`, or an explicit `pal_id` whose PAL has a perception layer. Pre-flight reads an explicit PAL and rejects one without perception with `tavus_pal_camera_unavailable` (`check="none"` skips that lookup).
+
+- `"optional"`: Tavus attempts receive the camera if the user turns it on. Anam attempts in the same order run without video.
+- `"required"`: every provider in the order must accept the camera. An order containing Anam raises `PersonaConfigError` with `field="camera"`.
+- `camera_to_provider=True` is a deprecated alias for `"optional"` and cannot be combined with `camera="off"`.
+
+`persona.camera`, `ValidationReport.camera` and the grant's `client_config.camera` report the effective requirement. They are `"off"` when no remaining provider accepts the camera, for example after pre-flight skipped an unreachable Tavus fallback. Tell your frontend before it starts a session, so it can pass `camera="required"` to `PersonaRoom` or `connect`.
+
+## Hosted provider resources
+
+Use `brain="provider"` or inherit `PersonaServer(brain_mode="provider", ...)` for provider-owned LLMs and PALs. Provider-hosted deployments need no `setup` and no public brain URL.
+
+- An Anam `llm_id` with avatar and voice IDs is an ephemeral persona. It receives the persona `prompt`, or `AnamSettings.prompt_override` when set.
+- An Anam `persona_id` uses the saved persona's prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it. Avatar and voice can be overridden per session, and the prompt only with `prompt_override`. After failover to a saved Anam persona, its saved greeting is suppressed.
+- A Tavus `pal_id` supplies the system prompt and LLM. The conversation receives only the SDK's ownership marker as context.
+
+Provider-mode pre-flight checks existence only for those LLM, saved persona and PAL IDs, and never modifies them. It skips SDK brain validation when every provider uses hosted mode. Override `brain` in `AnamSettings` or `TavusSettings` for mixed failover. In a mixed persona, the persona `prompt` holds the SDK brain's private instructions. Each grant's `client_config.brain_mode` (`"sdk"` or `"provider"`) tells the browser who answers on that attempt. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone, so the avatar may reply during a pause. [Push to talk](/docs/push-to-talk#provider-hosted-llms) · [Provider setup](/docs/provider-setup)
 
 ## API reference
 
@@ -131,50 +157,55 @@ With the browser core, pass the same `createSession` callback to `client.connect
 
 All arguments are keyword-only. `build_persona` returns a validated `Persona` and raises `PersonaConfigError` for invalid fields or combinations.
 
-| Parameter             | Type and allowed values                                                                        | Default                       | Example                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------- |
-| `prompt`              | `str`, system prompt for the server brain                                                      | Required                      | `"Coach sales calls."`                                              |
-| `greeting`            | `str \| None`, opening line                                                                    | `None` (silent)               | `"Hi!"`                                                             |
-| `providers`           | `Sequence[ProviderName] \| None`, unique `anam` and `tavus` names with settings, primary first | `None` (inherit server order) | `["anam", "tavus"]`                                                 |
-| `anam`                | `AnamSettings \| None`                                                                         | `None`                        | `AnamSettings(avatar_id="avatar", voice_id="voice", language="en")` |
-| `tavus`               | `TavusSettings \| None`                                                                        | `None`                        | `TavusSettings(face_id="r123")`                                     |
-| `max_session_seconds` | `int`, 30–3600 seconds for the whole call                                                      | `900`                         | `300`                                                               |
-| `input_mode`          | `hands_free` or `push_to_talk`                                                                 | `hands_free`                  | `push_to_talk`                                                      |
-| `camera_to_provider`  | `bool`, Tavus requires perception to be enabled                                                | `False`                       | `True` with `perception="raven-2"`                                  |
-| `perception_to_brain` | `bool`, include current-turn Tavus perception                                                  | `False`                       | `True`                                                              |
-| `name`                | `str \| None`, lowercase letters, digits and hyphens                                           | `None` (generate a name)      | `"sales-coach"`                                                     |
+| Parameter             | Type and allowed values                                                                                                                                                                                           | Default                                                | Example                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------- |
+| `prompt`              | `str \| None`, system prompt for the SDK brain or an ephemeral Anam LLM. Never sent to a saved Anam persona or hosted Tavus PAL. Built-in model adapters require it; a custom `brain` function may leave it empty | `None`                                                 | `"Coach sales calls."`                                              |
+| `brain`               | `sdk`, `provider` or `None`                                                                                                                                                                                       | `None` (inherit server default `sdk`)                  | `"provider"`                                                        |
+| `greeting`            | `str \| None`, opening line                                                                                                                                                                                       | `None` (silent)                                        | `"Hi!"`                                                             |
+| `providers`           | `Sequence[ProviderName] \| None`, unique `anam` and `tavus` names with settings, primary first                                                                                                                    | `None` (inherit server order)                          | `["anam", "tavus"]`                                                 |
+| `anam`                | `AnamSettings \| None`                                                                                                                                                                                            | `None`                                                 | `AnamSettings(avatar_id="avatar", voice_id="voice", language="en")` |
+| `tavus`               | `TavusSettings \| None`                                                                                                                                                                                           | `None`                                                 | `TavusSettings(face_id="r123")`                                     |
+| `max_session_seconds` | `int`, 30–3600 seconds for the whole call                                                                                                                                                                         | `900`                                                  | `300`                                                               |
+| `input_mode`          | `hands_free` or `push_to_talk`                                                                                                                                                                                    | `hands_free`                                           | `push_to_talk`                                                      |
+| `camera`              | `off`, `optional`, `required` or `None`. Needs Tavus perception; `required` needs every provider in the order to accept the camera                                                                                | `None` (derived from `camera_to_provider`, else `off`) | `"required"` with `providers=["tavus"]`                             |
+| `camera_to_provider`  | `bool`, deprecated alias: `True` means `camera="optional"`                                                                                                                                                        | `False`                                                | `True`                                                              |
+| `perception_to_brain` | `bool`, include current-turn Tavus perception                                                                                                                                                                     | `False`                                                | `True`                                                              |
+| `name`                | `str \| None`, lowercase letters, digits and hyphens                                                                                                                                                              | `None` (generate a name)                               | `"sales-coach"`                                                     |
 
-`AnamSettings` requires `avatar_id` and `voice_id`. It accepts `avatar_model`, `language`, `voice_source`, `voice_detection`, and `data_retention`. `TavusSettings` requires `face_id`. It accepts `pal_id`, `tts` (`TavusVoice`), `perception` (`off`, `raven-1`, `raven-2`), and `turn_taking_patience` (`low`, `medium`, `high`). `TavusVoice` takes `engine` (`cartesia` or `elevenlabs`), `external_voice_id`, and optional `model` and `api_key_env`. Their constructors raise `PersonaConfigError` for invalid settings, including nested voice settings. They use the same validation as [persona files](/docs/personas).
+`AnamSettings` accepts `avatar_id`, `voice_id`, `llm_id`, `persona_id`, `brain`, `prompt_override` (provider mode only), `avatar_model`, `language`, `voice_source`, `voice_detection` and `data_retention`. Avatar and voice are required for an ephemeral persona. `TavusSettings` requires `face_id`. It accepts `pal_id`, `tts` (`TavusVoice`), `perception` (`off`, `raven-1`, `raven-2`), and `turn_taking_patience` (`low`, `medium`, `high`). `TavusVoice` takes `engine` (`cartesia` or `elevenlabs`), `external_voice_id`, and optional `model` and `api_key_env`. Both settings constructors accept a per-provider `brain` override. Invalid settings raise `PersonaConfigError`. Tavus PAL runtime variants require omitting `pal_id`. Legacy [persona files](/docs/personas#tavus) with an explicit PAL load with a warning and ignore these runtime overrides. [Complete Python API reference](https://github.com/ixylor/persona/tree/main/packages/python#api-reference)
 
 ### create_session and validate_persona
 
 - `await server.create_session(persona, *, metadata=None, user_id=None, input_mode=None, check="ids")` checks capacity and the per-user limit, runs pre-flight, and starts the provider. Pass a trusted `user_id` from application authentication. Metadata accepts up to 8 KiB of UTF-8 JSON. `input_mode` overrides the persona's initial mode.
-- `await server.validate_persona(persona, check="ids")` runs the same checks without a session reservation or billable provider start. It returns a `ValidationReport` with `ok`, `check`, the resolved `providers` order, and `primary_llm` for an LLM chain. A save form can call it before persisting a persona.
-- `SessionGrant.model_dump(mode="json")` returns the session ID, client token, persona name, current provider and attempt, remaining order, deadline, browser credentials, and client settings. Keep the grant in browser memory as a session capability.
+- `await server.validate_persona(persona, check="ids")` runs the same checks without a session reservation or billable provider start. It returns a `ValidationReport` with `ok`, `check`, eligible `providers`, any fallback outage `warnings`, `primary_llm` for an SDK LLM chain, and the effective `camera` requirement. A save form can call it before persisting a persona.
+- `SessionGrant.model_dump(mode="json")` returns the session ID, client token, persona name, current provider and attempt, remaining order, deadline, browser credentials, and client settings, including `camera` and `brain_mode`. Keep the grant in browser memory as a session capability.
 
-| Check    | Behavior                                                                                                                                                                          |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `none`   | Use for trusted, previously validated personas. Local configuration and budget checks still apply.                                                                                |
-| `ids`    | Default. Validate Anam avatar, voice, and deployment LLM. Validate Tavus face readiness and effective PAL. Check every model in the configured brain chain.                       |
-| `strict` | Also test the exact Tavus face and PAL in a free `test_mode` conversation and probe the primary LLM in a configured brain chain. A custom brain function is checked for presence. |
+| Check    | Behavior                                                                                                                                                                                                                     |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `none`   | Use for trusted, previously validated personas. Local configuration and budget checks still apply, including runtime PAL prerequisites (public HTTPS URL, secrets, private voice key).                                       |
+| `ids`    | Default. Validate Anam avatar, voice, and deployment LLM. Validate Tavus face readiness and effective PAL. Check every model in the configured brain chain.                                                                  |
+| `strict` | Also test the exact Tavus face and PAL in a free `test_mode` conversation. When a remaining provider uses the SDK brain, probe the primary LLM in a configured brain chain; a custom brain function is checked for presence. |
 
-Provider checks run concurrently within an eight-second timeout, configurable with `preflight_timeout_seconds`. Positive ID lookups are cached for ten minutes. Successful primary LLM probes are cached for three minutes. Tavus has no external voice lookup. Both `ids` and `strict` verify that Anam LLMs and Tavus PALs point to this deployment's brain. When a runtime PAL is needed, both levels can provision and verify it before any billable start, including when Tavus is a fallback. An explicit `pal_id` takes precedence, otherwise compatible personas use `TAVUS_PAL_ID` or an SDK-owned, reusable runtime PAL.
+Provider checks run concurrently with an eight-second request deadline by default. Positive ID checks are cached for ten minutes and strict SDK brain probes for three minutes. A rejected API key or ID is a configuration error on every provider, primary or fallback, and blocks the start. Only timeouts, network errors, 408, 429 and 5xx count as an outage: an unavailable fallback produces a warning in `ValidationReport.warnings` and is removed from this session's order, and an unavailable primary returns `503 preflight_unavailable`. SDK-mode LLM and PAL checks verify the deployment brain URL. Runtime PAL discovery is shared per configuration and can finish in the background if a request times out. A later request can use the cached PAL.
 
 ### Errors
 
 `SessionStartError` exposes `code`, `provider`, `field`, and `http_status`. `to_dict()` returns the SDK body with `error` (the stable code), `message` and available context. `PersonaConfigError` is a subtype.
 
-| HTTP | Code                                                                  | Meaning                                                          |
-| ---- | --------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| 422  | `invalid_persona`, `invalid_session_input`                            | Persona or session arguments failed local validation.            |
-| 422  | `anam_avatar_not_found`, `anam_voice_not_found`, `anam_llm_not_found` | An Anam ID was missing.                                          |
-| 422  | `tavus_face_not_found`, `tavus_face_not_ready`, `tavus_pal_not_found` | A Tavus resource was missing or the face was still training.     |
-| 422  | `anam_llm_foreign`, `tavus_pal_foreign`                                | The resource's brain URL points outside this deployment or is missing. |
-| 422  | `tavus_pal_invalid`                                                   | Tavus rejected the runtime PAL settings.                        |
-| 422  | `tavus_pal_unowned`                                                   | The SDK could not verify a runtime PAL's ownership.              |
-| 422  | `tavus_combination_invalid`                                           | The free strict test rejected the face and PAL combination.      |
-| 429  | `budget_exceeded`, `user_session_limit`                               | No session capacity is available.                                |
-| 409  | `deadline_reached`                                                    | Too little time remains to open a provider attempt.              |
-| 502  | `providers_failed`                                                    | Provider startup failed after pre-flight.                        |
-| 503  | `brain_unavailable`, `preflight_unavailable`, `server_not_started`    | The brain, provider checks, or the SDK lifespan are unavailable. |
-| 503  | `tavus_pal_cache_unavailable`, `session_store_unavailable`              | Storage failed during runtime PAL resolution or session startup. |
+| HTTP | Code                                                                                            | Meaning                                                                                                                                                                    |
+| ---- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422  | `invalid_persona`, `invalid_session_input`                                                      | Persona or session arguments failed local validation.                                                                                                                      |
+| 422  | `anam_unauthorized`, `tavus_unauthorized`                                                       | The provider rejected the API key (401 or 403), on the primary or a fallback.                                                                                              |
+| 422  | `anam_avatar_not_found`, `anam_voice_not_found`, `anam_llm_not_found`, `anam_persona_not_found` | An Anam ID was missing.                                                                                                                                                    |
+| 422  | `tavus_face_not_found`, `tavus_face_not_ready`, `tavus_pal_not_found`                           | A Tavus resource was missing or the face was still training.                                                                                                               |
+| 422  | `anam_<kind>_invalid`, `tavus_<kind>_invalid`                                                   | The provider rejected a configured ID with another client error, such as 422.                                                                                              |
+| 422  | `tavus_pal_camera_unavailable`                                                                  | The persona allows the camera, but the explicit PAL has no perception layer.                                                                                               |
+| 422  | `anam_llm_foreign`, `tavus_pal_foreign`                                                         | The resource's brain URL points outside this deployment or is missing.                                                                                                     |
+| 422  | `tavus_pal_invalid`                                                                             | Tavus rejected the runtime PAL settings.                                                                                                                                   |
+| 422  | `tavus_pal_unowned`                                                                             | The SDK could not verify a runtime PAL's ownership.                                                                                                                        |
+| 422  | `tavus_combination_invalid`                                                                     | The free strict test rejected the face and PAL combination.                                                                                                                |
+| 429  | `budget_exceeded`, `user_session_limit`                                                         | No session capacity is available.                                                                                                                                          |
+| 409  | `deadline_reached`                                                                              | Too little time remains to open a provider attempt.                                                                                                                        |
+| 502  | `providers_failed`                                                                              | Provider startup failed after pre-flight.                                                                                                                                  |
+| 503  | `brain_unavailable`, `preflight_unavailable`, `server_not_started`                              | A strict brain probe or the SDK lifespan is unavailable, or a primary lookup timed out, hit a network error, 408, 429 or 5xx. Invalid SDK brain configuration returns 422. |
+| 503  | `tavus_pal_cache_unavailable`, `session_store_unavailable`                                      | Storage failed during runtime PAL resolution or session startup.                                                                                                           |

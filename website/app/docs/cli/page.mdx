@@ -10,22 +10,24 @@ export const metadata = {
 
 The Python package installs the `ixylor-persona` command. Run it in the environment containing your server-side provider keys.
 
+Set up provider resources once for the SDK brain. Build and start each persona in your application code. [How configuration works](/docs/quick-start#how-configuration-works)
+
 ## Set up providers
 
 ```sh title="Preview provider setup"
 ixylor-persona setup --public-base-url https://persona.example.com --dry-run
 ```
 
-| Option              | Purpose                                                       |
-| ------------------- | ------------------------------------------------------------- |
-| `--personas`        | Optional persona file or directory for voice parity and explicit PALs. |
-| `--public-base-url` | Required public HTTPS URL.                                    |
-| `--prefix`          | Route mount prefix, default `/persona`.                       |
-| `--dry-run`         | Preview request methods, URLs and bodies with secrets masked. |
-| `--replace`         | Update the registered Anam LLM and Tavus PALs in place.       |
-| `--wait-seconds`    | Maximum wait for public DNS and HTTPS health before registration. Defaults to 60. |
+| Option              | Purpose                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `--personas`        | Optional persona file or directory for voice parity and explicit PALs.               |
+| `--public-base-url` | Required public HTTPS URL.                                                           |
+| `--prefix`          | Route mount prefix, default `/persona`.                                              |
+| `--dry-run`         | Preview request methods, URLs and bodies with secrets masked.                        |
+| `--replace`         | Update the registered Anam LLM and Tavus PALs in place. Refuses provider-hosted IDs. |
+| `--wait-seconds`    | Maximum wait for public DNS and HTTPS health before registration. Defaults to 60.    |
 
-Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
+Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It also refuses, before any provider request, to change an LLM or PAL that a persona in `--personas` marks as provider-hosted, because those belong to you and the SDK never modifies them. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values in the server environment. Rerun setup with `--replace` only if the public URL changes. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
 
 See [Provider setup](/docs/provider-setup) for the IDs to save and the replacement workflow.
 
@@ -37,6 +39,8 @@ ixylor-persona check --brain
 ```
 
 `check` validates the configured providers' environment, checks the public HTTPS `/health` response and verifies that the SDK brain endpoint returns `401` for an invalid bearer secret. It uses `PERSONA_PUBLIC_BASE_URL` unless `--public-base-url` is supplied, and `--prefix` defaults to `/persona`. It opens no avatar session. With `--brain`, it sends a short test message through the configured primary built-in brain in `PERSONA_BRAIN_ORDER` and prints the first tokens and latency. That flag makes one model request. Exit code `0` means the checks passed and `2` means a problem was found.
+
+For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on `validate_persona` or session start.
 
 ## Inspect open sessions
 
@@ -70,15 +74,15 @@ The CLI loads `.env` from the current directory and preserves variables already 
 
 `status`, `list` and `kill-all` report each missing key, for example `Anam: skipped (ANAM_API_KEY not set)`. All three exit with code 2 if neither provider key is set.
 
-| Commands                     | Environment variables                                                                                                                                                                               |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Commands                     | Environment variables                                                                                                                                                                                                   |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `setup`                      | `PERSONA_BRAIN_SECRET` and configured provider keys. Set `ANAM_LLM_ID` and `TAVUS_PAL_ID` to reuse existing resources. For a new or replaced default PAL, give `TAVUS_DEFAULT_FACE_ID` or a Tavus face in `--personas`. |
-| `check`                      | Public URL, brain secret, configured provider keys and IDs, and `PERSONA_TAVUS_CALLBACK_SECRET` with Tavus. `--brain` also uses `PERSONA_BRAIN_ORDER` and the configured model's environment. |
-| `status`, `list`, `kill-all` | `ANAM_API_KEY`, `TAVUS_API_KEY` and optional `ANAM_API_KEY_ID`. A provider with no key is skipped.                                                                                                  |
-| `export-contracts`           | No provider or secret variables.                                                                                                                                                                    |
+| `check`                      | Public URL, brain secret, configured provider keys and IDs, and `PERSONA_TAVUS_CALLBACK_SECRET` with Tavus. `--brain` also uses `PERSONA_BRAIN_ORDER` and the configured model's environment.                           |
+| `status`, `list`, `kill-all` | `ANAM_API_KEY`, `TAVUS_API_KEY` and optional `ANAM_API_KEY_ID`. A provider with no key is skipped.                                                                                                                      |
+| `export-contracts`           | No provider or secret variables.                                                                                                                                                                                        |
 
-| Exit code | Meaning                                                                                                                                             |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | Command completed successfully.                                                                                                                     |
-| `1`       | Setup or export failed, the operator declined the cleanup prompt, or a non-interactive `kill-all` without `--yes` completed its deprecated listing. |
+| Exit code | Meaning                                                                                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Command completed successfully.                                                                                                                               |
+| `1`       | Setup or export failed, the operator declined the cleanup prompt, or a non-interactive `kill-all` without `--yes` completed its deprecated listing.           |
 | `2`       | CLI usage error, provider registration HTTP failure, failed deployment check, no provider keys for a management command, incomplete results, or failed stops. |

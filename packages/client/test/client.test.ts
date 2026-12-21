@@ -5,6 +5,7 @@ import type { SessionGrant } from '../src';
 import { Api } from '../src/api';
 import { browserClock } from '../src/timers';
 import { TranscriptStore } from '../src/transcript';
+import { ConformanceStream, ConformanceTrack } from './conformance/adapter.conformance';
 import { turnAnswer } from './turn-answer';
 
 const anam: SessionGrant = {
@@ -46,26 +47,24 @@ function currentGrant(grant: SessionGrant) {
 const response = (value: unknown, status = 200): Response =>
   ({ ok: status < 400, status, json: () => Promise.resolve(value) }) as Response;
 let fetcher: ReturnType<typeof vi.fn>;
-let stream: MediaStream;
+function mediaStream(options: MediaStreamConstraints = { audio: true }): MediaStream {
+  const tracks: ConformanceTrack[] = [];
+  if (options.audio) {
+    const device = options.audio === true ? undefined : options.audio.deviceId;
+    const exact =
+      device && !Array.isArray(device) && typeof device === 'object' ? device.exact : device;
+    tracks.push(new ConformanceTrack('audio', typeof exact === 'string' ? exact : undefined));
+  }
+  if (options.video) tracks.push(new ConformanceTrack('video'));
+  return new ConformanceStream(tracks) as unknown as MediaStream;
+}
 beforeEach(() => {
   vi.useFakeTimers();
-  stream = {
-    clone: () =>
-      ({
-        getTracks: () => [],
-        getAudioTracks: () => [],
-        getVideoTracks: () => [],
-      }) as unknown as MediaStream,
-    getTracks: () => [],
-    getAudioTracks: () => [],
-    getVideoTracks: () => [],
-    removeTrack: () => undefined,
-    addTrack: () => undefined,
-  } as unknown as MediaStream;
+  ConformanceTrack.all.length = 0;
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: vi.fn(() => Promise.resolve(stream)),
+      getUserMedia: vi.fn(async (options: MediaStreamConstraints) => mediaStream(options)),
       enumerateDevices: vi.fn(() => Promise.resolve([])),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
@@ -90,6 +89,16 @@ afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
   vi.useRealTimers();
 });
+/** Serve `grant` from `POST /sessions` instead of the default Anam grant. */
+function serveFirstGrant(grant: SessionGrant): void {
+  fetcher.mockImplementation((url: string, init?: RequestInit) =>
+    Promise.resolve(
+      response(
+        url.endsWith('/sessions') ? grant : url.endsWith('/turn') ? turnAnswer(init) : undefined,
+      ),
+    ),
+  );
+}
 function client(a = new FakeAdapter(), t = new FakeAdapter()) {
   return {
     client: new PersonaClient({
@@ -101,22 +110,124 @@ function client(a = new FakeAdapter(), t = new FakeAdapter()) {
     t,
   };
 }
-function directSession(a: FakeAdapter, t = new FakeAdapter(), grant = anam): PersonaSession {
+async function directSession(a: FakeAdapter, t = new FakeAdapter()): Promise<PersonaSession> {
+  const media = new DeviceManager();
+  await media.requestPermissions({ audio: true, video: false });
   return new PersonaSession(
-    grant,
+    anam,
     new Api('/persona', fetcher as unknown as typeof fetch, () => ({})),
     { anam: () => a, tavus: () => t },
-    new DeviceManager(),
+    media,
     browserClock,
   );
 }
 
 describe('PersonaClient', () => {
-  it('connects with a customer grant without requesting another grant', async () => {
-    const instance = client().client;
-    const session = await instance.connect({ grant: currentGrant(anam) });
+  it('prepares the microphone, fetches the customer grant, then starts the adapter', async () => {
+    const { client: instance, a } = client();
+    const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+    const issueGrant = vi.fn(async () => currentGrant(anam));
+    const start = vi.spyOn(a, 'start');
+
+    await instance.prepareMicrophone();
+    expect(fetcher).not.toHaveBeenCalled();
+    const grant = await issueGrant();
+    const session = await instance.connect({ grant });
     await session.end();
+
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).toHaveBeenCalledBefore(issueGrant);
+    expect(issueGrant).toHaveBeenCalledBefore(start);
     expect(fetcher).not.toHaveBeenCalledWith('/persona/sessions', expect.anything());
+  });
+
+  it('ends a supplied grant with its capability when the microphone was not prepared', async () => {
+    const { client: instance, a } = client();
+    const grant = currentGrant(anam);
+
+    const result = await instance.connect({ grant }).then(
+      async (session) => {
+        await session.end();
+      },
+      (cause: unknown) => cause,
+    );
+
+    expect(result).toMatchObject({ code: 'microphone_not_ready' });
+    expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    expect(a.contexts).toHaveLength(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`/persona/sessions/${grant.session_id}/end`);
+    expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${grant.client_token}`);
+  });
+
+  it.each([
+    ['NotAllowedError', 'mic_permission_denied'],
+    ['NotFoundError', 'mic_not_found'],
+    ['OverconstrainedError', 'mic_not_found'],
+    ['NotReadableError', 'mic_in_use'],
+  ])('surfaces %s as %s during microphone pre-flight', async (name, code) => {
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+      new DOMException('Cannot open microphone', name),
+    );
+    const { client: instance } = client();
+
+    await expect(instance.prepareMicrophone()).rejects.toMatchObject({ code });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('releases a prepared microphone when the user cancels before fetching a grant', async () => {
+    const { client: instance } = client();
+    await instance.prepareMicrophone();
+    const track = instance.devices.getStream()?.getAudioTracks()[0];
+    instance.releaseMicrophone();
+
+    expect(track?.readyState).toBe('ended');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('starts no session during a long microphone prompt for a customer endpoint', async () => {
+    const { client: instance, a } = client();
+    const getUserMedia = vi.mocked(navigator.mediaDevices.getUserMedia);
+    getUserMedia.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(mediaStream()), 60_000)),
+    );
+    const createSession = vi.fn(async () => currentGrant(anam));
+    const start = vi.spyOn(a, 'start');
+
+    const connecting = instance.connect({ createSession });
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(createSession).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await (await connecting).end();
+
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(getUserMedia).toHaveBeenCalledBefore(createSession);
+    expect(createSession).toHaveBeenCalledBefore(start);
+  });
+
+  it('heartbeats while an adapter is starting after microphone pre-flight', async () => {
+    const adapter = new FakeAdapter({ start: 'stall' });
+    const { client: instance } = client(adapter);
+    const controller = new AbortController();
+    const grant = currentGrant(anam);
+    const creating = vi.fn(async () => ({
+      ...grant,
+      client_config: { ...grant.client_config, start_timeout_ms: 60_000 },
+    }));
+
+    const connecting = instance.connect({ createSession: creating, signal: controller.signal });
+    await vi.waitFor(() => expect(adapter.calls).toContain('start'));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(creating).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/heartbeat'))).toHaveLength(
+      1,
+    );
+    controller.abort();
+    await expect(connecting).rejects.toMatchObject({ code: 'aborted' });
   });
 
   it.each([anam, tavus])('starts a delayed $provider customer session muted', async (grant) => {
@@ -150,6 +261,7 @@ describe('PersonaClient', () => {
 
   it('starts a supplied hands-free grant muted when the caller requests push to talk', async () => {
     const { client: instance, a } = client();
+    await instance.prepareMicrophone();
     const session = await instance.connect({
       grant: currentGrant(anam),
       inputMode: 'push_to_talk',
@@ -289,12 +401,11 @@ describe('PersonaClient', () => {
 
     const first = instance.connect({ persona: 'coach' });
     const second = instance.connect({ persona: 'coach' });
-    allow(stream);
+    allow(mediaStream());
     const sessions = await Promise.all([first, second]);
     await Promise.all(sessions.map((session) => session.end()));
 
-    // The fake stream has no audio tracks, so the session itself asks again on connect;
-    // the shared promise and the single server session are what this test guards.
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
     expect(second).toBe(first);
     expect(sessions[1]).toBe(sessions[0]);
     expect(fetcher.mock.calls.filter(([url]) => url === '/persona/sessions')).toHaveLength(1);
@@ -313,6 +424,92 @@ describe('PersonaClient', () => {
     expect(second).not.toBe(first);
     await expect(first).rejects.toMatchObject({ code: 'aborted' });
     await (await second).end();
+  });
+
+  it('ends each distinct unused grant with its own token while sharing duplicate grants', async () => {
+    const instance = client().client;
+    const firstGrant = currentGrant(tavus);
+    const otherGrant = {
+      ...firstGrant,
+      session_id: 'ps_' + 'b'.repeat(26),
+      client_token: 'b'.repeat(43),
+    };
+    const first = instance.connect({ grant: firstGrant });
+    expect(instance.connect({ grant: { ...firstGrant } })).toBe(first);
+    const second = instance.connect({ grant: otherGrant });
+    await Promise.all([
+      expect(first).rejects.toMatchObject({ code: 'microphone_not_ready' }),
+      expect(second).rejects.toMatchObject({ code: 'connect_in_progress' }),
+    ]);
+    expect(
+      (fetcher.mock.calls as Array<[string, RequestInit]>).map(([url, init]) => [
+        url,
+        new Headers(init.headers).get('Authorization'),
+      ]),
+    ).toEqual(
+      [firstGrant, otherGrant].map(({ session_id, client_token }) => [
+        `/persona/sessions/${session_id}/end`,
+        `Bearer ${client_token}`,
+      ]),
+    );
+  });
+
+  it('keeps the microphone claimed by an immediate retry after aborting a pending customer request', async () => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const instance = client().client;
+    const controller = new AbortController();
+    let finishFirst: (grant: SessionGrant) => void = () => undefined;
+    const pending = new Promise<SessionGrant>((resolve) => {
+      finishFirst = resolve;
+    });
+    const createSession = vi.fn(() => pending);
+    await instance.prepareMicrophone();
+    const first = instance.connect({ createSession, signal: controller.signal });
+    await vi.waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    const firstRejected = expect(first).rejects.toMatchObject({ code: 'aborted' });
+    controller.abort();
+    const second = instance.connect({
+      createSession: async () => currentGrant(tavus),
+    });
+    await firstRejected;
+    const session = await second;
+    const unused = { ...currentGrant(anam), session_id: 'ps_' + 'b'.repeat(26) };
+    finishFirst(unused);
+    await vi.waitFor(() => {
+      expect(
+        fetcher.mock.calls.some(([url]) => url === `/persona/sessions/${unused.session_id}/end`),
+      ).toBe(true);
+    });
+    expect(session.getState()).toBe('live');
+    await session.end();
+  });
+
+  it.each([
+    ['customer error', 'anam_voice_not_found'],
+    ['malformed grant', 'invalid_grant'],
+    ['aborted signal', 'aborted'],
+    ['different device', 'microphone_not_ready'],
+  ])('releases the prepared microphone on a direct grant failure (%s)', async (scenario, code) => {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const instance = client().client;
+    const controller = new AbortController();
+    await instance.prepareMicrophone({ deviceId: 'original' });
+    const track = instance.devices.getStream()?.getAudioTracks()[0];
+    if (scenario === 'aborted signal') controller.abort();
+    const grant =
+      scenario === 'customer error'
+        ? { detail: { error: code } }
+        : scenario === 'malformed grant'
+          ? {}
+          : currentGrant(tavus);
+    await expect(
+      instance.connect({
+        grant,
+        signal: controller.signal,
+        devices: scenario === 'different device' ? { mic: 'another' } : undefined,
+      }),
+    ).rejects.toMatchObject({ code });
+    expect(track?.readyState).toBe('ended');
   });
 
   it('fails over and stops the server session when a provider module fails to load', async () => {
@@ -337,7 +534,7 @@ describe('PersonaClient', () => {
   it('does not allocate a new stall timeout for each video frame', async () => {
     const a = new FakeAdapter();
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
-    const session = directSession(a);
+    const session = await directSession(a);
     await session.connect();
     const timersAtLive = setTimeoutSpy.mock.calls.length;
     for (let frame = 0; frame < 30; frame++) a.emit('videoFrame', undefined);
@@ -350,7 +547,7 @@ describe('PersonaClient', () => {
     const session = await instance.connect({ persona: 'coach', metadata: { source: 'test' } });
     expect(session.getState()).toBe('live');
     expect(a.calls).toContain('start');
-    expect(a.contexts[0]?.micStream).not.toBe(stream);
+    expect(a.contexts[0]?.micStream).not.toBe(instance.devices.getStream());
     expect(fetcher).toHaveBeenCalledWith(
       '/persona/sessions',
       expect.objectContaining({
@@ -369,11 +566,11 @@ describe('PersonaClient', () => {
     await session.end();
   });
   it('emits the connecting state sequence', async () => {
-    const session = directSession(new FakeAdapter());
+    const session = await directSession(new FakeAdapter());
     const states: string[] = [];
     session.on('state', (state) => states.push(state));
     await session.connect();
-    expect(states).toEqual(['requesting_permissions', 'connecting', 'live']);
+    expect(states).toEqual(['connecting', 'live']);
     await session.end();
   });
   it('exposes a browser gesture recovery path for blocked autoplay', async () => {
@@ -612,19 +809,52 @@ describe('PersonaClient', () => {
     expect(fetcher).not.toHaveBeenCalled();
     expect(a.calls).toEqual([]);
   });
-  it('keeps a session-level microphone denial as an error state and stops the server session', async () => {
+  it('never calls the customer endpoint when the microphone is denied', async () => {
     vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
       new DOMException('Permission denied', 'NotAllowedError'),
     );
-    const session = directSession(new FakeAdapter());
-    await session.connect();
-    expect(session.getState()).toBe('error');
-    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/failover'))).toHaveLength(
-      0,
+    const createSession = vi.fn(async () => currentGrant(anam));
+    const { client: instance, a } = client();
+
+    await expect(instance.connect({ createSession })).rejects.toMatchObject({
+      code: 'mic_permission_denied',
+    });
+    expect(createSession).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(a.contexts).toHaveLength(0);
+  });
+  it('ends a grant if the microphone is unplugged while the customer endpoint is pending', async () => {
+    const { client: instance, a } = client();
+    const grant = currentGrant(anam);
+    const createSession = async () => {
+      instance.devices.getStream()?.getAudioTracks()[0]?.stop();
+      return grant;
+    };
+
+    await expect(instance.connect({ createSession })).rejects.toMatchObject({
+      code: 'microphone_not_ready',
+    });
+    expect(a.contexts).toHaveLength(0);
+    expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      '/persona/sessions/' + grant.session_id + '/end',
+      expect.anything(),
     );
-    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+  });
+  it('ends the session if the microphone stops during adapter startup', async () => {
+    const { client: instance, a } = client();
+    const start = a.start.bind(a);
+    vi.spyOn(a, 'start').mockImplementation(async (credentials, context) => {
+      instance.devices.getStream()?.getAudioTracks()[0]?.stop();
+      await start(credentials, context);
+    });
+
+    const session = await instance.connect({ createSession: async () => currentGrant(anam) });
+
+    expect(session.getState()).toBe('error');
+    expect(a.calls).toContain('stop');
+    expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/end'))).toHaveLength(1);
     await session.end();
-    expect(fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
   });
   it.each([
     'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
@@ -741,8 +971,10 @@ describe('PersonaClient', () => {
     )?.[1] as RequestInit | undefined;
     expect(failoverRequest?.body).toContain('"target":"tavus"');
     expect(t.calls).toEqual(
-      expect.arrayContaining(['mode:push_to_talk', 'mute:true', 'mic:mic-2', 'cameraDevice:cam-2']),
+      expect.arrayContaining(['mode:push_to_talk', 'mute:true', 'cameraDevice:cam-2']),
     );
+    expect(t.calls).not.toContain('mic:mic-2');
+    expect(t.contexts[0]?.micStream.getAudioTracks()[0]?.getSettings().deviceId).toBe('mic-2');
     await session.end();
   });
   it('cancels a pending failover when ending', async () => {
@@ -772,7 +1004,7 @@ describe('PersonaClient', () => {
       });
     };
     const t = new FakeAdapter();
-    const session = directSession(a, t);
+    const session = await directSession(a, t);
     const connecting = session.connect();
     await vi.waitFor(() => {
       expect(a.calls).toContain('start');
@@ -788,7 +1020,7 @@ describe('PersonaClient', () => {
   });
   it('cancels a pending connect when ending', async () => {
     const a = new FakeAdapter({ start: 'stall' });
-    const session = directSession(a);
+    const session = await directSession(a);
     const connecting = session.connect();
     await vi.waitFor(() => {
       expect(a.calls).toContain('start');
@@ -800,6 +1032,7 @@ describe('PersonaClient', () => {
     expect(a.calls).toContain('stop');
   });
   it('requests a local preview camera while Anam reports forwarding unsupported', async () => {
+    serveFirstGrant({ ...anam, client_config: { ...anam.client_config, camera: 'optional' } });
     const { client: instance, a } = client(new FakeAdapter({ cameraSupported: false }));
     const session = await instance.connect({ persona: 'coach' });
     expect(await session.setCameraEnabled(true)).toEqual({ supported: false });
@@ -807,7 +1040,21 @@ describe('PersonaClient', () => {
     expect(a.calls).toContain('camera:false');
     await session.end();
   });
+  it('never opens the camera on an attempt whose camera policy is off', async () => {
+    const { client: instance, a } = client(new FakeAdapter({ cameraSupported: true }));
+    const session = await instance.connect({ persona: 'coach' });
+    expect(session.getCameraPolicy()).toBe('off');
+    expect(await session.setCameraEnabled(true)).toEqual({ supported: false });
+    expect(
+      vi
+        .mocked(navigator.mediaDevices.getUserMedia)
+        .mock.calls.some(([constraints]) => Boolean(constraints?.video)),
+    ).toBe(false);
+    expect(a.calls).not.toContain('camera:true');
+    await session.end();
+  });
   it('uses the selected camera for local preview', async () => {
+    serveFirstGrant({ ...anam, client_config: { ...anam.client_config, camera: 'optional' } });
     const { client: instance } = client(new FakeAdapter({ cameraSupported: false }));
     const session = await instance.connect({ persona: 'coach' });
     await session.setCameraDevice('cam-2');

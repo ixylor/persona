@@ -169,6 +169,8 @@ export class TurnController {
   /** Transcript ids of pieces that belong to turns already finished. */
   private readonly retired = new Set<string>();
   private modeVersion = 0;
+  /** Bumped by reset(): a delivery started before it is dropped, never sent. */
+  private resets = 0;
   private pieceOrder = 0;
   private modeRetry?: ReturnType<typeof setTimeout>;
   private readonly hash: (text: string) => Promise<string>;
@@ -199,10 +201,20 @@ export class TurnController {
   /**
    * Change the input mode. An active hold is finished first; the change is sent after any
    * commit already queued, and the mic stays muted until the server confirms it.
+   * With `sync` false (a provider-hosted brain, which has no server turn gate) the mode only
+   * applies locally; the next `syncMode()` tells the server before an SDK-brain attempt.
    */
-  setMode(mode: InputMode): Promise<void> {
+  setMode(mode: InputMode, sync = true): Promise<void> {
     if (this.disposed || mode === this.mode) return Promise.resolve();
     this.mode = mode;
+    if (!sync) {
+      // Results of an earlier mode request no longer describe the wanted mode.
+      ++this.modeVersion;
+      if (this.modeRetry) this.deps.clock.clearTimeout(this.modeRetry);
+      this.modeRetry = undefined;
+      this.transitioning = mode !== this.serverMode;
+      return Promise.resolve();
+    }
     this.transitioning = true;
     this.deps.modeChanged?.();
     if (this.turn) this.finish(this.turn);
@@ -373,6 +385,29 @@ export class TurnController {
     else this.restartQuiet(turn);
     return true;
   }
+  /**
+   * The brain changed between attempts: drop the current hold and every finished turn not
+   * yet delivered (each emits `discarded`), so words buffered for one brain are never sent
+   * to another. Returns the ids of the dropped turns.
+   */
+  reset(): string[] {
+    if (this.disposed) return [];
+    ++this.resets;
+    const dropped: string[] = [];
+    const turn = this.turn;
+    if (turn) {
+      this.clearTimers(turn);
+      this.turn = undefined;
+      for (const id of turn.pieces.keys()) remember(this.retired, id);
+      dropped.push(...turn.carried.map((item) => item.id), turn.id);
+    }
+    for (const pending of this.queue.splice(0)) {
+      for (const id of pending.pieces.keys()) remember(this.retired, id);
+      dropped.push(pending.id);
+    }
+    for (const id of dropped) this.deps.emitTurn({ state: 'discarded', turn_id: id });
+    return dropped;
+  }
   /** Cancel every pending wait, retry and commit; later calls do nothing. */
   dispose(): void {
     this.disposed = true;
@@ -484,6 +519,7 @@ export class TurnController {
     // In push to talk the server admits the provider's brain call only for a commit. It is
     // made right before delivery, so it never waits behind a failover and never expires.
     const commit = this.serverMode === 'push_to_talk';
+    const resets = this.resets;
     try {
       // Before anything is committed or recorded: a turn the provider cannot take as one
       // message is refused whole, never split into several responses.
@@ -518,6 +554,12 @@ export class TurnController {
       commit_rtt_ms: commitRtt,
     };
     if (this.isDisposed()) return;
+    if (resets !== this.resets) {
+      // The brain changed while committing: this turn is dropped (see reset()).
+      if (commit) this.withdraw(item.id);
+      this.deps.emitTurn({ state: 'discarded', turn_id: item.id });
+      return;
+    }
     const hold = this.turn;
     if (hold || !(this.deps.isReady?.() ?? true)) {
       // A new hold began, or the provider went away, while committing: do not send now.

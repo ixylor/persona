@@ -118,7 +118,7 @@ def test_example_supports_deployment_pal_on_current_and_standalone_sdk(
     assert persona.providers.tavus is not None
     assert persona.providers.tavus.pal_id is None
 
-    monkeypatch.setattr("app.env_settings", lambda: {})
+    monkeypatch.setattr("app.env_settings", dict)
     (legacy,) = _personas("real")
     assert legacy.providers.tavus is not None
     assert legacy.providers.tavus.pal_id == "pal_from_env"
@@ -216,3 +216,20 @@ def test_brain_order_overrides_demo(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             client.post(f"/persona/sessions/{sid}/end")
     assert model.closed == [True]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/persona-example/fake-provider/ps_1/respond", {"text": "private" * 15_000}),
+        ("/persona/sessions", {"input_mode": "private" * 15_000}),
+    ],
+)
+def test_invalid_input_is_rejected_without_echo(
+    monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, str]
+) -> None:
+    monkeypatch.setenv("PERSONA_MODE", "fake")
+    with TestClient(create_app()) as client:
+        response = client.post(path, json=body, headers=FAKE)
+    assert response.status_code == 422
+    assert len(response.content) < 512 and "private" not in response.text

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.4.1 — 2026-12-21
+
+- Keep a healthy primary when a fallback's pre-flight is temporarily unavailable. Validation reports a warning and excludes the fallback for that session. Definite configuration errors still prevent startup.
+- Prepare and verify the browser microphone before any session is created. Direct grant flows use `prepareMicrophone()` before the customer endpoint; missing preparation ends the grant with its capability. React shows `Allow microphone` before calling the endpoint. Active sessions continue heartbeating during adapter startup.
+- Reject an explicit Tavus PAL combined with runtime voice, perception or turn-taking overrides in code. Existing persona files continue to load with a warning.
+- Continue Tavus runtime PAL discovery and creation in one bounded background task per configuration. Later requests can use the result after an earlier timeout.
+- Support provider-hosted LLMs with Anam LLMs, saved Anam personas and Tavus PALs, including mixed SDK and provider brain modes across failover. Provider-only deployments can skip CLI setup and the public brain URL.
+- Document one-time deployment setup and runtime persona configuration. Add app integrations and API references to the three package READMEs.
+
+### Camera
+
+- New per-persona `camera`: `"off"` (default), `"optional"` or `"required"`, set with `build_persona(camera=...)` or `input.camera` in a persona file. `camera_to_provider=True` still works as a deprecated alias for `"optional"`.
+- `"optional"` and `"required"` need Tavus with perception, either runtime `perception` or an explicit PAL whose perception layer is on (pre-flight reads the PAL). `"required"` is only valid when every provider in the order accepts the camera; Anam does not.
+- `Persona.camera`, `ValidationReport.camera` and the grant's `client_config.camera` expose the requirement, so your endpoint can tell the frontend before creating a session.
+
+### Pre-flight and errors
+
+- A rejected key or ID now blocks the start on every provider, primary or fallback. Only timeouts, network errors, 408, 429 and 5xx let a fallback be skipped. New codes: `anam_unauthorized`, `tavus_unauthorized`, `<provider>_<kind>_invalid` and `tavus_pal_camera_unavailable`. A primary 401 is now `<provider>_unauthorized` (422) instead of `preflight_unavailable` (503).
+- The shared runtime PAL task classifies failures the same way for every concurrent caller.
+- Runtime PAL prerequisites (public HTTPS URL, secrets, private voice key) are checked locally before any provider call, even with `check="none"`.
+- With `check="strict"`, the brain probe runs only when a remaining provider uses the SDK brain.
+- Invalid `AnamSettings`, `TavusSettings` and `TavusVoice` raise `PersonaConfigError`, never a raw validation error.
+- SDK routes answer invalid requests with a bounded `422 {"detail": {"error": "invalid_request", "message", "field"}}` and never echo the input. The endpoint examples show the same handler.
+
+### Provider-hosted brains
+
+- **Changed:** a saved Anam persona keeps its own prompt; the persona `prompt` is no longer sent to it. Use `AnamSettings(prompt_override=...)` to send one to a provider-hosted Anam LLM.
+- Grants include `client_config.brain_mode` (`"sdk"` or `"provider"`) for each attempt.
+- Hosted Tavus conversations receive only the ownership marker, without the SDK brain's placeholder instructions.
+- After failover to a saved Anam persona, its saved greeting is suppressed.
+- `PERSONA_BRAIN_ORDER` is honoured when the server default is provider mode, for mixed deployments.
+- An empty `prompt` is accepted again with a custom brain function.
+
+### Browser and React
+
+- Camera joins the pre-flight: new `prepareCamera()` / `releaseCamera()` and `connect({ camera })`. With `"required"`, microphone and camera are both granted before your endpoint creates the session; a refusal means no session. A grant that requires the camera without a prepared one fails with `camera_not_ready` and is ended. New errors `camera_not_found` and `camera_in_use`.
+- **Changed:** `PersonaRoom` takes `camera="off" | "optional" | "required"` (default `"off"`) and hides camera controls unless the camera is enabled. On an `"off"` attempt, `setCameraEnabled(true)` returns `{ supported: false }` and opens nothing.
+- With a provider-hosted LLM (`brain_mode: "provider"`), push-to-talk only mutes and unmutes the microphone, and the avatar may reply on pauses. `session.getBrainMode()` and React `brainMode` expose the mode.
+- A different grant passed while a connect is in flight is rejected with `connect_in_progress` and its session is ended.
+- A failed or aborted connect releases the microphone and camera it prepared, but never tracks a newer attempt is using.
+- The microphone level meter works on the retry screen.
+- The npm packages ship their own README instead of the repository README.
+
+### Shared-account safety
+
+- `setup --replace` refuses to change any LLM or PAL that a persona marks as provider-hosted, before any provider request.
+- Anam sessions labelled as provider-hosted are treated as SDK-owned only with a valid session and attempt key.
+
 ## 0.4.0 — 2026-12-20
 
 - Verify that existing provider resources point to this deployment's brain. Pre-flight provisions and verifies the effective Tavus runtime PAL before starting either provider and keeps it fixed for the session.

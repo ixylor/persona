@@ -86,6 +86,7 @@ function Workspace({ mode, sessionId }: { mode: Mode; sessionId: string | null }
       <div onClickCapture={onStartCapture}>
         <PersonaRoom
           persona="demo"
+          camera="optional"
           onStateChange={stateChange}
           onFailover={(value) =>
             log(`Failover ${value.from} → ${value.to}: ${value.reason} (manual: ${value.manual})`)

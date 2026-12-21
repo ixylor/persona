@@ -528,6 +528,8 @@ async def handle_brain(
                 ),
             )
             return _empty_completion(model, streaming)
+        if session.persona._brain_mode(provider) == "provider":
+            return JSONResponse({"error": "provider_brain"}, status_code=403)
         # Only Tavus adds perception blocks; other providers' text is taken as is, so the
         # server hashes exactly what the browser committed.
         clean = strip_perception if provider == "tavus" else str.strip

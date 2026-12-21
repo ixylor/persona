@@ -1,8 +1,19 @@
 import { PersonaError } from './errors';
+import { browserClock, type Clock } from './timers';
 import { PROVIDER_REGISTRY, isProviderName } from './providers';
 import type { ProviderName } from './providers';
 import type { InputMode, TurnRequest } from './turn';
 
+/**
+ * Who generates an attempt's replies: `sdk` (the SDK server's brain, which honours the
+ * push-to-talk commit gate) or `provider` (an LLM hosted by the avatar provider).
+ */
+export type BrainMode = 'sdk' | 'provider';
+/**
+ * What an attempt needs from the user's camera: `off` (never requested or sent),
+ * `optional` (used when the user turned it on) or `required` (prepared before connecting).
+ */
+export type CameraPolicy = 'off' | 'optional' | 'required';
 /** Credentials and client settings returned by the server. */
 export interface SessionGrant {
   session_id: string;
@@ -39,7 +50,27 @@ export interface SessionGrant {
      * created attempt of a session greets). Absent (older servers) means false.
      */
     greeting?: boolean;
+    /**
+     * Brain of this attempt. Absent (older servers) means `sdk`. With `provider`, push to
+     * talk only opens and closes the microphone (see {@link BrainMode}).
+     */
+    brain_mode?: BrainMode;
+    /**
+     * Camera policy of this attempt. Absent (older servers) is derived from
+     * `camera_to_provider`: true means `optional`, false means `off`.
+     */
+    camera?: CameraPolicy;
   };
+}
+/** The brain of a grant's attempt; absent (older servers) means `sdk`. */
+export function brainMode(grant: SessionGrant): BrainMode {
+  return grant.client_config.brain_mode ?? 'sdk';
+}
+/** The camera policy of a grant's attempt, derived from `camera_to_provider` when absent. */
+export function cameraPolicy(grant: SessionGrant): CameraPolicy {
+  return (
+    grant.client_config.camera ?? (grant.client_config.camera_to_provider ? 'optional' : 'off')
+  );
 }
 /** How the server answered `/end`: the provider stop was confirmed, or is still pending. */
 export type StopState = 'confirmed' | 'pending' | 'unknown';
@@ -50,6 +81,7 @@ export interface EndResult {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+/** Validate a session grant from the SDK server; rejects with `invalid_grant`. */
 export function validateGrant(value: unknown): SessionGrant {
   if (
     !isRecord(value) ||
@@ -96,7 +128,14 @@ export function validateGrant(value: unknown): SessionGrant {
         !Number.isFinite(config.max_session_seconds) ||
         config.max_session_seconds <= 0)) ||
     (config.ptt !== undefined && !isRecord(config.ptt)) ||
-    (config.greeting !== undefined && typeof config.greeting !== 'boolean')
+    (config.greeting !== undefined && typeof config.greeting !== 'boolean') ||
+    (config.brain_mode !== undefined &&
+      config.brain_mode !== 'sdk' &&
+      config.brain_mode !== 'provider') ||
+    (config.camera !== undefined &&
+      config.camera !== 'off' &&
+      config.camera !== 'optional' &&
+      config.camera !== 'required')
   )
     throw new PersonaError('invalid_grant', 'Server returned invalid client settings');
   return value as unknown as SessionGrant;
@@ -316,9 +355,26 @@ export class Api {
   ): Promise<InputMode> {
     return turnMode(await this.post(this.sessionPath(sid, 'turn'), body, signal, token));
   }
-  /** End the session; resolves with whether the server confirmed the provider stop. */
-  async end(sid: string, token?: string, signal?: AbortSignal): Promise<EndResult> {
-    return endResult(await this.post(this.sessionPath(sid, 'end'), undefined, signal, token));
+  /** End the session, with a deadline even if the request does not settle on abort. */
+  async end(sid: string, token?: string, clock: Clock = browserClock): Promise<EndResult> {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = clock.setTimeout(() => {
+        reject(new PersonaError('end_timeout', 'Server end request timed out'));
+        abort.abort();
+      }, 5000);
+    });
+    try {
+      return endResult(
+        await Promise.race([
+          this.post(this.sessionPath(sid, 'end'), undefined, abort.signal, token),
+          deadline,
+        ]),
+      );
+    } finally {
+      if (timer !== undefined) clock.clearTimeout(timer);
+    }
   }
   /**
    * Page-close cleanup. `sendBeacon` with a text/plain body avoids a CORS preflight; the

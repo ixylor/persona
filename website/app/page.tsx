@@ -162,7 +162,7 @@ export default function Home() {
               Talking avatars that don’t drop the call.
             </h1>
             <p className="mt-6 max-w-xl text-lg leading-8 text-ink-muted">
-              Run real-time avatar conversations on Anam and Tavus with your own LLM. When a
+              Run real-time avatar conversations on Anam and Tavus with your LLM or theirs. When a
               provider fails, the call moves to the next one in the same room, transcript and all.
             </p>
             <p className="mt-8 max-w-lg text-sm leading-6 text-ink-muted">
@@ -343,7 +343,7 @@ export default function Home() {
             </h3>
             <LlmLogos className="mt-4" />
             <p className="mt-3 leading-7 text-muted-foreground">
-              No brain code. Set the order in one environment variable. The first words are held
+              Configure the built-in adapters and model order in Python. The first words are held
               back for a moment, so a failed reply is replaced before the avatar speaks.
             </p>
             <CodeBlock

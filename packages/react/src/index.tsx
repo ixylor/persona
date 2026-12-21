@@ -16,7 +16,11 @@ import {
 import {
   PersonaClient,
   PersonaError,
+  type BrainMode,
+  type CameraPolicy,
   type PersonaClientOptions,
+  type PrepareCameraOptions,
+  type PrepareMicrophoneOptions,
   type PersonaSession,
   type SessionState,
   type TranscriptEvent,
@@ -33,12 +37,20 @@ type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
 /** Session options known before connecting. */
 export interface ConnectOptions {
-  /** Request a customer grant on Start. Return the fetch Response or decoded JSON. */
+  /** Grant fetched after calling `prepareMicrophone`. */
+  grant?: unknown;
+  /** Request a customer grant after microphone pre-flight. Return the fetch Response or decoded JSON. */
   createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
   /** Input mode from the first moment (a push-to-talk mic never opens before a hold). */
   inputMode?: InputMode;
   /** Devices chosen before connecting; empty ids mean the browser default. */
   devices?: { mic?: string; camera?: string; speaker?: string };
+  /**
+   * What the app needs from the camera before the session is created: `required` asks for
+   * the camera together with the microphone (a refusal creates no session); `optional` uses
+   * a camera the user already turned on; `off` (default) never asks.
+   */
+  camera?: CameraPolicy;
 }
 type SessionConnectOptions = ConnectOptions & {
   persona?: string;
@@ -63,6 +75,7 @@ interface ContextValue {
   startedAt: number | null;
   endedAt: number | null;
   usedProviders: Provider[];
+  brainMode: BrainMode | null;
   connect: (
     persona?: string | SessionConnectOptions,
     metadata?: Record<string, unknown>,
@@ -150,6 +163,7 @@ export function PersonaProvider({
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [endedAt, setEndedAt] = useState<number | null>(null);
   const [usedProviders, setUsedProviders] = useState<Provider[]>([]);
+  const [brainMode, setBrainMode] = useState<BrainMode | null>(null);
   const listeners = useRef({
     state: new Set<Listener<SessionState>>(),
     transcript: new Set<Listener<TranscriptEvent>>(),
@@ -186,8 +200,9 @@ export function PersonaProvider({
       setUsedProviders([]);
       setEndedAt(null);
       setProvider(null);
+      setBrainMode(null);
       setStartedAt(Date.now());
-      emitState('requesting_permissions');
+      emitState(settings.grant === undefined ? 'requesting_permissions' : 'connecting');
       connecting.current?.abort();
       const controller = new AbortController();
       connecting.current = controller;
@@ -205,6 +220,7 @@ export function PersonaProvider({
         setSession(next);
         setProvider(next.getActiveProvider());
         setUsedProviders([next.getActiveProvider()]);
+        setBrainMode(next.getBrainMode());
         next.on('state', (value) => {
           if (!isCurrent(next)) return;
           emitState(value);
@@ -237,6 +253,7 @@ export function PersonaProvider({
         next.on('failover', (value) => {
           if (!isCurrent(next)) return;
           setFailover(value);
+          setBrainMode(next.getBrainMode());
           listeners.current.failover.forEach((fn) => fn(value));
         });
         next.on('error', (value) => {
@@ -249,16 +266,23 @@ export function PersonaProvider({
       try {
         if (previous) await previous.end();
         if (controller.signal.aborted) return;
-        // The core acquires the microphone (and releases it if connecting fails) before it
-        // asks the server for a session; the stages are represented locally.
+        const devices = chosenDevices(settings.devices);
+        if (settings.grant === undefined) {
+          await owned.prepareMicrophone({ deviceId: devices?.mic, signal: controller.signal });
+          if (settings.camera === 'required')
+            await owned.prepareCamera({ deviceId: devices?.camera, signal: controller.signal });
+        }
+        emitState('connecting');
         const next = await owned.connect({
           persona: settings.persona,
           metadata: settings.metadata,
           container: settings.container,
+          grant: settings.grant,
           createSession: settings.createSession,
           signal: controller.signal,
           inputMode: settings.inputMode,
-          devices: chosenDevices(settings.devices),
+          devices,
+          camera: settings.camera,
           onSession: attach,
         });
         setTranscript(next.getTranscript());
@@ -295,8 +319,12 @@ export function PersonaProvider({
   );
   const end = useCallback(async () => {
     connecting.current?.abort();
+    if (!current.current) {
+      owned.releaseMicrophone();
+      owned.releaseCamera();
+    }
     await current.current?.end();
-  }, []);
+  }, [owned]);
   const switchProvider = useCallback(async (target?: Provider) => {
     await current.current?.switchProvider(target);
   }, []);
@@ -331,6 +359,7 @@ export function PersonaProvider({
     startedAt,
     endedAt,
     usedProviders,
+    brainMode,
     connect,
     end,
     switchProvider,
@@ -346,6 +375,7 @@ export function PersonaProvider({
 /** Returns session state and controls, plus event subscriptions. */
 export function usePersonaSession() {
   const {
+    client,
     session,
     state,
     provider,
@@ -355,6 +385,7 @@ export function usePersonaSession() {
     startedAt,
     endedAt,
     usedProviders,
+    brainMode,
     connect,
     end,
     switchProvider,
@@ -364,6 +395,20 @@ export function usePersonaSession() {
     onSpeaking,
     onError,
   } = useValue();
+  /** Prepare the microphone before fetching a grant in a custom UI. */
+  const prepareMicrophone = useCallback(
+    (options?: PrepareMicrophoneOptions) => client.prepareMicrophone(options),
+    [client],
+  );
+  /** Release the prepared microphone if the user cancels before connecting. */
+  const releaseMicrophone = useCallback(() => client.releaseMicrophone(), [client]);
+  /** Prepare the camera before fetching a grant whose camera is required (or optional and on). */
+  const prepareCamera = useCallback(
+    (options?: PrepareCameraOptions) => client.prepareCamera(options),
+    [client],
+  );
+  /** Release the prepared camera if the user cancels or turns it off before connecting. */
+  const releaseCamera = useCallback(() => client.releaseCamera(), [client]);
   return {
     session,
     sessionId: session?.id ?? null,
@@ -375,6 +420,12 @@ export function usePersonaSession() {
     startedAt,
     endedAt,
     usedProviders,
+    /** Brain of the current attempt (`sdk` or `provider`); null before a session exists. */
+    brainMode,
+    prepareMicrophone,
+    releaseMicrophone,
+    prepareCamera,
+    releaseCamera,
     connect,
     end,
     switchProvider,
@@ -444,7 +495,8 @@ export function useDevices() {
     },
     setMic: async (id: string) => {
       setMic(id);
-      await session?.setMicDevice(id);
+      if (session) await session.setMicDevice(id);
+      else client.releaseMicrophone();
     },
     setCamera: async (id: string) => {
       setCamera(id);
@@ -637,6 +689,17 @@ export function usePushToTalk({
 
 /** End-user wording for common error codes; the raw code stays in `data-code`. */
 const ERROR_TEXT: Record<string, string> = {
+  mic_permission_denied: 'Microphone permission denied.',
+  mic_not_found: 'No microphone was found. Connect one and retry.',
+  mic_in_use: 'The microphone is in use. Close other apps using it and retry.',
+  media_unsupported:
+    'Microphone and camera access require HTTPS or localhost in a supported browser.',
+  microphone_not_ready: 'The microphone is no longer ready. Retry to allow access.',
+  camera_permission_denied: 'Camera permission denied.',
+  camera_not_found: 'No camera was found. Connect one and retry.',
+  camera_in_use: 'The camera is in use. Close other apps using it and retry.',
+  camera_not_ready: 'This conversation needs your camera. Retry to allow access.',
+  connect_in_progress: 'Another session is still starting. Wait for it, then retry.',
   network_error: 'Could not reach the server. Check your connection and retry.',
   unauthorized: 'You are not allowed to start a session.',
   budget_exceeded: 'All avatar sessions are busy right now. Please try again in a minute.',
@@ -666,6 +729,7 @@ export function PersonaRoom({
   showProviderSwitch = true,
   showInterrupt = true,
   initialInputMode,
+  camera: cameraNeed = 'off',
 }: {
   persona?: string;
   /** Request a customer grant on Start. Return the fetch Response or decoded JSON. */
@@ -685,6 +749,13 @@ export function PersonaRoom({
   showInterrupt?: boolean;
   /** Input mode to apply when live; omitted, the room follows the session (persona config). */
   initialInputMode?: InputMode;
+  /**
+   * Camera use, matching the persona's server camera policy: `off` (default) shows no camera
+   * controls and never asks for it; `optional` lets the user turn it on before or during the
+   * call; `required` asks for the camera with the microphone on Start, before any session is
+   * created.
+   */
+  camera?: CameraPolicy;
 }) {
   const room = useValue();
   const { session, state, provider, error, speaking, failover, startedAt, endedAt, usedProviders } =
@@ -702,7 +773,18 @@ export function PersonaRoom({
     on: true,
   });
   const mic = micChoice.from === session ? micChoice.on : true;
-  const [camera, setCamera] = useState(false);
+  const prejoin = state === 'idle' || state === 'ended' || state === 'error';
+  /** The session whose camera the controls drive; none before joining. */
+  const cameraOwner = prejoin ? null : session;
+  /** Camera toggle of one owner (none = pre-join); otherwise the session's own camera state. */
+  const [cameraChoice, setCameraChoice] = useState<{ from: PersonaSession | null; on: boolean }>({
+    from: null,
+    on: false,
+  });
+  const camera =
+    cameraChoice.from === cameraOwner ? cameraChoice.on : (cameraOwner?.isCameraEnabled() ?? false);
+  const cameraControls =
+    cameraNeed !== 'off' && (!cameraOwner || cameraOwner.getCameraPolicy() !== 'off');
   const [collapsed, setCollapsed] = useState(false);
   /** Clock tick while connecting; elapsed is derived, so a new session starts at 0s. */
   const [now, setNow] = useState(() => Date.now());
@@ -712,7 +794,8 @@ export function PersonaRoom({
   /** Whether keyboard/pointer focus was in this room (kept when the focused control unmounts). */
   const hadFocus = useRef(false);
   const [localError, setLocalError] = useState('');
-  const [meterOn, setMeterOn] = useState(false);
+  /** Stream measured by the pre-join level meter, set by Test microphone. */
+  const [meterStream, setMeterStream] = useState<MediaStream | null>(null);
   const [micLevel, setMicLevel] = useState(0);
   const video = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLVideoElement>(null);
@@ -753,9 +836,9 @@ export function PersonaRoom({
     };
   }, [camera, room.client, session]);
   useEffect(() => {
-    if (!meterOn || state !== 'idle' || typeof AudioContext === 'undefined') return;
-    const stream = room.client.devices.getStream();
-    if (!stream) return;
+    // Every pre-join screen (first start, retry after an error, start again) has a meter.
+    if (!meterStream || !prejoin || typeof AudioContext === 'undefined') return;
+    const stream = meterStream;
     const context = new AudioContext();
     const analyser = context.createAnalyser();
     const source = context.createMediaStreamSource(stream);
@@ -773,7 +856,7 @@ export function PersonaRoom({
       source.disconnect();
       void context.close();
     };
-  }, [meterOn, state, room.client]);
+  }, [meterStream, prejoin]);
   useEffect(() => {
     if (!session || state !== 'live') return;
     const chosen = chosenMode.current;
@@ -788,11 +871,15 @@ export function PersonaRoom({
   };
   const start = () => {
     setLocalError('');
+    // The meter's stream may be replaced or stopped by the start; Test microphone reopens it.
+    setMeterStream(null);
+    setMicLevel(0);
     act(
       room.connect(persona, metadata, video.current ?? undefined, {
         createSession,
         inputMode: chosenMode.current,
         devices: devices.selected,
+        camera: cameraNeed,
       }),
     );
   };
@@ -801,18 +888,23 @@ export function PersonaRoom({
   };
   const cameraToggle = () => {
     const next = !camera;
-    const task = session
-      ? session.setCameraEnabled(next)
+    const owner = cameraOwner;
+    const task = owner
+      ? owner.setCameraEnabled(next)
       : next
-        ? room.client.devices
-            .requestCamera(devices.selected.camera || undefined)
+        ? room.client
+            .prepareCamera({ deviceId: devices.selected.camera || undefined })
             .then(() => ({ supported: false }))
         : Promise.resolve().then(() => {
             // No session: stop the prejoin camera now (nothing else would).
-            room.client.devices.stopCamera();
+            room.client.releaseCamera();
             return { supported: false };
           });
-    act(task.then(() => setCamera(next)));
+    act(
+      task.then(() => {
+        setCameraChoice({ from: owner, on: owner ? owner.isCameraEnabled() : next });
+      }),
+    );
   };
   const choose = (
     label: string,
@@ -884,7 +976,11 @@ export function PersonaRoom({
             {state === 'idle' && (
               <>
                 <h2>{labels.title ?? 'Ready to talk?'}</h2>
-                <p>Choose your devices, then allow microphone access to begin.</p>
+                <p>
+                  {cameraNeed === 'required'
+                    ? 'Choose your devices, then allow microphone and camera access to begin.'
+                    : 'Choose your devices, then allow microphone access to begin.'}
+                </p>
               </>
             )}
             {state === 'ended' && (
@@ -905,12 +1001,22 @@ export function PersonaRoom({
                 {error?.code === 'mic_permission_denied' && (
                   <p>Allow microphone access in your browser settings, then retry.</p>
                 )}
+                {error?.code === 'camera_permission_denied' && (
+                  <p>Allow camera access in your browser settings, then retry.</p>
+                )}
               </>
             )}
-            {state === 'idle' && (
+            {(state === 'idle' || state === 'error') && (
               <div className="psdk-devices">
-                {choose('Microphone', devices.microphones, devices.selected.mic, devices.setMic)}
-                {choose('Camera', devices.cameras, devices.selected.camera, devices.setCamera)}
+                {choose('Microphone', devices.microphones, devices.selected.mic, async (id) => {
+                  if (id !== devices.selected.mic) {
+                    setMeterStream(null);
+                    setMicLevel(0);
+                  }
+                  await devices.setMic(id);
+                })}
+                {cameraControls &&
+                  choose('Camera', devices.cameras, devices.selected.camera, devices.setCamera)}
                 {choose('Speaker', devices.speakers, devices.selected.speaker, devices.setSpeaker)}
                 <div
                   className="psdk-meter"
@@ -926,19 +1032,22 @@ export function PersonaRoom({
                   type="button"
                   onClick={() =>
                     act(
-                      devices.requestPermissions({ audio: true, video: false }).then((value) => {
-                        if (value.audio === 'denied')
-                          setLocalError('Allow microphone access to test the level');
-                        else setMeterOn(true);
-                      }),
+                      room.client
+                        .prepareMicrophone({ deviceId: devices.selected.mic || undefined })
+                        .then(() => {
+                          setLocalError('');
+                          setMeterStream(room.client.devices.getStream() ?? null);
+                        }),
                     )
                   }
                 >
                   Test microphone
                 </button>
-                <button type="button" onClick={cameraToggle}>
-                  {camera ? 'Turn camera off' : 'Preview camera'}
-                </button>
+                {cameraControls && (
+                  <button type="button" onClick={cameraToggle}>
+                    {camera ? 'Turn camera off' : 'Preview camera'}
+                  </button>
+                )}
               </div>
             )}
             <button type="button" className="psdk-primary" ref={primaryButton} onClick={start}>
@@ -946,18 +1055,18 @@ export function PersonaRoom({
             </button>
           </div>
         )}
-        {(state === 'requesting_permissions' || state === 'connecting') && (
+        {state === 'requesting_permissions' && (
+          <div className="psdk-status" role="status">
+            <span className="psdk-spinner" />
+            {cameraNeed === 'required' ? 'Allow microphone and camera' : 'Allow microphone'}
+            <small>Allow access in your browser to start the session.</small>
+          </div>
+        )}
+        {state === 'connecting' && (
           <div className="psdk-status" role="status">
             <span className="psdk-spinner" />
             {provider ? `Connecting to ${name(provider)}…` : 'Connecting…'}
-            {state === 'requesting_permissions' ? (
-              <small>
-                Allow microphone access if prompted. If denied, check your browser settings and
-                retry.
-              </small>
-            ) : (
-              <small>{elapsed}s elapsed</small>
-            )}
+            <small>{elapsed}s elapsed</small>
           </div>
         )}
         {state === 'needs_user_gesture' && (
@@ -984,9 +1093,11 @@ export function PersonaRoom({
             >
               {mic ? 'Mute microphone' : 'Unmute microphone'}
             </button>
-            <button type="button" disabled={state === 'failing_over'} onClick={cameraToggle}>
-              {camera ? 'Turn camera off' : 'Turn camera on'}
-            </button>
+            {cameraControls && (
+              <button type="button" disabled={state === 'failing_over'} onClick={cameraToggle}>
+                {camera ? 'Turn camera off' : 'Turn camera on'}
+              </button>
+            )}
             <button
               type="button"
               disabled={state === 'failing_over'}

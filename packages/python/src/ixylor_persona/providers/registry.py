@@ -48,20 +48,30 @@ class _ProviderSpec:
     check_readiness: Callable[[Persona, _AdapterSettings], None]
     ptt_config: Callable[[Persona], object]
     check_policy: Callable[[Persona], None] | None = None
+    camera: bool = False
+    """Attempts on this provider can receive the user's camera."""
 
 
-def _create_anam(key: str, settings: _AdapterSettings) -> _OwnedAdapter | None:
+def _create_anam(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
     from .anam import AnamAdapter
 
-    if not settings.anam_llm_id:
-        return None
     return AnamAdapter(
-        key, settings.anam_llm_id, settings.http_client, api_key_id=settings.anam_api_key_id
+        key, settings.anam_llm_id or "", settings.http_client, api_key_id=settings.anam_api_key_id
     )
 
 
 def _check_anam_readiness(persona: Persona, settings: _AdapterSettings) -> None:
-    if not settings.anam_llm_id:
+    cfg = persona.providers.anam
+    assert cfg is not None
+    if persona._brain_mode("anam") == "provider":
+        if not (cfg.persona_id or cfg.llm_id):
+            raise ValueError("providers.anam.llm_id requires an Anam LLM ID or saved persona ID")
+        if not cfg.persona_id and not (cfg.prompt_override or persona.prompt):
+            raise ValueError("prompt is required for an Anam LLM")
+    elif cfg.persona_id or cfg.llm_id or cfg.prompt_override:
+        field = "persona_id" if cfg.persona_id else "llm_id" if cfg.llm_id else "prompt_override"
+        raise ValueError(f"providers.anam.{field} requires provider brain mode")
+    elif not settings.anam_llm_id:
         raise ValueError("anam_llm_id missing; run ixylor-persona setup")
 
 
@@ -92,17 +102,27 @@ def _create_tavus(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
 
 def _check_tavus_readiness(persona: Persona, settings: _AdapterSettings) -> None:
     tavus = persona.providers.tavus
-    if tavus is None or not (tavus.pal_id or settings.tavus_pal_id):
+    assert tavus is not None
+    if persona._brain_mode("tavus") == "provider":
+        if not tavus.pal_id or tavus._has_runtime_settings():
+            raise ValueError(
+                "providers.tavus.pal_id requires a hosted PAL with no runtime overrides"
+            )
+    elif not (tavus.pal_id or settings.tavus_pal_id):
         raise ValueError(
-            f"persona {persona.name}: providers.tavus.pal_id missing; run "
+            "providers.tavus.pal_id missing; run "
             "ixylor-persona setup and set TAVUS_PAL_ID to the printed deployment PAL id"
         )
 
 
 def _check_tavus_policy(persona: Persona) -> None:
     tavus = persona.providers.tavus
-    if persona.input.camera_to_provider and (tavus is None or tavus.perception == "off"):
-        raise ValueError("input.camera_to_provider requires tavus.perception")
+    # An explicit PAL's own perception layer is verified during pre-flight.
+    if persona.camera != "off" and (
+        tavus is None or (tavus.perception == "off" and not tavus.pal_id)
+    ):
+        field = "input.camera" if persona.input.camera is not None else "input.camera_to_provider"
+        raise ValueError(f"{field} requires tavus.perception or an explicit tavus.pal_id")
 
 
 _PROVIDERS: Mapping[_ProviderName, _ProviderSpec] = MappingProxyType(
@@ -121,6 +141,7 @@ _PROVIDERS: Mapping[_ProviderName, _ProviderSpec] = MappingProxyType(
             check_readiness=_check_tavus_readiness,
             ptt_config=lambda persona: {"participant_pause_sensitivity": "high"},
             check_policy=_check_tavus_policy,
+            camera=True,
         ),
     }
 )

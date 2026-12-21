@@ -1,8 +1,14 @@
-import { Api, customerGrant, validateCustomerGrant } from './api';
+import { Api, cameraPolicy, customerGrant, validateCustomerGrant } from './api';
 import type { InputMode } from './turn';
-import type { SessionGrant } from './api';
+import type { CameraPolicy, SessionGrant } from './api';
 import type { AdapterFactory } from './adapters/types';
-import { DeviceManager } from './media';
+import {
+  DeviceManager,
+  cameraNotReady,
+  liveCamera,
+  liveMicrophone,
+  microphoneNotReady,
+} from './media';
 import type { MediaPermissions } from './media';
 import { PersonaSession } from './session';
 import { browserClock } from './timers';
@@ -23,7 +29,8 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
     onAbort = () => {
       reject(aborted());
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
   });
   return Promise.race([promise, abort]).finally(() => {
     signal.removeEventListener('abort', onAbort);
@@ -31,6 +38,60 @@ function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> 
 }
 function errorCode(cause: unknown): string {
   return cause instanceof PersonaError ? cause.code : 'unknown';
+}
+function microphoneError(cause: unknown): unknown {
+  const browserError = cause instanceof PersonaError ? cause.cause : cause;
+  if (browserError instanceof DOMException) {
+    switch (browserError.name) {
+      case 'NotFoundError':
+      case 'OverconstrainedError':
+        return new PersonaError(
+          'mic_not_found',
+          'No matching microphone was found.',
+          undefined,
+          browserError,
+        );
+      case 'NotReadableError':
+        return new PersonaError(
+          'mic_in_use',
+          'Could not open the microphone. Close other apps using it and retry.',
+          undefined,
+          browserError,
+        );
+    }
+  }
+  return cause;
+}
+function cameraError(cause: unknown): unknown {
+  const browserError = cause instanceof PersonaError ? cause.cause : cause;
+  if (browserError instanceof DOMException) {
+    switch (browserError.name) {
+      case 'NotFoundError':
+      case 'OverconstrainedError':
+        return new PersonaError(
+          'camera_not_found',
+          'No matching camera was found.',
+          undefined,
+          browserError,
+        );
+      case 'NotReadableError':
+        return new PersonaError(
+          'camera_in_use',
+          'Could not open the camera. Close other apps using it and retry.',
+          undefined,
+          browserError,
+        );
+    }
+  }
+  return cause;
+}
+/** The validated session id of a supplied grant, or undefined when it is not a valid grant. */
+function grantSessionId(grant: unknown): string | undefined {
+  try {
+    return validateCustomerGrant(grant).session_id;
+  } catch {
+    return undefined; // connectOnce reports the validation error itself
+  }
 }
 /** Browser client configuration. */
 export interface PersonaClientOptions {
@@ -47,7 +108,7 @@ export interface PersonaClientOptions {
 export interface ConnectOptions {
   /** A server-registered persona for the SDK route. */
   persona?: string;
-  /** JSON from a customer endpoint, validated before any SDK call. */
+  /** Validated JSON from a customer endpoint. Call `prepareMicrophone` before fetching it. */
   grant?: unknown;
   /** Request a customer grant after microphone permission. Return a Response or its JSON. */
   createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
@@ -62,18 +123,52 @@ export interface ConnectOptions {
   /** Device ids chosen before connecting (mic, camera, speaker). */
   devices?: { mic?: string; camera?: string; speaker?: string };
   /**
+   * What the app needs from the camera before the session is created (with `createSession`
+   * or `persona`): `required` opens the camera together with the microphone, so a refused
+   * camera creates no session; `optional` and `off` (default) open nothing. Whether a
+   * prepared camera is then used follows the grant's `client_config.camera`.
+   */
+  camera?: CameraPolicy;
+  /**
    * Called with the session as soon as it exists, before its provider starts, so
    * observers subscribe in time for the initial failover, early captions and provider
    * events. A throwing callback is logged and does not stop the connect.
    */
   onSession?: (session: PersonaSession) => void;
 }
+/** Browser-only options for {@link PersonaClient.prepareMicrophone}. */
+export interface PrepareMicrophoneOptions {
+  /** Microphone selected by the user. Omit to reuse the current mic or open the browser default. */
+  deviceId?: string;
+  /** Cancel the permission wait and release any track that arrives after cancellation. */
+  signal?: AbortSignal;
+}
+/** Browser-only options for {@link PersonaClient.prepareCamera}. */
+export interface PrepareCameraOptions {
+  /** Camera selected by the user. Omit to reuse the current camera or open the browser default. */
+  deviceId?: string;
+  /** Cancel the permission wait and release any track that arrives after cancellation. */
+  signal?: AbortSignal;
+}
+/** A connect in flight; `sessionId` is set when it was given a valid grant. */
+interface Connecting {
+  promise: Promise<PersonaSession>;
+  sessionId?: string;
+}
 /** Creates persona sessions and owns local media devices. */
 export class PersonaClient {
   /** Local media device manager, usable before connecting. */
   readonly devices = new DeviceManager();
-  /** The connect in flight, shared by concurrent calls. */
-  private connecting?: Promise<PersonaSession>;
+  /** The connect in flight, shared by duplicate calls. */
+  private connecting?: Connecting;
+  private microphoneRequest?: AbortController;
+  private cameraRequest?: AbortController;
+  /**
+   * Owner of the prepared microphone and camera: bumped by every pre-flight call and connect.
+   * A failed connect releases the devices only while it is still the newest owner, so an
+   * aborted connect never stops tracks that a retry has already claimed.
+   */
+  private mediaClaim = 0;
   private readonly api: Api;
   private readonly factories: Partial<Record<ProviderName, AdapterFactory>>;
   private readonly clock: Clock;
@@ -94,20 +189,127 @@ export class PersonaClient {
     };
   }
   /**
-   * Create and connect a new persona session. The microphone is acquired before the server
-   * creates a (billable) provider session, so an ignored or denied prompt creates nothing.
-   * Aborting `signal` rejects with code `aborted` and ends any session already created.
+   * Open a working microphone before requesting a session grant. This makes no server calls.
+   * The client keeps the track for the next connect. Call {@link releaseMicrophone} if cancelled.
+   * Rejects with a `PersonaError` if access is denied, unavailable, or cancelled:
+   * `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `media_unsupported`, `aborted`.
+   */
+  prepareMicrophone(options: PrepareMicrophoneOptions = {}): Promise<void> {
+    ++this.mediaClaim;
+    return this.openMicrophone(options);
+  }
+  /**
+   * Open a working camera before requesting a session grant, for a persona whose camera is
+   * `required` (or `optional` and turned on by the user). This makes no server calls; the
+   * client keeps the track for the next connect. Call {@link releaseCamera} if cancelled.
+   * Rejects with a `PersonaError`: `camera_permission_denied`, `camera_not_found`,
+   * `camera_in_use`, `media_unsupported` or `aborted`.
+   */
+  prepareCamera(options: PrepareCameraOptions = {}): Promise<void> {
+    ++this.mediaClaim;
+    return this.openCamera(options);
+  }
+  /** Cancel a pending camera pre-flight and stop the prepared camera. */
+  releaseCamera(): void {
+    this.cameraRequest?.abort();
+    this.devices.stopCamera();
+  }
+  private async openCamera({ deviceId, signal }: PrepareCameraOptions = {}): Promise<void> {
+    if (signal?.aborted) throw aborted();
+    this.cameraRequest?.abort();
+    const current = liveCamera(this.devices.getStream());
+    if (current && (!deviceId || current.getSettings().deviceId === deviceId)) return;
+
+    const request = new AbortController();
+    this.cameraRequest = request;
+    const cancel = (): void => {
+      request.abort();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const permission = await untilAborted(
+        this.devices.requestPermissions(
+          { audio: false, video: deviceId ? { deviceId: { exact: deviceId } } : true },
+          request.signal,
+        ),
+        request.signal,
+      );
+      this.logger.info('media.permission', { audio: permission.audio, video: permission.video });
+      if (permission.video === 'denied')
+        throw new PersonaError('camera_permission_denied', 'Camera permission denied');
+      if (!liveCamera(this.devices.getStream()))
+        throw new PersonaError('camera_not_found', 'No working camera was found.');
+    } catch (cause) {
+      throw cameraError(cause);
+    } finally {
+      if (this.cameraRequest === request) this.cameraRequest = undefined;
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+  private async openMicrophone({ deviceId, signal }: PrepareMicrophoneOptions = {}): Promise<void> {
+    if (signal?.aborted) throw aborted();
+    this.microphoneRequest?.abort();
+    if (liveMicrophone(this.devices.getStream(), deviceId)) return;
+
+    const request = new AbortController();
+    this.microphoneRequest = request;
+    const cancel = (): void => {
+      request.abort();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      const permission = await untilAborted(
+        this.devices.requestPermissions(
+          { audio: deviceId ? { deviceId: { exact: deviceId } } : true, video: false },
+          request.signal,
+        ),
+        request.signal,
+      );
+      this.logger.info('media.permission', { audio: permission.audio, video: permission.video });
+      if (permission.audio === 'denied')
+        throw new PersonaError('mic_permission_denied', 'Microphone permission denied');
+      if (!liveMicrophone(this.devices.getStream()))
+        throw new PersonaError('mic_not_found', 'No working microphone was found.');
+    } catch (cause) {
+      throw microphoneError(cause);
+    } finally {
+      if (this.microphoneRequest === request) this.microphoneRequest = undefined;
+      signal?.removeEventListener('abort', cancel);
+    }
+  }
+  /** Cancel browser pre-flight and release the microphone when abandoning a start before connect. */
+  releaseMicrophone(): void {
+    this.microphoneRequest?.abort();
+    this.devices
+      .getStream()
+      ?.getAudioTracks()
+      .forEach((track) => {
+        track.stop();
+      });
+  }
+  /**
+   * Create and connect a persona session. With `createSession` or `persona`, the server creates
+   * the session after browser pre-flight (microphone, and the camera when `camera` is
+   * `required`). With a supplied grant, call `prepareMicrophone` (and `prepareCamera` when the
+   * grant's camera is `required`) before fetching it. A grant that cannot be used (no ready
+   * microphone, required camera missing, aborted) is ended with its own token and the devices
+   * this connect prepared are released. Aborting `signal` rejects with code `aborted` and ends
+   * any session already created.
    *
-   * One connect at a time: a call made while another is in flight returns that same promise
-   * (its options are ignored), so a double click never opens two microphones or sessions.
+   * One connect at a time: a call without a grant, or with the same grant (same session id),
+   * made while another is in flight returns that same promise (its options are ignored), so a
+   * double click never opens two microphones or sessions. A different grant arriving meanwhile
+   * is rejected with `connect_in_progress` and ended, so it never stays allocated.
    */
   connect(options: ConnectOptions): Promise<PersonaSession> {
-    if (this.connecting) return this.connecting;
+    const inFlight = this.connecting;
+    if (inFlight) return this.joinConnect(inFlight, options.grant);
     const pending = this.connectOnce(options);
+    const entry: Connecting = { promise: pending, sessionId: grantSessionId(options.grant) };
     const release = (): void => {
-      if (this.connecting === pending) this.connecting = undefined;
+      if (this.connecting === entry) this.connecting = undefined;
     };
-    this.connecting = pending;
+    this.connecting = entry;
     // An aborted connect frees the slot at once, so the next mount can start its own.
     options.signal?.addEventListener('abort', release, { once: true });
     void pending
@@ -118,60 +320,108 @@ export class PersonaClient {
       });
     return pending;
   }
-  private async connectOnce(options: ConnectOptions): Promise<PersonaSession> {
-    const { signal } = options;
-    const provided = options.grant === undefined ? undefined : validateCustomerGrant(options.grant);
-    const disposeGrant = (late: SessionGrant): void => {
-      void this.api.end(late.session_id, late.client_token).catch((cleanup: unknown) => {
-        this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
-      });
-    };
-    let acquired = false;
-    try {
-      if (signal?.aborted) throw aborted();
-      acquired = await this.acquireMicrophone(signal, options.devices?.mic);
-      if (signal?.aborted) throw aborted();
-    } catch (cause) {
-      if (acquired) this.devices.stop();
-      if (provided) disposeGrant(provided);
-      throw cause;
-    }
-    const createSession = options.createSession;
-    const creating = provided
-      ? Promise.resolve(provided)
-      : createSession
-        ? Promise.resolve()
-            .then(() => createSession({ inputMode: options.inputMode }))
-            .then(customerGrant)
-        : this.api.create(options.persona, options.metadata, options.inputMode);
+  /** A connect arriving while another is in flight: share it, or refuse and end its grant. */
+  private joinConnect(inFlight: Connecting, raw: unknown): Promise<PersonaSession> {
+    if (raw === undefined) return inFlight.promise;
     let grant: SessionGrant;
     try {
-      grant = await untilAborted(creating, signal);
+      grant = validateCustomerGrant(raw);
     } catch (cause) {
-      if (acquired) this.devices.stop();
-      if (signal?.aborted) {
-        // The server may still create the session: end it as soon as its id is known.
-        creating.then(disposeGrant).catch((cleanup: unknown) => {
-          this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
-        });
-        throw aborted();
+      return Promise.reject(cause instanceof Error ? cause : new Error('Invalid grant'));
+    }
+    if (grant.session_id === inFlight.sessionId) return inFlight.promise;
+    this.logger.warn('session.connect_in_progress', { session_id: grant.session_id });
+    void this.disposeGrant(grant);
+    return Promise.reject(
+      new PersonaError(
+        'connect_in_progress',
+        'Another connection is in progress; this session was ended.',
+      ),
+    );
+  }
+  /** End a grant that will not be used, with its own capability; failures are logged. */
+  private async disposeGrant(unused: SessionGrant): Promise<void> {
+    await this.api
+      .end(unused.session_id, unused.client_token, this.clock)
+      .catch((cleanup: unknown) => {
+        this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+      });
+  }
+  /** Stop the prepared devices, unless a newer pre-flight or connect has claimed them. */
+  private releaseClaimed(claim: number): void {
+    if (this.mediaClaim !== claim) return;
+    this.microphoneRequest?.abort();
+    this.cameraRequest?.abort();
+    this.devices
+      .getStream()
+      ?.getAudioTracks()
+      .forEach((track) => {
+        track.stop();
+      });
+    this.devices.stopCamera();
+  }
+  private async connectOnce(options: ConnectOptions): Promise<PersonaSession> {
+    const { signal } = options;
+    const claim = ++this.mediaClaim;
+    const disposeGrant = (unused: SessionGrant): Promise<void> => this.disposeGrant(unused);
+    let grant: SessionGrant | undefined;
+    let active: PersonaSession;
+    try {
+      // Inside the cleanup boundary: an unusable grant still releases the prepared devices.
+      if (options.grant !== undefined) grant = validateCustomerGrant(options.grant);
+      if (signal?.aborted) throw aborted();
+      const deviceId = options.devices?.mic;
+      if (!grant) {
+        await this.openMicrophone({ deviceId, signal });
+        if (options.camera === 'required')
+          await this.openCamera({ deviceId: options.devices?.camera, signal });
       }
+      if (signal?.aborted) throw aborted();
+      if (!liveMicrophone(this.devices.getStream(), deviceId)) throw microphoneNotReady();
+
+      if (!grant) {
+        const creating = options.createSession
+          ? this.createCustomerSession(options.createSession, options.inputMode)
+          : this.api.create(options.persona, options.metadata, options.inputMode);
+        try {
+          grant = await untilAborted(creating, signal);
+        } catch (cause) {
+          // The server may still create the session: end it as soon as its id is known.
+          if (signal?.aborted) {
+            void creating.then(disposeGrant).catch((cleanup: unknown) => {
+              this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+            });
+          }
+          throw cause;
+        }
+      }
+      if (signal?.aborted) throw aborted();
+      if (!liveMicrophone(this.devices.getStream(), deviceId)) throw microphoneNotReady();
+      const camera = cameraPolicy(grant);
+      // An attempt without a camera never keeps one open, let alone sends it.
+      if (camera === 'off') this.devices.stopCamera();
+      const cameraReady = camera !== 'off' && liveCamera(this.devices.getStream()) !== undefined;
+      if (camera === 'required' && !cameraReady) throw cameraNotReady();
+      active = new PersonaSession(
+        grant,
+        this.api,
+        this.factories,
+        this.devices,
+        this.clock,
+        options.container,
+        this.logger,
+        options.devices,
+        options.inputMode,
+        cameraReady,
+      );
+    } catch (cause) {
+      this.releaseClaimed(claim);
+      if (grant) await disposeGrant(grant);
       throw cause;
     }
     this.logger.info('session.created', { session_id: grant.session_id, provider: grant.provider });
-    const session = new PersonaSession(
-      grant,
-      this.api,
-      this.factories,
-      this.devices,
-      this.clock,
-      options.container,
-      this.logger,
-      options.devices,
-      options.inputMode,
-    );
     try {
-      options.onSession?.(session);
+      options.onSession?.(active);
     } catch (cause) {
       this.logger.error('session.observer_failed', {
         session_id: grant.session_id,
@@ -179,7 +429,7 @@ export class PersonaClient {
       });
     }
     const onAbort = (): void => {
-      void session.end().catch((cause: unknown) => {
+      void active.end().catch((cause: unknown) => {
         this.logger.warn('session.abort_cleanup_failed', {
           session_id: grant.session_id,
           code: errorCode(cause),
@@ -188,13 +438,12 @@ export class PersonaClient {
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      await session.connect();
+      if (signal?.aborted) onAbort();
+      else await active.connect();
       if (signal?.aborted) throw aborted();
     } catch (cause) {
-      // The microphone this call opened must not stay on after a failed connect.
-      if (acquired) this.devices.stop();
       // The connect failure is the error to report; a cleanup failure is logged.
-      await session.end().catch((cleanup: unknown) => {
+      await active.end().catch((cleanup: unknown) => {
         this.logger.warn('session.connect_cleanup_failed', {
           session_id: grant.session_id,
           code: errorCode(cleanup),
@@ -206,29 +455,13 @@ export class PersonaClient {
     } finally {
       signal?.removeEventListener('abort', onAbort);
     }
-    return session;
+    return active;
   }
-  /** Request the microphone unless already held; returns whether this call acquired it. */
-  private async acquireMicrophone(signal?: AbortSignal, micId?: string): Promise<boolean> {
-    if (this.devices.getStream()?.getAudioTracks().length) return false;
-    let permission: MediaPermissions;
-    try {
-      permission = await untilAborted(
-        this.devices.requestPermissions({
-          audio: micId ? { deviceId: { exact: micId } } : true,
-          video: false,
-        }),
-        signal,
-      );
-    } catch (cause) {
-      // Abort during the prompt: invalidate it so a late grant stops its tracks at once.
-      if (signal?.aborted) this.devices.stop();
-      throw cause;
-    }
-    this.logger.info('media.permission', { audio: permission.audio, video: permission.video });
-    if (permission.audio === 'denied')
-      throw new PersonaError('mic_permission_denied', 'Microphone permission denied');
-    return true;
+  private async createCustomerSession(
+    createSession: NonNullable<ConnectOptions['createSession']>,
+    inputMode?: InputMode,
+  ): Promise<SessionGrant> {
+    return customerGrant(await createSession({ inputMode }));
   }
   /** Enumerate local devices. */
   listDevices(): Promise<MediaDeviceInfo[]> {

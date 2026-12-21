@@ -8,6 +8,8 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
+Configure this chain with `brains=` and `brain_order` in your server code. `from_env` can also load the built-in adapters. Provider-hosted attempts use the provider's LLM and have no SDK model chain. [Provider setup](/docs/provider-setup)
+
 Instead of writing your own [brain](/docs/brain), you can configure one or more hosted LLMs. The server tries them in the order you choose. If one fails, refuses or stalls, the next one answers, usually before the avatar has said a word.
 
 This is separate from avatar [failover](/docs/failover). Avatar failover moves the call from Anam to Tavus. LLM fallback moves the _reply_ from one LLM to another. The two work together. The browser needs nothing extra.
@@ -27,10 +29,10 @@ pip install 'ixylor-persona[azure,anthropic,google]'
 
 Set `PERSONA_BRAIN_ORDER` to the LLMs to try, first to last, and give each its credentials. A single LLM is fine. A second is optional.
 
-| Name        | Server environment                                                                                                                                                                       |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `azure`     | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_API_KEY`                                                                                   |
-| `anthropic` | `ANTHROPIC_API_KEY`. Optional: `PERSONA_ANTHROPIC_MODEL` (default `claude-opus-5-5`), `PERSONA_ANTHROPIC_EFFORT` (`low`, `medium`, `high` or `max`; lower is faster)                     |
+| Name        | Server environment                                                                                                                                                              |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `azure`     | `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, `AZURE_OPENAI_API_VERSION`, `AZURE_OPENAI_API_KEY`                                                                          |
+| `anthropic` | `ANTHROPIC_API_KEY`. Optional: `PERSONA_ANTHROPIC_MODEL` (default `claude-opus-5-5`), `PERSONA_ANTHROPIC_EFFORT` (`low`, `medium`, `high` or `max`; lower is faster)            |
 | `google`    | `PERSONA_GOOGLE_MODEL` and `GEMINI_API_KEY` or `GOOGLE_API_KEY`. For Vertex AI: the model, `GOOGLE_GENAI_USE_VERTEXAI=true`, `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION` |
 
 ```dotenv title=".env · backend only"
@@ -105,13 +107,13 @@ brain:
 
 ## What counts as a failure
 
-| Failure        | Example                                                   | Next turn                         |
-| -------------- | --------------------------------------------------------- | --------------------------------- |
-| Error          | Connection error, HTTP 5xx, 429, bad key or unknown model | Tries the first LLM again         |
-| Timeout        | No text within 6 s, or a 10 s gap between chunks          | Tries the first LLM again         |
-| Refusal        | Claude stops with `stop_reason: refusal`                  | Stays on the fallback LLM         |
-| Content filter | Azure `content_filter`, Gemini safety block               | Stays on the fallback LLM         |
-| Empty          | The LLM finishes without any text                         | Tries the first LLM again         |
+| Failure        | Example                                                   | Next turn                 |
+| -------------- | --------------------------------------------------------- | ------------------------- |
+| Error          | Connection error, HTTP 5xx, 429, bad key or unknown model | Tries the first LLM again |
+| Timeout        | No text within 6 s, or a 10 s gap between chunks          | Tries the first LLM again |
+| Refusal        | Claude stops with `stop_reason: refusal`                  | Stays on the fallback LLM |
+| Content filter | Azure `content_filter`, Gemini safety block               | Stays on the fallback LLM |
+| Empty          | The LLM finishes without any text                         | Tries the first LLM again |
 
 The LLM that failed is not retried within the same turn. The next one is tried at once, because a voice user is waiting.
 
@@ -130,15 +132,15 @@ If every LLM fails, the avatar says the final line (default “Sorry, I can't an
 
 Pass these in `brain_options`.
 
-| Option                        | Default                                 | What it does                                                  |
-| ----------------------------- | --------------------------------------- | ------------------------------------------------------------- |
-| `hold_back_words`             | `3`                                     | Words held before speaking. `0` turns hold-back off.          |
-| `hold_back_max_seconds`       | `0.6`                                   | Longest hold before the text is released anyway.              |
-| `first_token_timeout_seconds` | `6.0`                                   | Time each LLM gets to start answering.                        |
-| `idle_timeout_seconds`        | `10.0`                                  | Longest gap between chunks once it has started.               |
-| `breaker_threshold`           | `3`                                     | Errors or timeouts in a row that open the circuit.            |
-| `breaker_cooldown_seconds`    | `30.0`                                  | How long an open circuit skips the LLM.                       |
-| `exhausted_line`              | `"Sorry, I can't answer that right now."` | Spoken when every LLM fails. `""` for silence.              |
+| Option                        | Default                                   | What it does                                         |
+| ----------------------------- | ----------------------------------------- | ---------------------------------------------------- |
+| `hold_back_words`             | `3`                                       | Words held before speaking. `0` turns hold-back off. |
+| `hold_back_max_seconds`       | `0.6`                                     | Longest hold before the text is released anyway.     |
+| `first_token_timeout_seconds` | `6.0`                                     | Time each LLM gets to start answering.               |
+| `idle_timeout_seconds`        | `10.0`                                    | Longest gap between chunks once it has started.      |
+| `breaker_threshold`           | `3`                                       | Errors or timeouts in a row that open the circuit.   |
+| `breaker_cooldown_seconds`    | `30.0`                                    | How long an open circuit skips the LLM.              |
+| `exhausted_line`              | `"Sorry, I can't answer that right now."` | Spoken when every LLM fails. `""` for silence.       |
 
 Server-wide limits for any brain, built in or your own, are `PERSONA_BRAIN_FIRST_TOKEN_TIMEOUT_SECONDS` and `PERSONA_BRAIN_IDLE_TIMEOUT_SECONDS`. Both are off by default. SSE keepalives never reset them.
 
@@ -146,12 +148,12 @@ Server-wide limits for any brain, built in or your own, are `PERSONA_BRAIN_FIRST
 
 Each switch is logged without any prompt or reply text, so you can see which LLM answered and why.
 
-| Event                       | Level   | Fields                                                     |
-| --------------------------- | ------- | ---------------------------------------------------------- |
-| `brain.llm.failed`          | WARNING | `llm`, `kind`, `status`, `error_class`, `released`         |
-| `brain.llm.switched`        | INFO    | `from_llm`, `to_llm`, `reason`, `sticky`                   |
-| `brain.llm.circuit_opened`  | WARNING | `llm`, `failures`, `cooldown_s`                            |
-| `brain.llm.circuit_closed`  | INFO    | `llm`                                                      |
-| `brain.llm.exhausted`       | ERROR   | `tried`                                                    |
+| Event                      | Level   | Fields                                             |
+| -------------------------- | ------- | -------------------------------------------------- |
+| `brain.llm.failed`         | WARNING | `llm`, `kind`, `status`, `error_class`, `released` |
+| `brain.llm.switched`       | INFO    | `from_llm`, `to_llm`, `reason`, `sticky`           |
+| `brain.llm.circuit_opened` | WARNING | `llm`, `failures`, `cooldown_s`                    |
+| `brain.llm.circuit_closed` | INFO    | `llm`                                              |
+| `brain.llm.exhausted`      | ERROR   | `tried`                                            |
 
 All carry `session_id` and `generation_id`. Session and circuit state live in each server process. With several workers, each keeps its own.

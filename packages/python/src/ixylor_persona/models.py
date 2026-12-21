@@ -125,7 +125,26 @@ class _ClientConfig(BaseModel):
     start_timeout_ms: int
     media_stall_ms: int
     input_mode: Literal["hands_free", "push_to_talk"]
-    camera_to_provider: bool
+    camera_to_provider: bool = Field(
+        description='Older-client form of camera: true unless camera is "off".'
+    )
+    camera: Literal["off", "optional", "required"] = Field(
+        default="off",
+        description=(
+            'Effective camera requirement of the session. "optional": send video only to '
+            'camera-capable attempts; "required": the session needs the camera; "off" also when '
+            "no provider in the session order accepts the camera. Missing means derive it from "
+            "camera_to_provider."
+        ),
+    )
+    brain_mode: Literal["sdk", "provider"] = Field(
+        default="sdk",
+        description=(
+            'Who generates replies for this attempt. "sdk": the server brain, which enforces the '
+            'push-to-talk commit gate; "provider": the provider-hosted LLM. Missing means "sdk".'
+        ),
+    )
+
     ptt: dict[str, object] = Field(
         description=(
             "Provider push-to-talk tuning. 'anam': {push_to_talk, hands_free}, each a camelCase "

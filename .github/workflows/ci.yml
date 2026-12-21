@@ -45,12 +45,25 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:coverage
-      # The published tarballs must carry the built code and types.
+      # The published tarballs must carry the built code, types and the package's own README.
+      # Packed with lifecycle scripts, as `npm publish` runs them, so a prepack step that
+      # replaces the README is caught here.
       - name: Pack check
         run: |
           for pkg in @ixylor/persona @ixylor/persona-react; do
-            npm pack --dry-run --json --ignore-scripts -w "$pkg" > pack.json
-            node -e "const [p]=require('./pack.json');const f=p.files.map(x=>x.path);for(const need of ['dist/index.js','dist/index.cjs','dist/index.d.ts']){if(!f.includes(need)){console.error(p.name+' tarball lacks '+need);process.exit(1)}}"
+            dest="$RUNNER_TEMP/packed/${pkg##*/}"
+            mkdir -p "$dest"
+            npm pack --pack-destination "$dest" -w "$pkg" >&2
+            tarball=$(ls "$dest"/*.tgz)
+            tar -tzf "$tarball" > "$dest/files.txt"
+            for need in dist/index.js dist/index.cjs dist/index.d.ts README.md; do
+              if ! grep -qx "package/$need" "$dest/files.txt"; then echo "$pkg tarball lacks $need"; exit 1; fi
+            done
+            tar -xzf "$tarball" -O package/README.md > "$dest/README.md"
+            if ! grep -qx "# $pkg" "$dest/README.md" || ! grep -qx '## API reference' "$dest/README.md"; then
+              echo "$pkg tarball README is not the package README with its API reference"
+              exit 1
+            fi
           done
       - run: npx playwright install --with-deps chromium
       # e2e starts the FastAPI example with `uv run --offline` against this cache.

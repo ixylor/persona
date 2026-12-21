@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import warnings
@@ -24,14 +25,18 @@ from pydantic import (
 from .providers.registry import _PROVIDERS, _ProviderName
 
 ProviderName = _ProviderName
+BrainMode = Literal["sdk", "provider"]
+CameraMode = Literal["off", "optional", "required"]
 SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = tuple(_PROVIDERS)
 """Every built-in provider, in registry order."""
+_CAMERA_PROVIDERS = frozenset(name for name, spec in _PROVIDERS.items() if spec.camera)
 
 VoiceVendor = Literal["elevenlabs", "cartesia", "fish"]
 ParityIssue = tuple[Literal["error", "warning"], str]
 _TAVUS_VENDORS = ("cartesia", "elevenlabs")
 _PERSONA_SUFFIXES = {".json", ".yaml", ".yml"}
 _MAX_SESSION_SECONDS = 3600
+_log = logging.getLogger(__name__)
 
 
 class Failover(BaseModel):
@@ -67,8 +72,18 @@ class InputConfig(BaseModel):
     """Initial media settings."""
 
     mode: Literal["hands_free", "push_to_talk"] = "hands_free"
+    camera: CameraMode | None = None
+    """Camera requirement: "off", "optional" (only camera-capable attempts receive video) or
+    "required" (every provider in the order must accept the camera). ``None`` derives it from
+    ``camera_to_provider``."""
     camera_to_provider: bool = False
+    """Deprecated alias: ``True`` means ``camera: "optional"``."""
     perception_to_brain: bool = False
+
+    def _camera(self) -> CameraMode:
+        if self.camera is not None:
+            return self.camera
+        return "optional" if self.camera_to_provider else "off"
 
 
 class _BrainConfig(BaseModel):
@@ -121,14 +136,31 @@ class AnamDataRetention(BaseModel):
 class AnamConfig(BaseModel):
     """Anam persona settings."""
 
-    avatar_id: str = Field(min_length=1, max_length=128)
-    voice_id: str = Field(min_length=1, max_length=128)
+    avatar_id: str | None = Field(default=None, min_length=1, max_length=128)
+    voice_id: str | None = Field(default=None, min_length=1, max_length=128)
+    llm_id: str | None = Field(default=None, min_length=1, max_length=128)
+    persona_id: str | None = Field(default=None, min_length=1, max_length=128)
+    brain: BrainMode | None = None
+    prompt_override: str | None = Field(default=None, min_length=1)
+    """Provider mode only: system prompt sent to Anam in place of a saved persona's own prompt
+    (or of the persona prompt for an ephemeral Anam persona). Without it a saved Anam persona
+    keeps its own prompt and never receives the persona prompt."""
     avatar_model: str | None = None
     language: str | None = Field(default=None, min_length=1)
     """Provider language code, for example `en`. None leaves the provider default."""
     voice_source: VoiceSource | None = None
     voice_detection: VoiceDetection | None = None
     data_retention: AnamDataRetention = Field(default_factory=AnamDataRetention)
+
+    @model_validator(mode="after")
+    def _check_identity(self) -> AnamConfig:
+        if self.persona_id:
+            if self.llm_id:
+                raise ValueError("providers.anam.persona_id cannot be combined with llm_id")
+        elif not self.avatar_id or not self.voice_id:
+            field = "avatar_id" if not self.avatar_id else "voice_id"
+            raise ValueError(f"providers.anam.{field} is required without a saved persona")
+        return self
 
 
 class TavusTTS(BaseModel):
@@ -151,6 +183,14 @@ class TavusConfig(BaseModel):
     tts: TavusTTS | None = None
     perception: Literal["off", "raven-1", "raven-2"] = "off"
     turn_taking_patience: Literal["low", "medium", "high"] = "medium"
+    brain: BrainMode | None = None
+
+    def _has_runtime_settings(self) -> bool:
+        return (
+            self.tts is not None
+            or self.perception != "off"
+            or self.turn_taking_patience != "medium"
+        )
 
     @field_validator("perception", mode="before")
     @classmethod
@@ -170,18 +210,40 @@ class Persona(BaseModel):
     """A server-owned conversation persona."""
 
     name: str = Field(pattern=r"^[a-z0-9-]+$")
-    prompt: str
+    prompt: str = ""
     greeting: str | None = None
     failover: Failover
     brain: _BrainConfig = Field(default_factory=_BrainConfig)
+    brain_mode: BrainMode | None = None
     input: InputConfig = Field(default_factory=InputConfig)
     providers: Providers
     max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)
     metadata: dict[str, object] = Field(default_factory=dict)
 
+    def _brain_mode(self, provider: ProviderName) -> BrainMode:
+        settings = getattr(self.providers, provider, None)
+        return (settings.brain if settings else None) or self.brain_mode or "sdk"
+
+    def _uses_sdk_brain(self) -> bool:
+        return any(self._brain_mode(provider) == "sdk" for provider in self.failover.order or ())
+
+    @property
+    def camera(self) -> CameraMode:
+        """Effective camera requirement: ``input.camera``, else derived from the deprecated
+        ``input.camera_to_provider`` ("optional" when true)."""
+        return self.input._camera()
+
+    def _camera_for(self, order: Sequence[str]) -> CameraMode:
+        # No camera-capable provider left in the order means no attempt can use the camera.
+        if any(name in _CAMERA_PROVIDERS for name in order):
+            return self.camera
+        return "off"
+
     @model_validator(mode="after")
     def validate_policy(self) -> Persona:
         """Reject invalid provider order and camera policy."""
+        if self.input.camera == "off" and self.input.camera_to_provider:
+            raise ValueError("input.camera: off conflicts with camera_to_provider")
         order = self.failover.order
         if order is None:
             if not any(getattr(self.providers, name) is not None for name in SUPPORTED_PROVIDERS):
@@ -199,6 +261,11 @@ class Persona(BaseModel):
         for name in order:
             if name in _PROVIDERS and (check := _PROVIDERS[name].check_policy):
                 check(self)
+        if self.camera == "required" and not all(name in _CAMERA_PROVIDERS for name in order):
+            raise ValueError(
+                "camera: required needs every provider in failover.order to accept the camera "
+                "(Anam does not); use optional or a Tavus-only order"
+            )
 
 
 def load_personas(
@@ -271,6 +338,14 @@ def _read_personas(
             if persona.name in names:
                 raise ValueError(f"name: duplicate persona {persona.name}")
             persona = resolve(persona)
+            tavus = persona.providers.tavus
+            if (
+                isinstance(source, (str, Path))
+                and tavus
+                and tavus.pal_id
+                and tavus._has_runtime_settings()
+            ):
+                _log.warning("persona.tavus_pal_settings_ignored", extra={"provider": "tavus"})
         except ValueError as exc:
             raise ValueError(f"{location}: {exc}") from exc
         names.add(persona.name)
@@ -360,6 +435,7 @@ def env_settings() -> dict[str, str | None]:
             **{spec.key_setting: spec.key_env for spec in _PROVIDERS.values()},
             "provider_order": "PERSONA_PROVIDER_ORDER",
             "brain_secret": "PERSONA_BRAIN_SECRET",
+            "brain_mode": "PERSONA_BRAIN_MODE",
             "tavus_callback_secret": "PERSONA_TAVUS_CALLBACK_SECRET",
             "anam_llm_id": "ANAM_LLM_ID",
             "tavus_pal_id": "TAVUS_PAL_ID",

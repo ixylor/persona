@@ -88,6 +88,11 @@ async def setup(
     voices whose key variable is unset, before any provider call.
     Live setup filters inherited orders to providers with API keys.
     """
+    env = env_settings()
+    provider_default = env["brain_mode"] == "provider"
+    if provider_default and not args.personas:
+        print("Provider-hosted brain mode: setup is unnecessary.")
+        return
     try:
         base = _https_base(args.public_base_url, args.prefix)
     except ValueError as exc:
@@ -95,7 +100,6 @@ async def setup(
     wait_seconds = getattr(args, "wait_seconds", 60.0)
     if not math.isfinite(wait_seconds) or wait_seconds <= 0:
         raise SystemExit("--wait-seconds must be a positive finite number")
-    env = env_settings()
     env_order = env["provider_order"]
     default_order = _validate_provider_order(
         _parse_provider_order(env_order) if env_order is not None else None, None
@@ -104,8 +108,12 @@ async def setup(
     keys = {name: (env[spec.key_setting] or "").strip() for name, spec in _PROVIDERS.items()}
     configured = tuple(name for name in default_order if keys[name])
     missing: set[str] = set()
+    hosted: dict[str, set[str]] = {"anam": set(), "tavus": set()}
 
     def resolve_for_setup(persona: Persona) -> Persona:
+        if provider_default and persona.brain_mode is None:
+            persona = persona.model_copy(update={"brain_mode": "provider"})
+        _collect_hosted(persona, hosted)
         if args.dry_run:
             return _resolve_order(persona, default_order, None)
         explicit = persona.failover.order
@@ -127,8 +135,17 @@ async def setup(
 
     personas = _read_personas(args.personas, resolve_for_setup) if args.personas else []
     replace = bool(getattr(args, "replace", False))
-    targets = {name for persona in personas for name in persona.failover.order or ()}
-    targets.update(configured)
+    targets = {
+        name
+        for persona in personas
+        for name in persona.failover.order or ()
+        if persona._brain_mode(name) == "sdk"
+    }
+    if not provider_default:
+        targets.update(configured)
+    elif not targets:
+        print("Provider-hosted brain mode: setup is unnecessary.")
+        return
     if args.dry_run and not args.personas and not configured:
         targets.update(default_order)
     if not args.dry_run and not targets and not missing:
@@ -136,11 +153,17 @@ async def setup(
     if not args.dry_run and not secret.strip():
         missing.add("PERSONA_BRAIN_SECRET")
     existing_pal = os.getenv("TAVUS_PAL_ID") or None
+    existing_llm = os.environ.get("ANAM_LLM_ID") or None
     assignments: dict[str, TavusConfig] = {}
     if replace:
         for persona in personas:
             cfg = persona.providers.tavus
-            if cfg is None or cfg.pal_id is None or "tavus" not in (persona.failover.order or ()):
+            if (
+                cfg is None
+                or cfg.pal_id is None
+                or "tavus" not in (persona.failover.order or ())
+                or persona._brain_mode("tavus") == "provider"
+            ):
                 continue
             if cfg.pal_id == existing_pal or (
                 cfg.pal_id in assignments and cfg != assignments[cfg.pal_id]
@@ -157,6 +180,21 @@ async def setup(
     )
     if "tavus" in targets and (not existing_pal or replace) and not face:
         missing.add("TAVUS_DEFAULT_FACE_ID")
+    if replace:
+        # Customer-hosted resources are immutable: refuse before the first provider request.
+        writes = {
+            ("anam", existing_llm) if "anam" in targets else None,
+            ("tavus", existing_pal) if "tavus" in targets else None,
+            *(("tavus", pal_id) for pal_id in assignments),
+        }
+        for write in sorted(w for w in writes if w is not None and w[1]):
+            provider, identifier = write
+            assert identifier is not None  # Filtered above.
+            if identifier in hosted[provider]:
+                raise SystemExit(
+                    f"Setup refuses to replace {provider} resource {identifier!r}: a persona "
+                    "uses it as a provider-hosted resource."
+                )
     if missing:
         raise SystemExit(
             "Setup requires these environment variables: " + ", ".join(sorted(missing))
@@ -167,7 +205,6 @@ async def setup(
     try:
         if not args.dry_run:
             await _wait_for_health(http, base, wait_seconds, resolve_host or _resolve, clock, sleep)
-        existing_llm = os.environ.get("ANAM_LLM_ID")
         if "anam" in targets and existing_llm and not replace:
             # Reused as-is: it still calls the URL and secret it was registered with.
             print(f"ANAM_LLM_ID={existing_llm} kept (set; pass --replace to update it)")
@@ -188,6 +225,7 @@ async def setup(
                 or not cfg.pal_id
                 or cfg.pal_id == existing_pal
                 or "tavus" not in (persona.failover.order or ())
+                or persona._brain_mode("tavus") == "provider"
             ):
                 continue
             if not replace:
@@ -218,6 +256,16 @@ async def setup(
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _collect_hosted(persona: Persona, hosted: dict[str, set[str]]) -> None:
+    """Record every resource ID a persona uses in provider-hosted brain mode."""
+    anam = persona.providers.anam
+    if anam is not None and persona._brain_mode("anam") == "provider":
+        hosted["anam"].update(i for i in (anam.llm_id, anam.persona_id) if i)
+    tavus = persona.providers.tavus
+    if tavus is not None and tavus.pal_id and persona._brain_mode("tavus") == "provider":
+        hosted["tavus"].add(tavus.pal_id)
 
 
 async def _setup_anam(
@@ -391,6 +439,19 @@ async def _check(
         _validate_provider_order(list(providers), keys)
     except ValueError as exc:
         problems.append(str(exc))
+    mode = env["brain_mode"]
+    if mode not in (None, "sdk", "provider"):
+        problems.append('PERSONA_BRAIN_MODE must be "sdk" or "provider".')
+    if mode == "provider":
+        for problem in problems:
+            print(problem, file=sys.stderr)
+        if problems:
+            return 2
+        print(
+            "Provider-hosted brain mode: setup is unnecessary. "
+            "The server validates your resource IDs when you validate or start a persona."
+        )
+        return 0
     try:
         _validate_server_secrets(
             env["brain_secret"] or "", env["tavus_callback_secret"] or "", "tavus" in keys

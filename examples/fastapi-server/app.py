@@ -13,7 +13,9 @@ import httpx
 from brains import get_brain
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ixylor_persona import PersonaServer
@@ -134,6 +136,14 @@ def create_app() -> FastAPI:
         )
     app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, error: RequestValidationError) -> JSONResponse:
+        """Report a short field path only: FastAPI's default body echoes the submitted values."""
+        issues = error.errors()
+        location = issues[0].get("loc", ()) if issues else ()
+        field = ".".join(str(part)[:32] for part in location)[:128]
+        return JSONResponse({"error": "invalid_request", "field": field}, status_code=422)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:3000"],

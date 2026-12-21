@@ -1,6 +1,6 @@
 {
   "name": "@ixylor/persona",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Browser client for real-time avatar personas on Anam and Tavus with automatic failover",
   "keywords": [
     "avatar",
@@ -45,7 +45,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "prepack": "npm run build && node -e \"require('fs').copyFileSync('../../README.md','README.md')\"",
+    "prepack": "npm run build",
     "build": "tsup src/index.ts --format esm,cjs --dts --clean --external @anam-ai/js-sdk --external @daily-co/daily-js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p .",
