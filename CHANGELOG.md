@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.1 — unreleased
+## 0.4.1 — 2026-12-21
 
 - Keep a healthy primary when a fallback's pre-flight is temporarily unavailable. Validation reports a warning and excludes the fallback for that session. Definite configuration errors still prevent startup.
 - Prepare and verify the browser microphone before any session is created. Direct grant flows use `prepareMicrophone()` before the customer endpoint; missing preparation ends the grant with its capability. React shows `Allow microphone` before calling the endpoint. Active sessions continue heartbeating during adapter startup.

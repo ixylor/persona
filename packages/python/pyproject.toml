@@ -1,6 +1,6 @@
 [project]
 name = "ixylor-persona"
-version = "0.4.0"
+version = "0.4.1"
 description = "Server SDK for real-time avatar personas (Anam, Tavus) with your own LLM and automatic failover"
 readme = "README.md"
 authors = [
