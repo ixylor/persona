@@ -66,6 +66,8 @@ export function useStartCoach(container: HTMLElement, mic: string) {
 
 ## Exported hooks
 
+`usePersonaSession()` exposes `prepareMicrophone({ deviceId, signal })` and `releaseMicrophone()` for a custom UI. For a direct grant, prepare the selected microphone, fetch the grant from your endpoint, then call `connect({ grant, devices, container })`. Release the microphone if the user cancels before connecting. `connect({ createSession })` prepares the microphone before it calls your endpoint. `<PersonaRoom>` shows “Allow microphone” during this step, then requests a grant and connects. Permission failures leave no session. The device picker supplies the selected microphone ID.
+
 `usePersonaSession().sessionId` returns the SDK session ID as a string once a grant is available, or `null` when there is no session. The ID stays stable across provider switches and is also available as `session.id`.
 
 | Hook                              | Returns                                                                                                                                                                                                                                                                                                              |

@@ -9,7 +9,7 @@ export const metadata = {
 
 Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
 
-The React room calls your own FastAPI start endpoint. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
+On Start, the React room first obtains a working microphone, then calls your own FastAPI start endpoint, then connects with its grant. Permission denial leaves the endpoint untouched. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
 
 ![A developer building a browser app](/illustrations/building-a-website.svg)
 
@@ -177,7 +177,7 @@ export function DemoRoom() {
 
 ## Part 3 · Run both and check cleanup
 
-In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. Say a short phrase and listen for the reply. The echo brain repeats it. Select **End** when finished.
+In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. The room displays `Allow microphone` before it asks the backend to create a session. Say a short phrase and listen for the reply. The echo brain repeats it. Select **End** when finished.
 
 ```sh title="Backend · check open provider sessions"
 ixylor-persona list

@@ -3,7 +3,7 @@
 ## How configuration works
 
 - **One-time deployment setup is in the backend environment and CLI** when using the SDK brain. Hosted provider LLMs skip setup. [Python setup guide](https://github.com/ixylor/persona/tree/main/packages/python#how-configuration-works)
-- **Runtime configuration is in app code.** The backend builds each persona from app data and returns a grant. The frontend's `createSession` callback fetches it on Start after microphone permission. The static persona used by this demo is optional. [How configuration works](https://ixylor-persona.vercel.app/docs/quick-start#how-configuration-works)
+- **Runtime configuration is in app code.** The backend builds each persona from app data and returns a grant. The frontend prepares the microphone on Start, then its `createSession` callback fetches the grant, then connects. The static persona used by this demo is optional. [How configuration works](https://ixylor-persona.vercel.app/docs/quick-start#how-configuration-works)
 
 ## Run the demo
 

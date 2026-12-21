@@ -3,7 +3,7 @@ import { Api } from './api';
 import type { AdapterFactory, ClientAdapter, FailureSignal } from './adapters/types';
 import { Emitter } from './events';
 import { PersonaError } from './errors';
-import { DeviceManager } from './media';
+import { liveMicrophone, microphoneNotReady, type DeviceManager } from './media';
 import type { Clock } from './timers';
 import { TranscriptStore } from './transcript';
 import type { TranscriptEvent } from './transcript';
@@ -15,8 +15,6 @@ import type { ProviderName } from './providers';
 
 /** Upper bound for applying controls (mode, mute, devices) to a freshly started provider. */
 const CONTROL_TIMEOUT_MS = 5000;
-/** Upper bound for the server `/end` call; local media is released before it regardless. */
-const END_TIMEOUT_MS = 5000;
 /** Longest wait for a provider's opening greeting before push to talk becomes available. */
 const GREETING_GATE_MS = 15000;
 /** State of a browser persona session. */
@@ -175,7 +173,6 @@ export class PersonaSession {
     private readonly logger: Logger = createLogger(),
     devices: { mic?: string; camera?: string; speaker?: string } = {},
     inputMode?: InputMode,
-    heartbeatImmediately = false,
   ) {
     this.events = new Emitter<SessionEvents>(logger);
     this.mode = inputMode ?? grant.client_config.input_mode;
@@ -227,7 +224,6 @@ export class PersonaSession {
     );
     window.addEventListener('pagehide', this.pagehide);
     if (devices.speaker) void this.setSpeakerDevice(devices.speaker).catch(() => undefined);
-    if (heartbeatImmediately) void this.sendHeartbeat();
   }
   /** Send a committed turn to the live provider (the turn controller waits for one). */
   private async deliver(text: string): Promise<void> {
@@ -341,31 +337,7 @@ export class PersonaSession {
   connect(): Promise<void> {
     return this.enqueue(async () => {
       if (this.ended) return;
-      this.setState('requesting_permissions');
-      if (!this.media.getStream()?.getAudioTracks().length) {
-        let permission: Awaited<ReturnType<DeviceManager['requestPermissions']>>;
-        try {
-          // An ignored prompt has no natural deadline; end() (or pagehide) cancels the wait.
-          permission = await this.withTimeout(
-            this.media.requestPermissions({ audio: true, video: false }),
-            undefined,
-            'permission_timeout',
-          );
-        } catch (cause) {
-          if (this.isEnded()) return;
-          throw cause;
-        }
-        this.logger.info('media.permission', {
-          session_id: this.grant.session_id,
-          audio: permission.audio,
-          video: permission.video,
-        });
-        if (permission.audio === 'denied') {
-          this.error('mic_permission_denied', 'Microphone permission denied');
-          await this.closeFailedSession();
-          return;
-        }
-      }
+      if (!liveMicrophone(this.media.getStream())) throw microphoneNotReady();
       this.setState('connecting');
       await this.attempt();
     });
@@ -422,6 +394,12 @@ export class PersonaSession {
       return;
     }
     this.adapter = adapter;
+    if (!liveMicrophone(this.media.getStream())) {
+      const error = microphoneNotReady();
+      this.error(error.code, error.message);
+      await this.closeFailedSession();
+      return;
+    }
     // On a greeting attempt of a provider that does not listen while greeting, push to
     // talk waits for the greeting to end (or GREETING_GATE_MS after the start).
     this.setGreetingGate(
@@ -507,6 +485,12 @@ export class PersonaSession {
       if (this.isAttemptCancelled(token) || this.isErrorState()) return;
       await this.withTimeout(this.applyControls(adapter), CONTROL_TIMEOUT_MS, 'control_timeout');
       if (this.isAttemptCancelled(token) || this.isErrorState()) return;
+      if (!liveMicrophone(this.media.getStream())) {
+        const error = microphoneNotReady();
+        this.error(error.code, error.message);
+        await this.closeFailedSession();
+        return;
+      }
       const lateFailure = this.takePendingFailure();
       if (lateFailure) {
         await this.failover(lateFailure.kind);
@@ -564,24 +548,20 @@ export class PersonaSession {
   private async applyControls(adapter: ClientAdapter): Promise<void> {
     await adapter.setInputMode(this.mode);
     await adapter.setMicMuted(this.muted());
-    if (this.devices.mic) await adapter.setMicDevice(this.devices.mic);
     if (this.devices.camera) await adapter.setCameraDevice(this.devices.camera);
     await adapter.setCameraEnabled(
       this.cameraEnabled && this.grant.client_config.camera_to_provider,
     );
   }
-  /** Await `promise` with an optional deadline; end() rejects it at once via `cancelWait`. */
-  private withTimeout<T>(promise: Promise<T>, ms: number | undefined, code: string): Promise<T> {
+  /** Await `promise` with a deadline; end() rejects it at once via `cancelWait`. */
+  private withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const id =
-        ms === undefined
-          ? undefined
-          : this.clock.setTimeout(() => {
-              this.cancelWait = undefined;
-              reject(new PersonaError(code, code));
-            }, ms);
+      const id = this.clock.setTimeout(() => {
+        this.cancelWait = undefined;
+        reject(new PersonaError(code, code));
+      }, ms);
       const clear = (): void => {
-        if (id !== undefined) this.clock.clearTimeout(id);
+        this.clock.clearTimeout(id);
       };
       const cancel = (): void => {
         clear();
@@ -726,23 +706,7 @@ export class PersonaSession {
   /** Ask the server to end the session, bounded so a hung request cannot block cleanup. */
   private async endOnServer(reason: string): Promise<void> {
     if (this.serverEnded) return;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_resolve, reject) => {
-      timer = this.clock.setTimeout(() => {
-        abort.abort();
-        reject(new PersonaError('end_timeout', 'Server end request timed out'));
-      }, END_TIMEOUT_MS);
-    });
-    let result: EndResult;
-    try {
-      result = await Promise.race([
-        this.api.end(this.grant.session_id, this.clientToken, abort.signal),
-        deadline,
-      ]);
-    } finally {
-      if (timer) this.clock.clearTimeout(timer);
-    }
+    const result = await this.api.end(this.grant.session_id, this.clientToken, this.clock);
     this.serverEnded = true;
     this.stopState = result.stop;
     this.logger.info('session.ended', {
@@ -1036,7 +1000,6 @@ export class PersonaSession {
     this.ending = this.enqueue(async () => {
       try {
         await this.stopAdapter();
-        this.media.stop();
         this.videoEl.remove();
         this.audioEl.remove();
         await this.endOnServer(this.endReason);

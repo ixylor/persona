@@ -36,7 +36,7 @@ The API uses either `{"error":"code"}` or FastAPI's `{"detail":{"error":"code"}}
 
 ## Microphone or speaker problems
 
-For `mic_permission_denied`, allow microphone access in the browser's site settings and retry the room. Check that the page runs on HTTPS or localhost and the operating system allows browser microphone access. With `createSession`, the SDK acquires the microphone before starting a billable session. With an issued `grant`, heartbeats begin during the permission prompt.
+For `mic_permission_denied`, allow microphone access in the browser's site settings and retry the room. Check that the page runs on HTTPS or localhost and the operating system allows browser microphone access. The browser must prepare a working microphone before your Start endpoint issues a grant. For a direct grant, call `client.prepareMicrophone()` before fetching it. `mic_not_found` means the selected microphone is absent, `mic_in_use` means it could not be opened, and `microphone_not_ready` means the prepared track was lost. A supplied grant with no ready microphone is ended through the SDK route.
 
 If the state is `needs_user_gesture` or you see `autoplay_blocked`, use the room's audio button. Call `session.resumeAudio()` from a click or keyboard action in a custom UI. For `daily_call_conflict`, close or end the existing Daily call before starting Tavus again.
 

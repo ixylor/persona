@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeAdapter, PersonaClient } from '../src';
 import type { PersonaSession, SessionGrant, TranscriptEvent, TurnEvent } from '../src';
+import { ConformanceStream, ConformanceTrack } from './conformance/adapter.conformance';
 import { authOf, turnAnswer } from './turn-answer';
 
 const anam: SessionGrant = {
@@ -65,23 +66,12 @@ let refuseTurn: boolean;
 let firstGrant: SessionGrant;
 beforeEach(() => {
   vi.useFakeTimers();
-  const stream = {
-    clone: () =>
-      ({
-        getTracks: () => [],
-        getAudioTracks: () => [],
-        getVideoTracks: () => [],
-      }) as unknown as MediaStream,
-    getTracks: () => [],
-    getAudioTracks: () => [],
-    getVideoTracks: () => [],
-    removeTrack: () => undefined,
-    addTrack: () => undefined,
-  } as unknown as MediaStream;
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: vi.fn(() => Promise.resolve(stream)),
+      getUserMedia: vi.fn(
+        async () => new ConformanceStream([new ConformanceTrack()]) as unknown as MediaStream,
+      ),
       enumerateDevices: vi.fn(() => Promise.resolve([])),
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),

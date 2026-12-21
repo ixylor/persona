@@ -1,4 +1,5 @@
 import { PersonaError } from './errors';
+import { browserClock, type Clock } from './timers';
 import { PROVIDER_REGISTRY, isProviderName } from './providers';
 import type { ProviderName } from './providers';
 import type { InputMode, TurnRequest } from './turn';
@@ -316,9 +317,26 @@ export class Api {
   ): Promise<InputMode> {
     return turnMode(await this.post(this.sessionPath(sid, 'turn'), body, signal, token));
   }
-  /** End the session; resolves with whether the server confirmed the provider stop. */
-  async end(sid: string, token?: string, signal?: AbortSignal): Promise<EndResult> {
-    return endResult(await this.post(this.sessionPath(sid, 'end'), undefined, signal, token));
+  /** End the session, with a deadline even if the request does not settle on abort. */
+  async end(sid: string, token?: string, clock: Clock = browserClock): Promise<EndResult> {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = clock.setTimeout(() => {
+        reject(new PersonaError('end_timeout', 'Server end request timed out'));
+        abort.abort();
+      }, 5000);
+    });
+    try {
+      return endResult(
+        await Promise.race([
+          this.post(this.sessionPath(sid, 'end'), undefined, abort.signal, token),
+          deadline,
+        ]),
+      );
+    } finally {
+      if (timer !== undefined) clock.clearTimeout(timer);
+    }
   }
   /**
    * Page-close cleanup. `sendBeacon` with a text/plain body avoids a CORS preflight; the

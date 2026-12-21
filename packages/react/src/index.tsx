@@ -17,6 +17,7 @@ import {
   PersonaClient,
   PersonaError,
   type PersonaClientOptions,
+  type PrepareMicrophoneOptions,
   type PersonaSession,
   type SessionState,
   type TranscriptEvent,
@@ -33,7 +34,9 @@ type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
 /** Session options known before connecting. */
 export interface ConnectOptions {
-  /** Request a customer grant on Start. Return the fetch Response or decoded JSON. */
+  /** Grant fetched after calling `prepareMicrophone`. */
+  grant?: unknown;
+  /** Request a customer grant after microphone pre-flight. Return the fetch Response or decoded JSON. */
   createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
   /** Input mode from the first moment (a push-to-talk mic never opens before a hold). */
   inputMode?: InputMode;
@@ -187,7 +190,7 @@ export function PersonaProvider({
       setEndedAt(null);
       setProvider(null);
       setStartedAt(Date.now());
-      emitState('requesting_permissions');
+      emitState(settings.grant === undefined ? 'requesting_permissions' : 'connecting');
       connecting.current?.abort();
       const controller = new AbortController();
       connecting.current = controller;
@@ -249,16 +252,20 @@ export function PersonaProvider({
       try {
         if (previous) await previous.end();
         if (controller.signal.aborted) return;
-        // The core acquires the microphone (and releases it if connecting fails) before it
-        // asks the server for a session; the stages are represented locally.
+        const devices = chosenDevices(settings.devices);
+        if (settings.grant === undefined) {
+          await owned.prepareMicrophone({ deviceId: devices?.mic, signal: controller.signal });
+        }
+        emitState('connecting');
         const next = await owned.connect({
           persona: settings.persona,
           metadata: settings.metadata,
           container: settings.container,
+          grant: settings.grant,
           createSession: settings.createSession,
           signal: controller.signal,
           inputMode: settings.inputMode,
-          devices: chosenDevices(settings.devices),
+          devices,
           onSession: attach,
         });
         setTranscript(next.getTranscript());
@@ -295,8 +302,9 @@ export function PersonaProvider({
   );
   const end = useCallback(async () => {
     connecting.current?.abort();
+    if (!current.current) owned.releaseMicrophone();
     await current.current?.end();
-  }, []);
+  }, [owned]);
   const switchProvider = useCallback(async (target?: Provider) => {
     await current.current?.switchProvider(target);
   }, []);
@@ -346,6 +354,7 @@ export function PersonaProvider({
 /** Returns session state and controls, plus event subscriptions. */
 export function usePersonaSession() {
   const {
+    client,
     session,
     state,
     provider,
@@ -364,6 +373,13 @@ export function usePersonaSession() {
     onSpeaking,
     onError,
   } = useValue();
+  /** Prepare the microphone before fetching a grant in a custom UI. */
+  const prepareMicrophone = useCallback(
+    (options?: PrepareMicrophoneOptions) => client.prepareMicrophone(options),
+    [client],
+  );
+  /** Release the prepared microphone if the user cancels before connecting. */
+  const releaseMicrophone = useCallback(() => client.releaseMicrophone(), [client]);
   return {
     session,
     sessionId: session?.id ?? null,
@@ -375,6 +391,8 @@ export function usePersonaSession() {
     startedAt,
     endedAt,
     usedProviders,
+    prepareMicrophone,
+    releaseMicrophone,
     connect,
     end,
     switchProvider,
@@ -444,7 +462,8 @@ export function useDevices() {
     },
     setMic: async (id: string) => {
       setMic(id);
-      await session?.setMicDevice(id);
+      if (session) await session.setMicDevice(id);
+      else client.releaseMicrophone();
     },
     setCamera: async (id: string) => {
       setCamera(id);
@@ -637,6 +656,11 @@ export function usePushToTalk({
 
 /** End-user wording for common error codes; the raw code stays in `data-code`. */
 const ERROR_TEXT: Record<string, string> = {
+  mic_permission_denied: 'Microphone permission denied.',
+  mic_not_found: 'No microphone was found. Connect one and retry.',
+  mic_in_use: 'The microphone is in use. Close other apps using it and retry.',
+  media_unsupported: 'Microphone access requires HTTPS or localhost in a supported browser.',
+  microphone_not_ready: 'The microphone is no longer ready. Retry to allow access.',
   network_error: 'Could not reach the server. Check your connection and retry.',
   unauthorized: 'You are not allowed to start a session.',
   budget_exceeded: 'All avatar sessions are busy right now. Please try again in a minute.',
@@ -907,9 +931,15 @@ export function PersonaRoom({
                 )}
               </>
             )}
-            {state === 'idle' && (
+            {(state === 'idle' || state === 'error') && (
               <div className="psdk-devices">
-                {choose('Microphone', devices.microphones, devices.selected.mic, devices.setMic)}
+                {choose('Microphone', devices.microphones, devices.selected.mic, async (id) => {
+                  if (id !== devices.selected.mic) {
+                    setMeterOn(false);
+                    setMicLevel(0);
+                  }
+                  await devices.setMic(id);
+                })}
                 {choose('Camera', devices.cameras, devices.selected.camera, devices.setCamera)}
                 {choose('Speaker', devices.speakers, devices.selected.speaker, devices.setSpeaker)}
                 <div
@@ -926,11 +956,12 @@ export function PersonaRoom({
                   type="button"
                   onClick={() =>
                     act(
-                      devices.requestPermissions({ audio: true, video: false }).then((value) => {
-                        if (value.audio === 'denied')
-                          setLocalError('Allow microphone access to test the level');
-                        else setMeterOn(true);
-                      }),
+                      room.client
+                        .prepareMicrophone({ deviceId: devices.selected.mic || undefined })
+                        .then(() => {
+                          setLocalError('');
+                          setMeterOn(true);
+                        }),
                     )
                   }
                 >
@@ -946,18 +977,18 @@ export function PersonaRoom({
             </button>
           </div>
         )}
-        {(state === 'requesting_permissions' || state === 'connecting') && (
+        {state === 'requesting_permissions' && (
+          <div className="psdk-status" role="status">
+            <span className="psdk-spinner" />
+            Allow microphone
+            <small>Allow access in your browser to start the session.</small>
+          </div>
+        )}
+        {state === 'connecting' && (
           <div className="psdk-status" role="status">
             <span className="psdk-spinner" />
             {provider ? `Connecting to ${name(provider)}…` : 'Connecting…'}
-            {state === 'requesting_permissions' ? (
-              <small>
-                Allow microphone access if prompted. If denied, check your browser settings and
-                retry.
-              </small>
-            ) : (
-              <small>{elapsed}s elapsed</small>
-            )}
+            <small>{elapsed}s elapsed</small>
           </div>
         )}
         {state === 'needs_user_gesture' && (

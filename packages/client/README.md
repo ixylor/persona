@@ -34,6 +34,7 @@ export function mountAvatar(appToken: string) {
   start.onclick = async () => {
     start.disabled = true;
     try {
+      await client.prepareMicrophone();
       const response = await fetch('/api/avatar/start', {
         method: 'POST',
         headers: { Authorization: `Bearer ${appToken}`, 'Content-Type': 'application/json' },
@@ -57,6 +58,7 @@ export function mountAvatar(appToken: string) {
       });
       end.disabled = false;
     } catch (error) {
+      client.releaseMicrophone();
       container.dataset.error = error instanceof Error ? error.message : 'Could not connect';
       start.disabled = false;
     }
@@ -72,7 +74,7 @@ export function mountAvatar(appToken: string) {
 }
 ```
 
-Use `createSession` for the usual Start flow. It creates the grant after the user clicks Start and grants the microphone, so nothing billable starts during the permission prompt. Supply the fetch promise directly to preserve HTTP status and error codes.
+Use `createSession` for the usual Start flow. It prepares the microphone before the endpoint creates a grant, so nothing billable starts during the permission prompt. Supply the fetch promise directly to preserve HTTP status and error codes.
 
 ```ts
 await client.connect({
@@ -86,7 +88,7 @@ await client.connect({
 });
 ```
 
-With `grant`, heartbeats begin immediately before the microphone prompt. An already-issued grant may have started a billable provider session.
+The Start order is browser microphone pre-flight, your endpoint issuing a grant, then `connect({ grant })`. A direct grant without a prepared microphone rejects with `microphone_not_ready` and ends the grant with its capability token. Call `releaseMicrophone()` when cancelling before connection. `connect({ createSession })` and named personas run the same pre-flight automatically. Active sessions send heartbeats during adapter startup.
 
 ## API reference
 
@@ -106,23 +108,25 @@ With `grant`, heartbeats begin immediately before the microphone prompt. An alre
 
 ### `client.connect(options)` options
 
-| Name            | Type                                                       | Default               | Purpose                                                                             |
-| --------------- | ---------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------- |
-| `persona`       | `string`                                                   | undefined             | Registered persona name when using the SDK Start route.                             |
-| `grant`         | `unknown`                                                  | undefined             | Already issued grant from a customer endpoint. Takes precedence over createSession. |
-| `createSession` | `(options: { inputMode?: InputMode }) => Promise<unknown>` | undefined             | Returns the endpoint Response or decoded JSON after microphone permission.          |
-| `metadata`      | `Record<string, unknown>`                                  | undefined             | Application metadata for the SDK Start route.                                       |
-| `container`     | `HTMLElement`                                              | document.body         | Element for avatar media.                                                           |
-| `signal`        | `AbortSignal`                                              | undefined             | Cancels connection and cleans up an already-issued grant.                           |
-| `inputMode`     | `InputMode`                                                | Grant/persona setting | Initial mode. Forward it to your own endpoint when using createSession.             |
-| `devices`       | `{ mic?: string; camera?: string; speaker?: string }`      | Browser defaults      | Selected microphone, camera and speaker IDs.                                        |
-| `onSession`     | `(session: PersonaSession) => void`                        | undefined             | Observe the session before provider startup and subscribe to early events.          |
+| Name            | Type                                                       | Default               | Purpose                                                                         |
+| --------------- | ---------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
+| `persona`       | `string`                                                   | undefined             | Registered persona name when using the SDK Start route.                         |
+| `grant`         | `unknown`                                                  | undefined             | Grant fetched after microphone pre-flight. Takes precedence over createSession. |
+| `createSession` | `(options: { inputMode?: InputMode }) => Promise<unknown>` | undefined             | Returns the endpoint Response or decoded JSON after microphone permission.      |
+| `metadata`      | `Record<string, unknown>`                                  | undefined             | Application metadata for the SDK Start route.                                   |
+| `container`     | `HTMLElement`                                              | document.body         | Element for avatar media.                                                       |
+| `signal`        | `AbortSignal`                                              | undefined             | Cancels connection and cleans up an already-issued grant.                       |
+| `inputMode`     | `InputMode`                                                | Grant/persona setting | Initial mode. Forward it to your own endpoint when using createSession.         |
+| `devices`       | `{ mic?: string; camera?: string; speaker?: string }`      | Browser defaults      | Selected microphone, camera and speaker IDs.                                    |
+| `onSession`     | `(session: PersonaSession) => void`                        | undefined             | Observe the session before provider startup and subscribe to early events.      |
 
 ### `PersonaClient` methods and properties
 
 | Name                 | Type                                                                        | Default | Purpose                                                                       |
 | -------------------- | --------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------- |
 | `devices`            | `DeviceManager`                                                             | —       | Local DeviceManager, available before connection.                             |
+| `prepareMicrophone`  | `(options?: PrepareMicrophoneOptions) => Promise<void>`                     | —       | Prepare a working microphone before fetching a grant.                         |
+| `releaseMicrophone`  | `() => void`                                                                | —       | Cancel pre-flight and close the prepared microphone.                          |
 | `connect`            | `(options: ConnectOptions) → Promise<PersonaSession>`                       | —       | Connect and return the session. Concurrent calls share the in-flight promise. |
 | `listDevices`        | `() → Promise<MediaDeviceInfo[]>`                                           | —       | List local browser media devices.                                             |
 | `requestPermissions` | `(options: { audio: boolean; video: boolean }) → Promise<MediaPermissions>` | —       | Ask for the specified browser media permissions.                              |
@@ -188,17 +192,17 @@ With `grant`, heartbeats begin immediately before the microphone prompt. An alre
 
 The SDK also preserves stable error codes returned by your server, including FastAPI's `detail.error` response. The server or a custom adapter may supply additional codes. [Server error codes](https://github.com/ixylor/persona/tree/main/packages/python#session-startup-error-codes)
 
-| Code                                                                                                                           | Meaning                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| `aborted`, `ended`                                                                                                             | Caller canceled or the session ended during work.                                  |
-| `mic_permission_denied`, `camera_permission_denied`, `media_error`, `media_unsupported`                                        | Microphone or camera access failed, or media APIs are unavailable.                 |
-| `invalid_grant`, `invalid_response`, `server_error`, `network_error`, `unauthorized`                                           | Invalid credentials or response, non-successful server response, or fetch failure. |
-| `connect_error`, `provider_unavailable`, `provider_error`, `provider_warning`                                                  | Connection/adapter failure or warning from the provider.                           |
-| `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`, `permission_timeout` | Deadline for the named operation. Some are reported in logs or trigger failover.   |
-| `no_provider_left`                                                                                                             | No eligible provider remains.                                                      |
-| `autoplay_blocked`                                                                                                             | Browser playback could not resume.                                                 |
-| `turn_too_long`, `turn_mode_failed`, `turn_mode_mismatch`, `turn_commit_failed`, `turn_send_failed`                            | Provider text limit or a turn-control failure.                                     |
-| `anam_channel_closed`, `daily_call_conflict`, `daily_error`, `left_meeting`, `replica_left`                                    | Provider data channel or room failure.                                             |
+| Code                                                                                                                                           | Meaning                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `aborted`, `ended`                                                                                                                             | Caller canceled or the session ended during work.                                  |
+| `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `media_error`, `media_unsupported` | Microphone or camera access failed, or media APIs are unavailable.                 |
+| `invalid_grant`, `invalid_response`, `server_error`, `network_error`, `unauthorized`                                                           | Invalid credentials or response, non-successful server response, or fetch failure. |
+| `connect_error`, `provider_unavailable`, `provider_error`, `provider_warning`                                                                  | Connection/adapter failure or warning from the provider.                           |
+| `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                       | Deadline for the named operation. Some are reported in logs or trigger failover.   |
+| `no_provider_left`                                                                                                                             | No eligible provider remains.                                                      |
+| `autoplay_blocked`                                                                                                                             | Browser playback could not resume.                                                 |
+| `turn_too_long`, `turn_mode_failed`, `turn_mode_mismatch`, `turn_commit_failed`, `turn_send_failed`                                            | Provider text limit or a turn-control failure.                                     |
+| `anam_channel_closed`, `daily_call_conflict`, `daily_error`, `left_meeting`, `replica_left`                                                    | Provider data channel or room failure.                                             |
 
 ## Going to production
 

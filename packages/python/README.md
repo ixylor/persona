@@ -111,6 +111,8 @@ async def start(
     return grant.model_dump(mode="json")
 ```
 
+The browser Start sequence is microphone permission and a working track, this endpoint creating the grant, then connection with the grant. Call `client.prepareMicrophone()` before sending the Start request when using `connect({ grant })`. With `connect({ createSession })` or `<PersonaRoom createSession={...} />`, the browser SDK performs pre-flight before calling this endpoint. Denied permission leaves the endpoint untouched.
+
 For path B, use `brain_mode="provider"` in the server construction in place of `brain=brain` and select one of the hosted resources above. The same endpoint, grant and browser code apply. The mounted router handles heartbeats, failover, turns and end requests.
 
 ## API reference

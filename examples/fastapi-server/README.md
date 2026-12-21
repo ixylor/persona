@@ -66,6 +66,8 @@ ixylor-persona status
 ixylor-persona list
 ```
 
+The browser first prepares a working microphone, then calls the Start endpoint for a grant, then connects. A denied microphone permission never reaches the endpoint. When your app fetches a grant directly, call `client.prepareMicrophone()` before the fetch, then `client.connect({ grant })`.
+
 This example starts a named persona through the SDK route. Both start paths run ID pre-flight
 before creating provider credentials. For an application-owned endpoint, use the
 [runtime persona flow](https://ixylor-persona.vercel.app/docs/runtime-personas).

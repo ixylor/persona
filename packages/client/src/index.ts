@@ -1,5 +1,5 @@
 export { PersonaClient } from './client';
-export type { PersonaClientOptions } from './client';
+export type { PersonaClientOptions, PrepareMicrophoneOptions } from './client';
 export { PersonaSession } from './session';
 export type { SessionEvents, SessionState } from './session';
 export { PersonaError } from './errors';

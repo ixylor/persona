@@ -23,6 +23,22 @@ function mediaDevices(): MediaDevices {
     );
   return devices;
 }
+/** Find an available audio track already owned by the browser client. */
+export function liveMicrophone(
+  stream?: MediaStream,
+  deviceId?: string,
+): MediaStreamTrack | undefined {
+  return stream
+    ?.getAudioTracks()
+    .find(
+      (track) =>
+        track.readyState !== 'ended' && (!deviceId || track.getSettings().deviceId === deviceId),
+    );
+}
+/** Error for a connection whose microphone has not been prepared or has been lost. */
+export function microphoneNotReady(): PersonaError {
+  return new PersonaError('microphone_not_ready', 'Prepare the microphone before connecting.');
+}
 /** Owns the user's media stream, independent of provider clones. */
 export class DeviceManager {
   private stream?: MediaStream;
@@ -36,13 +52,19 @@ export class DeviceManager {
     return mediaDevices().enumerateDevices();
   }
   /** Request media access and keep the original stream owned by this manager. */
-  async requestPermissions(options: {
-    audio: boolean | MediaTrackConstraints;
-    video: boolean | MediaTrackConstraints;
-  }): Promise<MediaPermissions> {
+  async requestPermissions(
+    options: { audio: boolean | MediaTrackConstraints; video: boolean | MediaTrackConstraints },
+    signal?: AbortSignal,
+  ): Promise<MediaPermissions> {
     const epoch = this.epoch;
     try {
-      const next = this.current(epoch, await mediaDevices().getUserMedia(options));
+      const browser = mediaDevices();
+      if (typeof browser.getUserMedia !== 'function')
+        throw new PersonaError(
+          'media_unsupported',
+          'Microphone access requires HTTPS or localhost.',
+        );
+      const next = this.current(epoch, await browser.getUserMedia(options), signal);
       if (!this.stream) this.stream = next;
       else {
         if (options.audio)
@@ -72,8 +94,8 @@ export class DeviceManager {
     }
   }
   /** Stop a stream that arrived after stop(); a released manager must not reopen devices. */
-  private current(epoch: number, stream: MediaStream): MediaStream {
-    if (epoch === this.epoch) return stream;
+  private current(epoch: number, stream: MediaStream, signal?: AbortSignal): MediaStream {
+    if (epoch === this.epoch && !signal?.aborted) return stream;
     stream.getTracks().forEach((track) => {
       track.stop();
     });

@@ -30,9 +30,28 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 }
 ```
 
-`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Only one connect runs at a time: calling it again while one is in progress returns the same promise. The page must be served over HTTPS or from localhost, or `connect` rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
+`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Only one connect runs at a time: calling it again while one is in progress returns the same promise. The page must be served over HTTPS or from localhost, or microphone pre-flight rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
 
-For runtime personas, call `client.connect({ grant, container })` with the grant from your endpoint. With a provided grant, heartbeats start before the permission prompt. Prefer the `createSession({ inputMode })` callback for Start. Nothing billable starts before the user clicks Start and grants microphone permission. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
+For runtime personas, prepare a working microphone before calling your endpoint. Fetch the grant, then connect:
+
+```ts
+await client.prepareMicrophone({ signal });
+try {
+  const response = await fetch('/api/avatar/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input_mode: 'hands_free' }),
+    signal,
+  });
+  const grant: unknown = await response.json();
+  await client.connect({ grant, container, signal });
+} catch (error) {
+  client.releaseMicrophone();
+  throw error;
+}
+```
+
+On cancellation before connect, call `client.releaseMicrophone()`. A supplied grant without a prepared mic rejects with `microphone_not_ready` and the browser ends that session through the SDK route. `connect({ createSession })` and `connect({ persona })` run the same microphone pre-flight automatically before creating a session. Nothing billable starts during the browser permission prompt. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
 
 ## Session controls and devices
 
@@ -40,7 +59,7 @@ For runtime personas, call `client.connect({ grant, container })` with the grant
 - `interrupt()` asks the active adapter to interrupt avatar speech. `resumeAudio()` retries blocked playback after a user gesture.
 - `setInputMode(mode)`, `pushToTalk(pressed)`, `cancelTalk()` and `canTalk` support [push to talk](/docs/push-to-talk).
 - `setMicEnabled(enabled)` and `setCameraEnabled(enabled)` control input. Camera sending depends on the persona and provider. The camera setter reports `{ supported }`.
-- `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.devices.stop()` releases preview media if the user leaves before a session is created.
+- `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.releaseMicrophone()` releases a prepared microphone if the user cancels before connecting.
 - `setMicDevice(id)`, `setCameraDevice(id)` and `setSpeakerDevice(id)` set live selections. Output selection depends on browser support. `getMediaStreams()` exposes the SDK-owned microphone, avatar audio and avatar video streams when present.
 
 Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and `getStopState()` to read snapshots. `end()` resolves with an `EndResult` whose `stop` is `confirmed`, `pending` or `unknown`.
@@ -68,10 +87,10 @@ The read-only `session.id` is available whenever you have a `PersonaSession`, in
 
 `PersonaError` exposes a string `code`, a message and optional `provider`, `cause` and HTTP `status`. Server errors can retain their server code. See [Troubleshooting](/docs/troubleshooting) for the HTTP responses.
 
-| Area                    | Browser codes                                                                                                                           |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Connection and response | `aborted`, `connect_error`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`                                        |
-| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`          |
-| Media                   | `mic_permission_denied`, `camera_permission_denied`, `media_error`, `media_unsupported`, `autoplay_blocked`                             |
-| Lifecycle and timeouts  | `ended`, `permission_timeout`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout` |
-| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                     |
+| Area                    | Browser codes                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Connection and response | `aborted`, `connect_error`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`                                                                   |
+| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`                                     |
+| Media                   | `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `media_error`, `media_unsupported`, `autoplay_blocked` |
+| Lifecycle and timeouts  | `ended`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                  |
+| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                                                |

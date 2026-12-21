@@ -3,7 +3,7 @@
 ## 0.4.1 — unreleased
 
 - Keep a healthy primary when a fallback's pre-flight is temporarily unavailable. Validation reports a warning and excludes the fallback for that session. Definite configuration errors still prevent startup.
-- Heartbeat supplied browser grants before requesting microphone permission. Use `createSession` to defer billable startup until permission is granted.
+- Prepare and verify the browser microphone before any session is created. Direct grant flows use `prepareMicrophone()` before the customer endpoint; missing preparation ends the grant with its capability. React shows `Allow microphone` before calling the endpoint. Active sessions continue heartbeating during adapter startup.
 - Reject an explicit Tavus PAL combined with runtime voice, perception or turn-taking overrides in code. Existing persona files continue to load with a warning.
 - Continue Tavus runtime PAL discovery and creation in one bounded background task per configuration. Later requests can use the result after an earlier timeout.
 - Support provider-hosted LLMs with Anam LLMs, saved Anam personas and Tavus PALs, including mixed SDK and provider brain modes across failover. Provider-only deployments can skip CLI setup and the public brain URL.

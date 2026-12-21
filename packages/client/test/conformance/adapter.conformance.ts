@@ -8,14 +8,23 @@ export class ConformanceTrack {
   static readonly all: ConformanceTrack[] = [];
   stopped = false;
   enabled = true;
-  constructor(readonly kind: 'audio' | 'video' = 'audio') {
+  constructor(
+    readonly kind: 'audio' | 'video' = 'audio',
+    private readonly deviceId?: string,
+  ) {
     ConformanceTrack.all.push(this);
+  }
+  get readyState(): MediaStreamTrackState {
+    return this.stopped ? 'ended' : 'live';
+  }
+  getSettings(): MediaTrackSettings {
+    return { deviceId: this.deviceId };
   }
   stop(): void {
     this.stopped = true;
   }
   clone(): ConformanceTrack {
-    return new ConformanceTrack(this.kind);
+    return new ConformanceTrack(this.kind, this.deviceId);
   }
 }
 

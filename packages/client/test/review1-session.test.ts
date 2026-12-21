@@ -274,8 +274,6 @@ describe('permission first, abort and bounded cleanup (H9)', () => {
   });
 
   it('logs, and still reports the connect error, when cleanup after a failed connect fails', async () => {
-    getUserMedia.mockResolvedValueOnce(new ConformanceStream([]) as unknown as MediaStream);
-    getUserMedia.mockRejectedValueOnce(new Error('device lost'));
     fetcher.mockImplementation((url: string) =>
       url.endsWith('/sessions')
         ? Promise.resolve(reply(anam))
@@ -287,9 +285,12 @@ describe('permission first, abort and bounded cleanup (H9)', () => {
       fetch: fetcher as unknown as typeof fetch,
       logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
     });
-    await expect(instance.connect({ persona: 'coach' })).rejects.toMatchObject({
-      code: 'media_error',
-    });
+    await expect(
+      instance.connect({
+        persona: 'coach',
+        onSession: () => instance.releaseMicrophone(),
+      }),
+    ).rejects.toMatchObject({ code: 'microphone_not_ready' });
     expect(warn).toHaveBeenCalledWith('session.connect_cleanup_failed', {
       session_id: 'ps_r1',
       code: 'network_error',
@@ -363,28 +364,20 @@ describe('permission first, abort and bounded cleanup (H9)', () => {
     await session.end();
   });
 
-  it('lets end() finish while the session waits on a permission prompt', async () => {
+  it('releases a late microphone when the user cancels browser pre-flight', async () => {
     const prompt = deferred<MediaStream>();
-    getUserMedia.mockImplementation(() => prompt.promise);
-    const devices = new DeviceManager();
-    const { PersonaSession } = await import('../src/session');
-    const { Api } = await import('../src/api');
-    const session = new PersonaSession(
-      anam,
-      new Api('/persona', fetcher as unknown as typeof fetch, () => ({})),
-      { anam: () => new FakeAdapter(), tavus: () => new FakeAdapter() },
-      devices,
-      { now: () => Date.now(), setTimeout, clearTimeout },
-    );
-    const connecting = session.connect();
-    await vi.advanceTimersByTimeAsync(0);
-    await session.end();
-    await connecting;
-    expect(session.getState()).toBe('ended');
+    getUserMedia.mockImplementationOnce(() => prompt.promise);
+    const instance = client();
+
+    const preparing = instance.prepareMicrophone();
+    instance.releaseMicrophone();
+
+    await expect(preparing).rejects.toMatchObject({ code: 'aborted' });
     const late = new ConformanceTrack();
     prompt.resolve(new ConformanceStream([late]) as unknown as MediaStream);
     await vi.advanceTimersByTimeAsync(0);
     expect(late.stopped).toBe(true);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
 
