@@ -7,9 +7,11 @@ export const metadata = {
 
 <SideBadge side={['backend', 'frontend']} />
 
-In push-to-talk mode, release defines the end of your turn. Pauses while you hold the control can produce live captions, and the avatar waits for the committed turn before replying.
+In push-to-talk mode with the SDK brain, release defines the end of your turn. Pauses while you hold the control can produce live captions, and the avatar waits for the committed turn before replying. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone. See [Provider-hosted LLMs](#provider-hosted-llms).
 
 ## Hold, release and reply
+
+This sequence applies to attempts whose grant has `client_config.brain_mode: "sdk"`.
 
 1. **Hold.** The browser opens the microphone for the hold and buffers the provider's speech transcript. Starting a new hold can interrupt the avatar.
 2. **Release.** The browser closes the mic. A final transcript can be committed immediately. Otherwise the browser waits for a 300 ms quiet window, up to 800 ms after release, or up to 2 seconds if the provider still reports untranscribed speech.
@@ -22,10 +24,16 @@ An empty hold sends nothing. Cancel a hold to discard its buffered text. Tavus m
 
 Set `input.mode` in the [persona](/docs/personas), use `initialInputMode` in the React room, or call `session.setInputMode(...)`. The microphone remains muted while a mode change is awaiting confirmation.
 
-| Mode           | Microphone and turn boundary                                                                  |
-| -------------- | --------------------------------------------------------------------------------------------- |
-| `hands_free`   | The mic is open when enabled. The provider detects the end of speech and calls the brain.     |
-| `push_to_talk` | The mic opens while held if enabled. The server requires a matching commit for a brain reply. |
+| Mode           | Microphone and turn boundary                                                                                                                                                       |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hands_free`   | The mic is open when enabled. The provider detects the end of speech and calls the brain.                                                                                          |
+| `push_to_talk` | The mic opens while held if enabled. With the SDK brain, the server requires a matching commit for a brain reply. With a provider-hosted LLM, the provider may reply on any pause. |
+
+## Provider-hosted LLMs
+
+When an attempt uses the provider's own LLM (`client_config.brain_mode: "provider"`), the SDK cannot gate the provider's replies. Holding the control unmutes the microphone and releasing it mutes it again. The provider's LLM hears the speech directly, so the avatar may reply during a pause while the control is still held. Nothing is committed or sent again on release, and no `turn` events are emitted. Pressing still interrupts a speaking avatar, and cancelling a hold mutes the microphone.
+
+`session.getBrainMode()` and React's `brainMode` report the mode of the current attempt. It can change on failover in a mixed persona. If it changes during a hold, the hold is dropped (`turn` `discarded`), and the user presses again to speak to the new provider.
 
 ## Keyboard and touch
 

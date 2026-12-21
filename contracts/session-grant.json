@@ -22,7 +22,29 @@
     },
     "_ClientConfig": {
       "properties": {
+        "brain_mode": {
+          "default": "sdk",
+          "description": "Who generates replies for this attempt. \"sdk\": the server brain, which enforces the push-to-talk commit gate; \"provider\": the provider-hosted LLM. Missing means \"sdk\".",
+          "enum": [
+            "sdk",
+            "provider"
+          ],
+          "title": "Brain Mode",
+          "type": "string"
+        },
+        "camera": {
+          "default": "off",
+          "description": "Effective camera requirement of the session. \"optional\": send video only to camera-capable attempts; \"required\": the session needs the camera; \"off\" also when no provider in the session order accepts the camera. Missing means derive it from camera_to_provider.",
+          "enum": [
+            "off",
+            "optional",
+            "required"
+          ],
+          "title": "Camera",
+          "type": "string"
+        },
         "camera_to_provider": {
+          "description": "Older-client form of camera: true unless camera is \"off\".",
           "title": "Camera To Provider",
           "type": "boolean"
         },

@@ -18,10 +18,16 @@ from urllib.parse import quote
 import httpx
 
 from .._diagnostics import _https_base
-from .._errors import PersonaConfigError, SessionStartError, _DeadlineReachedError
+from .._errors import (
+    PersonaConfigError,
+    SessionStartError,
+    _DeadlineReachedError,
+    _definite_rejection,
+    _unauthorized,
+)
 from .._ownership import owned_tavus, owned_tavus_mark, parse_time
 from ..config import Persona, TavusConfig
-from ..marker import placeholder
+from ..marker import make_marker, placeholder
 from ..models import Session, TranscriptTurn, utcnow
 from ..store import InMemoryStore, _TavusPalStore
 from .base import AmbiguousStartError, _read_resource, _write_resource
@@ -50,7 +56,22 @@ def _valid_id(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
 
 
+def _pal_create_error(status: int) -> SessionStartError | None:
+    if status == 404:
+        status = 400  # A create endpoint answering 404 rejected the request itself.
+    error = _definite_rejection("tavus", status, "pal", "providers.tavus")
+    if error is not None and error.code == "tavus_pal_invalid":
+        return SessionStartError(
+            "tavus_pal_invalid",
+            "Tavus rejected the runtime PAL settings.",
+            provider="tavus",
+            field="providers.tavus",
+        )
+    return error
+
+
 def _pal_cache_error() -> SessionStartError:
+
     return SessionStartError(
         "tavus_pal_cache_unavailable",
         "The Tavus PAL cache is temporarily unavailable.",
@@ -228,7 +249,11 @@ class TavusAdapter:
             "pal_id": pal_id,
             "face_id": cfg.face_id,
             "conversation_name": session.id,
-            "conversational_context": placeholder(session.id, session.attempt_key()),
+            # Tavus appends this context to the PAL's prompt. A hosted PAL generates replies
+            # itself, so it gets the ownership marker alone, never the SDK placeholder.
+            "conversational_context": make_marker(session.id, session.attempt_key())
+            if persona._brain_mode("tavus") == "provider"
+            else placeholder(session.id, session.attempt_key()),
             "require_auth": True,
             # Private room: one human plus the face; nobody else can join with the link.
             "max_participants": 2,
@@ -332,7 +357,9 @@ class TavusAdapter:
         if task is None:
             if self._closing or len(self._pal_tasks) >= _MAX_RUNTIME_TASKS:
                 raise TimeoutError("Tavus runtime PAL resolution is unavailable")
-            task = asyncio.create_task(self._resolve_runtime_pal(digest, name, body, verify))
+            # Shared by every caller with these settings, so it never depends on one caller's
+            # check level: each caller verifies the result separately below.
+            task = asyncio.create_task(self._resolve_runtime_pal(digest, name, body))
             self._pal_tasks[digest] = task
 
             def resolved(done: asyncio.Task[str]) -> None:
@@ -354,7 +381,6 @@ class TavusAdapter:
         digest: str,
         name: str,
         body: dict[str, object],
-        verify: Callable[[str], Awaitable[None]] | None,
     ) -> str:
         async with asyncio.timeout(_RUNTIME_TIMEOUT_SECONDS):
             proven = self._proven_pals.get(digest)
@@ -372,16 +398,7 @@ class TavusAdapter:
                     try:
                         pal_id = await self._create_pal(body)
                     except httpx.HTTPStatusError as exc:
-                        if verify is not None and exc.response.status_code in (400, 422):
-                            raise SessionStartError(
-                                "tavus_pal_invalid",
-                                "Tavus rejected the runtime PAL settings.",
-                                provider="tavus",
-                                field="providers.tavus",
-                            ) from None
-                        raise
-            if verify is not None:
-                await verify(pal_id)
+                        raise _pal_create_error(exc.response.status_code) or exc from None
             try:
                 await self._pal_store.save_tavus_pal(digest, pal_id)
             except (OSError, sqlite3.Error) as exc:
@@ -399,7 +416,10 @@ class TavusAdapter:
         response = await self._get_pal(pal_id)
         if response.status_code in (400, 404):
             return False
+        if response.status_code in (401, 403):
+            raise _unauthorized("tavus")
         response.raise_for_status()
+
         try:
             data = response.json()
         except ValueError:

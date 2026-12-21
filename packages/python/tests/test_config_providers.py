@@ -39,7 +39,16 @@ def test_valid_yaml_loads() -> None:
         ({"failover": {"order": []}}, "failover.order"),
         ({"failover": {"order": ["anam", "anam"]}}, "failover.order"),
         ({"failover": {"order": ["tavus"], "return_to_primary": True}}, "return_to_primary"),
-        ({"input": {"camera_to_provider": True}}, "camera_to_provider"),
+        (
+            {
+                "input": {"camera_to_provider": True},
+                "failover": {"order": ["tavus"]},
+                "providers": {"tavus": {"face_id": "f1"}},
+            },
+            "camera_to_provider",
+        ),
+        ({"input": {"camera": "required"}}, "camera"),
+        ({"input": {"camera": "off", "camera_to_provider": True}}, "input.camera"),
         ({"name": "Bad Name"}, "name"),
     ],
 )

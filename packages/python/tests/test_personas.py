@@ -316,9 +316,18 @@ async def test_loader_grant_uses_effective_order(inherited_order: dict[str, obje
 
 
 def test_camera_policy_checks_effective_order(inherited_order: dict[str, object]) -> None:
-    data = {**inherited_order, "input": {"camera_to_provider": True}}
+    providers = dict(inherited_order["providers"])  # type: ignore[call-overload]
+    providers["tavus"] = {"face_id": "f1"}  # deployment PAL: perception must be configured
+    data = {**inherited_order, "providers": providers, "input": {"camera_to_provider": True}}
     assert load_personas([data], available={"anam"})[0].failover.order == ["anam"]
     with pytest.raises(ValueError, match=r"input.camera_to_provider requires tavus.perception"):
+        load_personas([data])
+
+
+def test_required_camera_checks_effective_order(inherited_order: dict[str, object]) -> None:
+    data = {**inherited_order, "input": {"camera": "required"}}
+    assert load_personas([data], available={"tavus"})[0].camera == "required"
+    with pytest.raises(ValueError, match=r"camera: required needs every provider"):
         load_personas([data])
 
 

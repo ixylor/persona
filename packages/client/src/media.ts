@@ -35,9 +35,17 @@ export function liveMicrophone(
         track.readyState !== 'ended' && (!deviceId || track.getSettings().deviceId === deviceId),
     );
 }
+/** Find a live camera track already owned by the browser client. */
+export function liveCamera(stream?: MediaStream): MediaStreamTrack | undefined {
+  return stream?.getVideoTracks().find((track) => track.readyState !== 'ended');
+}
 /** Error for a connection whose microphone has not been prepared or has been lost. */
 export function microphoneNotReady(): PersonaError {
   return new PersonaError('microphone_not_ready', 'Prepare the microphone before connecting.');
+}
+/** Error for a connection whose grant requires a camera that has not been prepared. */
+export function cameraNotReady(): PersonaError {
+  return new PersonaError('camera_not_ready', 'Prepare the camera before connecting.');
 }
 /** Owns the user's media stream, independent of provider clones. */
 export class DeviceManager {

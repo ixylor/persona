@@ -90,6 +90,33 @@ await client.connect({
 
 The Start order is browser microphone pre-flight, your endpoint issuing a grant, then `connect({ grant })`. A direct grant without a prepared microphone rejects with `microphone_not_ready` and ends the grant with its capability token. Call `releaseMicrophone()` when cancelling before connection. `connect({ createSession })` and named personas run the same pre-flight automatically. Active sessions send heartbeats during adapter startup.
 
+If a connect fails, the client releases the microphone and camera that connect prepared. It does not release them if a newer pre-flight or connect has already claimed them, so an aborted Start never stops the microphone of the retry that replaced it. While a connect is in flight, a call without a grant, or with the same grant, returns the same promise. A different grant rejects with `connect_in_progress`, and the client ends that grant's session with its own token.
+
+### Camera
+
+The camera is part of the same pre-flight, before your endpoint creates the session. Each grant carries `client_config.camera`:
+
+- `off`: the camera is never requested or sent. A prepared camera is stopped.
+- `optional`: the session uses a camera the user turned on before joining, or starts without one. The user can turn it on later with `session.setCameraEnabled(true)`.
+- `required`: a camera must be prepared before `connect`. Otherwise the client rejects with `camera_not_ready` before any provider starts and ends the grant.
+
+Grants from older servers have no `camera` field. The client then uses `optional` when `camera_to_provider` is true and `off` when it is false.
+
+```ts
+await client.prepareMicrophone();
+await client.prepareCamera(); // only when the persona needs the camera
+const grant = await fetch('/api/avatar/start', { method: 'POST' }).then((r) => r.json());
+const session = await client.connect({ grant, container });
+```
+
+With `createSession` or `persona`, pass `camera: 'required'` to `connect`. The client asks for the camera together with the microphone, so if the user refuses either one, no session is created. Camera pre-flight rejects with `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `media_unsupported` or `aborted`. Call `releaseCamera()` when the user cancels.
+
+### Push to talk with a provider-hosted LLM
+
+Each grant carries `client_config.brain_mode`: `sdk` (the default, also used when the field is absent) or `provider`. With the SDK brain, push to talk buffers what the user says while holding the key and sends it as one turn on release. The avatar waits for the release.
+
+With a provider-hosted LLM (`brain_mode: "provider"`), push to talk only mutes and unmutes the microphone. The provider's LLM hears the speech directly, so the avatar may reply during a pause while the key is still held. Nothing is committed or sent again on release, and no `turn` events are emitted. `session.getBrainMode()` returns the mode of the current attempt. The mode can change on failover. If it changes during a hold, the hold is dropped (`turn` `discarded`), and the user presses again to speak to the new provider.
+
 ## API reference
 
 <!-- BEGIN GENERATED TS API -->
@@ -108,58 +135,64 @@ The Start order is browser microphone pre-flight, your endpoint issuing a grant,
 
 ### `client.connect(options)` options
 
-| Name            | Type                                                       | Default               | Purpose                                                                         |
-| --------------- | ---------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------------- |
-| `persona`       | `string`                                                   | undefined             | Registered persona name when using the SDK Start route.                         |
-| `grant`         | `unknown`                                                  | undefined             | Grant fetched after microphone pre-flight. Takes precedence over createSession. |
-| `createSession` | `(options: { inputMode?: InputMode }) => Promise<unknown>` | undefined             | Returns the endpoint Response or decoded JSON after microphone permission.      |
-| `metadata`      | `Record<string, unknown>`                                  | undefined             | Application metadata for the SDK Start route.                                   |
-| `container`     | `HTMLElement`                                              | document.body         | Element for avatar media.                                                       |
-| `signal`        | `AbortSignal`                                              | undefined             | Cancels connection and cleans up an already-issued grant.                       |
-| `inputMode`     | `InputMode`                                                | Grant/persona setting | Initial mode. Forward it to your own endpoint when using createSession.         |
-| `devices`       | `{ mic?: string; camera?: string; speaker?: string }`      | Browser defaults      | Selected microphone, camera and speaker IDs.                                    |
-| `onSession`     | `(session: PersonaSession) => void`                        | undefined             | Observe the session before provider startup and subscribe to early events.      |
+| Name            | Type                                                       | Default               | Purpose                                                                                                                                                                     |
+| --------------- | ---------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `persona`       | `string`                                                   | undefined             | Registered persona name when using the SDK Start route.                                                                                                                     |
+| `grant`         | `unknown`                                                  | undefined             | Grant fetched after microphone (and camera) pre-flight. Takes precedence over createSession.                                                                                |
+| `createSession` | `(options: { inputMode?: InputMode }) => Promise<unknown>` | undefined             | Returns the endpoint Response or decoded JSON after microphone permission.                                                                                                  |
+| `metadata`      | `Record<string, unknown>`                                  | undefined             | Application metadata for the SDK Start route.                                                                                                                               |
+| `container`     | `HTMLElement`                                              | document.body         | Element for avatar media.                                                                                                                                                   |
+| `signal`        | `AbortSignal`                                              | undefined             | Cancels connection and cleans up an already-issued grant.                                                                                                                   |
+| `inputMode`     | `InputMode`                                                | Grant/persona setting | Initial mode. Forward it to your own endpoint when using createSession.                                                                                                     |
+| `devices`       | `{ mic?: string; camera?: string; speaker?: string }`      | Browser defaults      | Selected microphone, camera and speaker IDs.                                                                                                                                |
+| `camera`        | `'off' \| 'optional' \| 'required'`                        | `'off'`               | Camera to request before `createSession`/`persona` creates the session. `required` asks with the microphone. Whether it is used follows the grant's `client_config.camera`. |
+| `onSession`     | `(session: PersonaSession) => void`                        | undefined             | Observe the session before provider startup and subscribe to early events.                                                                                                  |
 
 ### `PersonaClient` methods and properties
 
-| Name                 | Type                                                                        | Default | Purpose                                                                       |
-| -------------------- | --------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------- |
-| `devices`            | `DeviceManager`                                                             | —       | Local DeviceManager, available before connection.                             |
-| `prepareMicrophone`  | `(options?: PrepareMicrophoneOptions) => Promise<void>`                     | —       | Prepare a working microphone before fetching a grant.                         |
-| `releaseMicrophone`  | `() => void`                                                                | —       | Cancel pre-flight and close the prepared microphone.                          |
-| `connect`            | `(options: ConnectOptions) → Promise<PersonaSession>`                       | —       | Connect and return the session. Concurrent calls share the in-flight promise. |
-| `listDevices`        | `() → Promise<MediaDeviceInfo[]>`                                           | —       | List local browser media devices.                                             |
-| `requestPermissions` | `(options: { audio: boolean; video: boolean }) → Promise<MediaPermissions>` | —       | Ask for the specified browser media permissions.                              |
-| `onDeviceChange`     | `(callback: () => void) → () => void`                                       | —       | Subscribe to device changes and return an unsubscribe function.               |
-| `getPreviewStream`   | `() → MediaStream \| undefined`                                             | —       | Get the local camera preview stream, when open.                               |
+| Name                 | Type                                                                        | Default | Purpose                                                                                                                                                                      |
+| -------------------- | --------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `devices`            | `DeviceManager`                                                             | —       | Local DeviceManager, available before connection.                                                                                                                            |
+| `prepareMicrophone`  | `(options?: PrepareMicrophoneOptions) => Promise<void>`                     | —       | Prepare a working microphone before fetching a grant.                                                                                                                        |
+| `releaseMicrophone`  | `() => void`                                                                | —       | Cancel pre-flight and close the prepared microphone.                                                                                                                         |
+| `prepareCamera`      | `(options?: PrepareCameraOptions) => Promise<void>`                         | —       | Prepare a working camera before fetching a grant (`deviceId`, `signal`). Makes no server calls.                                                                              |
+| `releaseCamera`      | `() => void`                                                                | —       | Cancel camera pre-flight and close the prepared camera.                                                                                                                      |
+| `connect`            | `(options: ConnectOptions) → Promise<PersonaSession>`                       | —       | Connect and return the session. Calls without a grant or with the same grant share the in-flight promise. A different grant rejects with `connect_in_progress` and is ended. |
+| `listDevices`        | `() → Promise<MediaDeviceInfo[]>`                                           | —       | List local browser media devices.                                                                                                                                            |
+| `requestPermissions` | `(options: { audio: boolean; video: boolean }) → Promise<MediaPermissions>` | —       | Ask for the specified browser media permissions.                                                                                                                             |
+| `onDeviceChange`     | `(callback: () => void) → () => void`                                       | —       | Subscribe to device changes and return an unsubscribe function.                                                                                                              |
+| `getPreviewStream`   | `() → MediaStream \| undefined`                                             | —       | Get the local camera preview stream, when open.                                                                                                                              |
 
 ### `PersonaSession` methods and properties
 
-| Name                    | Type                                                                                       | Default | Purpose                                                                                      |
-| ----------------------- | ------------------------------------------------------------------------------------------ | ------- | -------------------------------------------------------------------------------------------- |
-| `on`                    | `(event: K, callback: (value: SessionEvents[K]) => void) → () => void`                     | —       | Subscribe to a typed event. Returns an unsubscribe function.                                 |
-| `connect`               | `() → Promise<void>`                                                                       | —       | Begin provider startup. PersonaClient calls this for you.                                    |
-| `switchProvider`        | `(target?: ProviderName) → Promise<void>`                                                  | —       | Switch to a provider or let the SDK select the next eligible target.                         |
-| `setInputMode`          | `(mode: 'hands_free' \| 'push_to_talk') → Promise<void>`                                   | —       | Apply hands-free or push-to-talk mode.                                                       |
-| `pushToTalk`            | `(pressed: boolean) → boolean`                                                             | —       | Start or release a hold. Returns whether the transition was accepted.                        |
-| `cancelTalk`            | `() → boolean`                                                                             | —       | Discard the current hold, if any.                                                            |
-| `canTalk`               | `boolean`                                                                                  | —       | Whether this session can take a push-to-talk hold.                                           |
-| `setMicEnabled`         | `(enabled: boolean) → Promise<void>`                                                       | —       | Toggle the microphone.                                                                       |
-| `setCameraEnabled`      | `(enabled: boolean) → Promise<{ supported: boolean }>`                                     | —       | Toggle the camera and report whether forwarding is supported.                                |
-| `setMicDevice`          | `(id: string) → Promise<void>`                                                             | —       | Select the microphone ID.                                                                    |
-| `setCameraDevice`       | `(id: string) → Promise<void>`                                                             | —       | Select the camera ID.                                                                        |
-| `setSpeakerDevice`      | `(id: string) → Promise<void>`                                                             | —       | Select the speaker ID.                                                                       |
-| `interrupt`             | `() → void`                                                                                | —       | Interrupt current avatar speech.                                                             |
-| `resumeAudio`           | `() → Promise<void>`                                                                       | —       | Resume playback after browser autoplay blocking.                                             |
-| `end`                   | `() → Promise<EndResult>`                                                                  | —       | Release local media and request server cleanup. Returns stop: confirmed, pending or unknown. |
-| `getStopState`          | `() → StopState`                                                                           | —       | Last known server cleanup status.                                                            |
-| `id`                    | `string`                                                                                   | —       | Stable SDK session ID.                                                                       |
-| `getRemainingProviders` | `() → ProviderName[]`                                                                      | —       | Remaining automatic failover candidates.                                                     |
-| `getInputMode`          | `() → 'hands_free' \| 'push_to_talk'`                                                      | —       | Current interaction mode.                                                                    |
-| `getState`              | `() → SessionState`                                                                        | —       | Current session state.                                                                       |
-| `getTranscript`         | `() → TranscriptEvent[]`                                                                   | —       | All received turns, including partials.                                                      |
-| `getActiveProvider`     | `() → ProviderName`                                                                        | —       | Currently active provider.                                                                   |
-| `getMediaStreams`       | `() → { microphone?: MediaStream; avatarVideo?: MediaStream; avatarAudio?: MediaStream; }` | —       | Current microphone, avatar video and avatar audio streams.                                   |
+| Name                    | Type                                                                                       | Default | Purpose                                                                                                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on`                    | `(event: K, callback: (value: SessionEvents[K]) => void) → () => void`                     | —       | Subscribe to a typed event. Returns an unsubscribe function.                                                                                                    |
+| `connect`               | `() → Promise<void>`                                                                       | —       | Begin provider startup. PersonaClient calls this for you.                                                                                                       |
+| `switchProvider`        | `(target?: ProviderName) → Promise<void>`                                                  | —       | Switch to a provider or let the SDK select the next eligible target.                                                                                            |
+| `setInputMode`          | `(mode: 'hands_free' \| 'push_to_talk') → Promise<void>`                                   | —       | Apply hands-free or push-to-talk mode.                                                                                                                          |
+| `pushToTalk`            | `(pressed: boolean) → boolean`                                                             | —       | Start or release a hold. Returns whether the transition was accepted. With `brain_mode: "provider"` it only unmutes and mutes the microphone.                   |
+| `cancelTalk`            | `() → boolean`                                                                             | —       | Discard the current hold, if any.                                                                                                                               |
+| `canTalk`               | `boolean`                                                                                  | —       | Whether this session can take a push-to-talk hold.                                                                                                              |
+| `setMicEnabled`         | `(enabled: boolean) → Promise<void>`                                                       | —       | Toggle the microphone.                                                                                                                                          |
+| `setCameraEnabled`      | `(enabled: boolean) → Promise<{ supported: boolean }>`                                     | —       | Toggle the camera and report whether forwarding is supported. When the attempt's camera is `off`, it never opens the camera and returns `{ supported: false }`. |
+| `isCameraEnabled`       | `() → boolean`                                                                             | —       | Whether the local camera is on in this session.                                                                                                                 |
+| `getCameraPolicy`       | `() → 'off' \| 'optional' \| 'required'`                                                   | —       | Camera policy of the current attempt. May change on failover.                                                                                                   |
+| `getBrainMode`          | `() → 'sdk' \| 'provider'`                                                                 | —       | Brain of the current attempt. May change on failover.                                                                                                           |
+| `setMicDevice`          | `(id: string) → Promise<void>`                                                             | —       | Select the microphone ID.                                                                                                                                       |
+| `setCameraDevice`       | `(id: string) → Promise<void>`                                                             | —       | Select the camera ID.                                                                                                                                           |
+| `setSpeakerDevice`      | `(id: string) → Promise<void>`                                                             | —       | Select the speaker ID.                                                                                                                                          |
+| `interrupt`             | `() → void`                                                                                | —       | Interrupt current avatar speech.                                                                                                                                |
+| `resumeAudio`           | `() → Promise<void>`                                                                       | —       | Resume playback after browser autoplay blocking.                                                                                                                |
+| `end`                   | `() → Promise<EndResult>`                                                                  | —       | Release local media and request server cleanup. Returns stop: confirmed, pending or unknown.                                                                    |
+| `getStopState`          | `() → StopState`                                                                           | —       | Last known server cleanup status.                                                                                                                               |
+| `id`                    | `string`                                                                                   | —       | Stable SDK session ID.                                                                                                                                          |
+| `getRemainingProviders` | `() → ProviderName[]`                                                                      | —       | Remaining automatic failover candidates.                                                                                                                        |
+| `getInputMode`          | `() → 'hands_free' \| 'push_to_talk'`                                                      | —       | Current interaction mode.                                                                                                                                       |
+| `getState`              | `() → SessionState`                                                                        | —       | Current session state.                                                                                                                                          |
+| `getTranscript`         | `() → TranscriptEvent[]`                                                                   | —       | All received turns, including partials.                                                                                                                         |
+| `getActiveProvider`     | `() → ProviderName`                                                                        | —       | Currently active provider.                                                                                                                                      |
+| `getMediaStreams`       | `() → { microphone?: MediaStream; avatarVideo?: MediaStream; avatarAudio?: MediaStream; }` | —       | Current microphone, avatar video and avatar audio streams.                                                                                                      |
 
 ### Session events
 
@@ -192,17 +225,18 @@ The Start order is browser microphone pre-flight, your endpoint issuing a grant,
 
 The SDK also preserves stable error codes returned by your server, including FastAPI's `detail.error` response. The server or a custom adapter may supply additional codes. [Server error codes](https://github.com/ixylor/persona/tree/main/packages/python#session-startup-error-codes)
 
-| Code                                                                                                                                           | Meaning                                                                            |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `aborted`, `ended`                                                                                                                             | Caller canceled or the session ended during work.                                  |
-| `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `media_error`, `media_unsupported` | Microphone or camera access failed, or media APIs are unavailable.                 |
-| `invalid_grant`, `invalid_response`, `server_error`, `network_error`, `unauthorized`                                                           | Invalid credentials or response, non-successful server response, or fetch failure. |
-| `connect_error`, `provider_unavailable`, `provider_error`, `provider_warning`                                                                  | Connection/adapter failure or warning from the provider.                           |
-| `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                       | Deadline for the named operation. Some are reported in logs or trigger failover.   |
-| `no_provider_left`                                                                                                                             | No eligible provider remains.                                                      |
-| `autoplay_blocked`                                                                                                                             | Browser playback could not resume.                                                 |
-| `turn_too_long`, `turn_mode_failed`, `turn_mode_mismatch`, `turn_commit_failed`, `turn_send_failed`                                            | Provider text limit or a turn-control failure.                                     |
-| `anam_channel_closed`, `daily_call_conflict`, `daily_error`, `left_meeting`, `replica_left`                                                    | Provider data channel or room failure.                                             |
+| Code                                                                                                                                                                                                    | Meaning                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `aborted`, `ended`                                                                                                                                                                                      | Caller canceled or the session ended during work.                                                      |
+| `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `camera_not_ready`, `media_error`, `media_unsupported` | Microphone or camera access failed, a required device was not prepared, or media APIs are unavailable. |
+| `connect_in_progress`                                                                                                                                                                                   | A different grant was supplied while another connect was in flight. Its session was ended.             |
+| `invalid_grant`, `invalid_response`, `server_error`, `network_error`, `unauthorized`                                                                                                                    | Invalid credentials or response, non-successful server response, or fetch failure.                     |
+| `connect_error`, `provider_unavailable`, `provider_error`, `provider_warning`                                                                                                                           | Connection/adapter failure or warning from the provider.                                               |
+| `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                                                                | Deadline for the named operation. Some are reported in logs or trigger failover.                       |
+| `no_provider_left`                                                                                                                                                                                      | No eligible provider remains.                                                                          |
+| `autoplay_blocked`                                                                                                                                                                                      | Browser playback could not resume.                                                                     |
+| `turn_too_long`, `turn_mode_failed`, `turn_mode_mismatch`, `turn_commit_failed`, `turn_send_failed`                                                                                                     | Provider text limit or a turn-control failure.                                                         |
+| `anam_channel_closed`, `daily_call_conflict`, `daily_error`, `left_meeting`, `replica_left`                                                                                                             | Provider data channel or room failure.                                                                 |
 
 ## Going to production
 

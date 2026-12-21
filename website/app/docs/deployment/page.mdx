@@ -27,6 +27,7 @@ Mount `server.router` at the same prefix used for provider setup and supply `ser
 | Setting                                             | When needed                                                                                                                |
 | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `PERSONA_BRAIN_MODE`                                | Defaults to `sdk`. Set `provider` for provider-hosted deployments.                                                         |
+| `PERSONA_BRAIN_ORDER`                               | Built-in SDK models to load. Also honoured with `PERSONA_BRAIN_MODE=provider` for providers that use the SDK brain.        |
 | `PERSONA_PUBLIC_BASE_URL`                           | Public HTTPS origin for the SDK brain, optional for provider-hosted mode. Keep it stable.                                  |
 | `PERSONA_BRAIN_SECRET`                              | Required for SDK brain authentication. Use the value configured during setup.                                              |
 | `ANAM_API_KEY` and `ANAM_LLM_ID`                    | Use the key for Anam and the deployment LLM ID for SDK mode. `ANAM_API_KEY_ID` is optional for narrowing session listings. |

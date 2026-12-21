@@ -556,3 +556,145 @@ describe('push to talk shutdown races', () => {
     expect(delivered[delivered.length - 1]).toBe('words 0');
   });
 });
+
+describe('brain change between attempts', () => {
+  it('drops the hold and the turns it carried, emitting discarded for each', async () => {
+    let ready = false;
+    controller.dispose();
+    controller = new TurnController(
+      {
+        clock: browserClock,
+        logger,
+        post: (body, signal) => post(body, signal),
+        deliver: (text) => {
+          delivered.push(text);
+        },
+        record: () => undefined,
+        emitTurn: (event) => {
+          turns.push(event);
+        },
+        emitError: (error) => {
+          errors.push(error);
+        },
+        isReady: () => ready,
+        newId: () => `t${++ids}`,
+        hash: (text) => Promise.resolve(sha(text)),
+      },
+      'push_to_talk',
+    );
+    controller.press();
+    controller.handleTranscript(piece('a', 'first', true));
+    controller.release();
+    controller.press();
+    controller.handleTranscript(piece('b', 'second', true));
+    controller.release();
+    controller.press();
+    controller.handleTranscript(piece('c', 'third', false));
+
+    // t1 was carried into (and merged with) t2, which was carried into the open hold t3.
+    expect(controller.reset()).toEqual(['t2', 't3']);
+
+    ready = true;
+    controller.resume();
+    controller.handleTranscript(piece('c', 'third late', true));
+    await settle();
+    expect(turns.filter((event) => event.state === 'discarded').map((e) => e.turn_id)).toEqual([
+      't2',
+      't3',
+    ]);
+    expect(delivered).toEqual([]);
+    expect(posts).toEqual([]);
+  });
+
+  it('drops a turn whose commit was in flight when the brain changed', async () => {
+    let answer: () => void = () => undefined;
+    post.mockImplementation((body: TurnRequest) => {
+      posts.push(body);
+      return body.action === 'commit'
+        ? new Promise<void>((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve();
+    });
+    controller.press();
+    controller.handleTranscript(piece('a', 'hello', true));
+    controller.release();
+    await settle();
+    expect(posts).toEqual([{ action: 'commit', turn_id: 't1', text_sha256: sha('hello') }]);
+
+    controller.reset();
+    answer();
+    await settle();
+
+    expect(delivered).toEqual([]);
+    expect(posts).toContainEqual({ action: 'cancel', turn_id: 't1' });
+    expect(last(turns)).toEqual({ state: 'discarded', turn_id: 't1' });
+  });
+
+  it('applies a mode locally without a server request and syncs it later', async () => {
+    await controller.setMode('hands_free', false);
+    expect(posts).toEqual([]);
+    expect(controller.isTransitioning()).toBe(true);
+    expect(controller.canHold()).toBe(false);
+
+    await controller.setMode('push_to_talk', false);
+    expect(controller.isTransitioning()).toBe(false);
+
+    await controller.setMode('hands_free', false);
+    await controller.syncMode();
+    expect(posts).toEqual([{ action: 'mode', mode: 'hands_free' }]);
+    expect(controller.isTransitioning()).toBe(false);
+  });
+
+  it('ignores the answer of a mode request superseded by a local mode change', async () => {
+    let answer: () => void = () => undefined;
+    post.mockImplementation((body: TurnRequest) => {
+      posts.push(body);
+      return new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    });
+    const synced = controller.setMode('hands_free');
+    await settle();
+    void controller.setMode('push_to_talk', false);
+    answer();
+    await synced;
+    expect(controller.canHold()).toBe(true);
+    expect(controller.isTransitioning()).toBe(false);
+  });
+
+  it('drops a finished turn waiting for a live provider', async () => {
+    controller.dispose();
+    controller = new TurnController(
+      {
+        clock: browserClock,
+        logger,
+        post: (body, signal) => post(body, signal),
+        deliver: (text) => {
+          delivered.push(text);
+        },
+        record: () => undefined,
+        emitTurn: (event) => {
+          turns.push(event);
+        },
+        emitError: () => undefined,
+        isReady: () => false,
+        newId: () => `t${++ids}`,
+        hash: (text) => Promise.resolve(sha(text)),
+      },
+      'push_to_talk',
+    );
+    controller.press();
+    controller.handleTranscript(piece('a', 'waiting', true));
+    controller.release();
+    await settle();
+
+    expect(controller.reset()).toEqual(['t1']);
+    expect(last(turns)).toEqual({ state: 'discarded', turn_id: 't1' });
+  });
+
+  it('does nothing after dispose', () => {
+    controller.dispose();
+    expect(controller.reset()).toEqual([]);
+  });
+});

@@ -12,6 +12,7 @@ from ._errors import PersonaConfigError
 from .config import (
     AnamConfig,
     BrainMode,
+    CameraMode,
     Persona,
     ProviderName,
     TavusConfig,
@@ -40,11 +41,12 @@ class _PublicSettings(BaseModel):
             raise _persona_error(exc) from None
 
 
-class AnamSettings(AnamConfig, _PublicSettings):
+# The typed-error wrapper comes first so it also wraps the base model's own validators.
+class AnamSettings(_PublicSettings, AnamConfig):
     """Anam settings with SDK-typed validation errors."""
 
 
-class TavusSettings(TavusConfig, _PublicSettings):
+class TavusSettings(_PublicSettings, TavusConfig):
     """Tavus settings with SDK-typed validation errors, including nested voice settings."""
 
     @model_validator(mode="after")
@@ -63,7 +65,7 @@ def _reject_pal_overrides(config: TavusConfig) -> None:
         )
 
 
-class TavusVoice(TavusTTS, _PublicSettings):
+class TavusVoice(_PublicSettings, TavusTTS):
     """Tavus voice settings with SDK-typed validation errors."""
 
 
@@ -80,12 +82,15 @@ def build_persona(
     camera_to_provider: bool = False,
     perception_to_brain: bool = False,
     name: str | None = None,
+    camera: CameraMode | None = None,
 ) -> Persona:
     """Build a validated persona for a customer-owned session endpoint.
 
     Args:
-        prompt (str | None): System prompt for an SDK brain or Anam LLM. Saved Anam personas
-            and hosted Tavus PALs supply their own prompts. Example: "Coach sales calls."
+        prompt (str | None): System prompt for the SDK brain or an ephemeral Anam LLM. Never
+            sent to a saved Anam persona (use AnamSettings.prompt_override) or a hosted Tavus
+            PAL. Built-in model adapters require it; a custom brain may leave it empty.
+            Example: "Coach sales calls."
         brain (BrainMode | None): "sdk" or "provider". None inherits the server default (SDK).
         greeting (str | None): First spoken line. Defaults to None (silent). Example: "Hi!"
         providers (Sequence[ProviderName] | None): Unique "anam"/"tavus" names in primary-first
@@ -99,12 +104,17 @@ def build_persona(
         max_session_seconds (int): Whole session limit, 30 through 3600. Defaults to 900.
             Example: 300.
         input_mode (InputMode): "hands_free" (default) or "push_to_talk". Example: "push_to_talk".
-        camera_to_provider (bool): Allow the user's camera with Tavus perception enabled.
-            Defaults to False. Example: True with perception="raven-2".
+        camera_to_provider (bool): Deprecated alias: True means camera="optional".
+            Defaults to False.
         perception_to_brain (bool): Pass current-turn Tavus perception to the brain.
             Defaults to False. Example: True.
         name (str | None): Lowercase letters, digits and hyphens. Defaults to None (generate
             a name). Example: "sales-coach".
+        camera (CameraMode | None): "off", "optional" or "required". Camera attempts need
+            Tavus with perception (runtime perception or an explicit PAL whose perception is
+            verified in pre-flight). "required" needs every provider in the order to accept
+            the camera; Anam does not. Defaults to None (derive from camera_to_provider).
+            Example: "optional".
 
     Returns:
         Persona: Validated configuration for this session.
@@ -123,6 +133,7 @@ def build_persona(
                 "failover": {"order": providers},
                 "input": {
                     "mode": input_mode,
+                    "camera": camera,
                     "camera_to_provider": camera_to_provider,
                     "perception_to_brain": perception_to_brain,
                 },

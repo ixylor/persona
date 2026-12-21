@@ -100,12 +100,14 @@ class AnamAdapter:
         if cfg is None:
             raise ValueError("providers.anam missing")
         hosted = persona._brain_mode("anam") == "provider"
+        # An earlier created attempt means this one continues the conversation (failover).
+        continuing = any(attempt.created for attempt in session.attempts)
         body: dict[str, object] = {
             "name": persona.name,
             "avatarId": cfg.avatar_id,
             "voiceId": cfg.voice_id,
             "llmId": cfg.llm_id if hosted else self._llm_id,
-            "systemPrompt": persona.prompt
+            "systemPrompt": (cfg.prompt_override or persona.prompt)
             if hosted
             else placeholder(session.id, session.attempt_key()),
             "maxSessionLengthSeconds": persona.max_session_seconds,
@@ -138,10 +140,16 @@ class AnamAdapter:
                 body["avatarId"] = cfg.avatar_id
             if cfg.voice_id:
                 body["voiceId"] = cfg.voice_id
-            if persona.prompt:
-                body["systemPrompt"] = persona.prompt
+            # A saved persona keeps its own prompt: the persona prompt may be private SDK-brain
+            # instructions for another provider. Only an explicit override replaces it.
+            if cfg.prompt_override:
+                body["systemPrompt"] = cfg.prompt_override
             if persona.greeting is not None:
                 body["initialMessage"] = persona.greeting
+            elif continuing:
+                # Keep the saved greeting for a first start only; failover continues the talk.
+                body["skipGreeting"] = True
+
         retention = cfg.data_retention
         return {
             "personaConfig": body,

@@ -72,7 +72,7 @@ inside the brain and yield only the text the avatar should speak.
 
 ## History ownership
 
-The SDK builds `ctx.messages` from its stored brain turns and passes the persona prompt separately. Add that prompt as the system message for your model. The provider supplies the current user message, and the SDK handles repeat deliveries and keeps history across provider attempts. Browser captions and transcripts retrieved from providers are available for reconciliation and are excluded from brain history.
+The SDK builds `ctx.messages` from its stored brain turns and passes the persona prompt separately. A custom brain function may use an empty `prompt`; the built-in model adapters require one. Add that prompt as the system message for your model. The provider supplies the current user message, and the SDK handles repeat deliveries and keeps history across provider attempts. Browser captions and transcripts retrieved from providers are available for reconciliation and are excluded from brain history.
 
 ## Provider endpoint and keepalive
 

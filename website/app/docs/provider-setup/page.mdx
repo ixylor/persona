@@ -26,7 +26,7 @@ ixylor-persona setup --public-base-url https://persona.example.com
 ixylor-persona check
 ```
 
-Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` only when the public URL changes. Setup verifies SDK ownership before writing an existing resource. [CLI](/docs/cli)
+Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` only when the public URL changes. Setup verifies SDK ownership before writing an existing resource, and `--replace` refuses any LLM or PAL that a persona marks as provider-hosted, before any provider request. [CLI](/docs/cli)
 
 Use `PersonaServer(...)` or `PersonaServer.from_env()` and build your persona in code per session. For private Tavus voices, `TavusVoice(api_key_env="ELEVENLABS_API_KEY", ...)` names a server environment variable holding the private voice key. [Runtime personas](/docs/runtime-personas)
 
@@ -34,14 +34,16 @@ Use `PersonaServer(...)` or `PersonaServer.from_env()` and build your persona in
 
 Set the provider API keys and use `PersonaServer.from_env(brain_mode="provider")`, or pass the corresponding arguments to `PersonaServer(...)`. Supply the provider's resource IDs when building each persona with `brain="provider"` or inherit the server default.
 
-| Provider               | Resource settings                                                                        |
-| ---------------------- | ---------------------------------------------------------------------------------------- |
-| Anam ephemeral persona | `AnamSettings(avatar_id=..., voice_id=..., llm_id=...)` plus your runtime `prompt`       |
-| Anam saved persona     | `AnamSettings(persona_id=...)`. The saved persona supplies prompt, avatar, voice and LLM |
-| Tavus                  | `TavusSettings(face_id=..., pal_id=...)`. The PAL supplies its own LLM and prompt        |
+| Provider               | Resource settings                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Anam ephemeral persona | `AnamSettings(avatar_id=..., voice_id=..., llm_id=...)` plus your runtime `prompt`, or `prompt_override` when set                                       |
+| Anam saved persona     | `AnamSettings(persona_id=...)`. The saved persona keeps its own prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it       |
+| Tavus                  | `TavusSettings(face_id=..., pal_id=...)`. The PAL supplies its own LLM and prompt. The conversation receives only the SDK's ownership marker as context |
 
-For a saved Anam persona, you may override prompt, avatar or voice for an individual session.
+For a saved Anam persona, you may override avatar or voice for an individual session. To replace its prompt for a session, set `AnamSettings(prompt_override=...)`. After failover to a saved Anam persona, its saved greeting is suppressed so the conversation does not restart.
 
 This path needs no `setup` and no public URL for the brain. `PERSONA_BRAIN_MODE=provider ixylor-persona check` confirms the provider keys and order are configured. Each persona's pre-flight confirms the IDs exist; provider-owned resources are read only. A server without a public URL creates Tavus conversations without callbacks.
 
-The provider supplies transcripts. This mode gives up the SDK LLM fallback chain and server-side brain hooks. Avatar failover, heartbeat, limits and cleanup still apply. To combine modes, set `brain=` on an individual provider's settings and follow path A for any provider using the SDK brain. [Runtime personas](/docs/runtime-personas)
+The provider supplies transcripts. This mode gives up the SDK LLM fallback chain and server-side brain hooks. Avatar failover, heartbeat, limits and cleanup still apply. With push to talk, the browser only mutes and unmutes the microphone, so the avatar may reply during a pause while the key is held. [Push to talk](/docs/push-to-talk#provider-hosted-llms)
+
+To combine modes, set `brain=` on an individual provider's settings and follow path A for any provider using the SDK brain. In a mixed persona, the persona `prompt` holds the SDK brain's private instructions. `PersonaServer.from_env(brain_mode="provider")` still loads built-in models from `PERSONA_BRAIN_ORDER` for providers that use the SDK brain. Each grant carries `client_config.brain_mode` for its attempt. [Runtime personas](/docs/runtime-personas#hosted-provider-resources)

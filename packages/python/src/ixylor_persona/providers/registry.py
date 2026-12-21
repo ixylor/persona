@@ -48,6 +48,8 @@ class _ProviderSpec:
     check_readiness: Callable[[Persona, _AdapterSettings], None]
     ptt_config: Callable[[Persona], object]
     check_policy: Callable[[Persona], None] | None = None
+    camera: bool = False
+    """Attempts on this provider can receive the user's camera."""
 
 
 def _create_anam(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
@@ -64,10 +66,10 @@ def _check_anam_readiness(persona: Persona, settings: _AdapterSettings) -> None:
     if persona._brain_mode("anam") == "provider":
         if not (cfg.persona_id or cfg.llm_id):
             raise ValueError("providers.anam.llm_id requires an Anam LLM ID or saved persona ID")
-        if not cfg.persona_id and not persona.prompt:
+        if not cfg.persona_id and not (cfg.prompt_override or persona.prompt):
             raise ValueError("prompt is required for an Anam LLM")
-    elif cfg.persona_id or cfg.llm_id:
-        field = "persona_id" if cfg.persona_id else "llm_id"
+    elif cfg.persona_id or cfg.llm_id or cfg.prompt_override:
+        field = "persona_id" if cfg.persona_id else "llm_id" if cfg.llm_id else "prompt_override"
         raise ValueError(f"providers.anam.{field} requires provider brain mode")
     elif not settings.anam_llm_id:
         raise ValueError("anam_llm_id missing; run ixylor-persona setup")
@@ -115,8 +117,12 @@ def _check_tavus_readiness(persona: Persona, settings: _AdapterSettings) -> None
 
 def _check_tavus_policy(persona: Persona) -> None:
     tavus = persona.providers.tavus
-    if persona.input.camera_to_provider and (tavus is None or tavus.perception == "off"):
-        raise ValueError("input.camera_to_provider requires tavus.perception")
+    # An explicit PAL's own perception layer is verified during pre-flight.
+    if persona.camera != "off" and (
+        tavus is None or (tavus.perception == "off" and not tavus.pal_id)
+    ):
+        field = "input.camera" if persona.input.camera is not None else "input.camera_to_provider"
+        raise ValueError(f"{field} requires tavus.perception or an explicit tavus.pal_id")
 
 
 _PROVIDERS: Mapping[_ProviderName, _ProviderSpec] = MappingProxyType(
@@ -135,6 +141,7 @@ _PROVIDERS: Mapping[_ProviderName, _ProviderSpec] = MappingProxyType(
             check_readiness=_check_tavus_readiness,
             ptt_config=lambda persona: {"participant_pause_sensitivity": "high"},
             check_policy=_check_tavus_policy,
+            camera=True,
         ),
     }
 )

@@ -34,7 +34,7 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 | `tavus_api_key`                     | `str` or `None`                                                           | `None`        | Authenticate server calls to Tavus.                                                                                       |
 | `brain_secret`                      | `str` or `None`                                                           | `None`        | Non-blank bearer secret, required for the SDK brain.                                                                      |
 | `tavus_callback_secret`             | `str`                                                                     | `""`          | Verify Tavus webhooks. Required with the built-in Tavus adapter and key. Maximum 256 UTF-8 bytes.                         |
-| `anam_llm_id`                       | `str` or `None`                                                           | `None`        | Use the Anam custom LLM ID from setup. Required for real Anam personas.                                                   |
+| `anam_llm_id`                       | `str` or `None`                                                           | `None`        | Use the Anam custom LLM ID from setup. Required for Anam attempts that use the SDK brain.                                 |
 | `anam_api_key_id`                   | `str` or `None`                                                           | `None`        | Narrow Anam session listings to one key ID.                                                                               |
 | `store`                             | `SessionStore` or `None`                                                  | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                                      |
 | `on_transcript`                     | Async callable taking `str, TranscriptTurn`                               | `None`        | Receive final brain turns.                                                                                                |
@@ -56,7 +56,7 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 
 ## Environment and FastAPI mounting
 
-`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. In provider-only deployments, the brain function, public URL and brain secret are optional. With a public URL and a callback secret, Tavus can deliver callbacks.
+`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. `PERSONA_BRAIN_ORDER` is also honoured when the default is provider mode, for personas that use the SDK brain on one provider; without it a provider-mode server loads no model adapters. In provider-only deployments, the brain function, public URL and brain secret are optional. With a public URL and a callback secret, Tavus can deliver callbacks.
 
 ```python title="Mount the SDK on FastAPI" {2-3}
 server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)
@@ -84,7 +84,7 @@ app.include_router(server.router, prefix="/persona")
 
 `POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
 
-The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
+The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. An invalid request body on an SDK route returns a bounded `422 {"detail": {"error": "invalid_request", "message": ..., "field": ...}}` and never echoes the submitted values. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
 
 ## Session storage
 

@@ -26,8 +26,10 @@ from .providers.registry import _PROVIDERS, _ProviderName
 
 ProviderName = _ProviderName
 BrainMode = Literal["sdk", "provider"]
+CameraMode = Literal["off", "optional", "required"]
 SUPPORTED_PROVIDERS: tuple[ProviderName, ...] = tuple(_PROVIDERS)
 """Every built-in provider, in registry order."""
+_CAMERA_PROVIDERS = frozenset(name for name, spec in _PROVIDERS.items() if spec.camera)
 
 VoiceVendor = Literal["elevenlabs", "cartesia", "fish"]
 ParityIssue = tuple[Literal["error", "warning"], str]
@@ -70,8 +72,18 @@ class InputConfig(BaseModel):
     """Initial media settings."""
 
     mode: Literal["hands_free", "push_to_talk"] = "hands_free"
+    camera: CameraMode | None = None
+    """Camera requirement: "off", "optional" (only camera-capable attempts receive video) or
+    "required" (every provider in the order must accept the camera). ``None`` derives it from
+    ``camera_to_provider``."""
     camera_to_provider: bool = False
+    """Deprecated alias: ``True`` means ``camera: "optional"``."""
     perception_to_brain: bool = False
+
+    def _camera(self) -> CameraMode:
+        if self.camera is not None:
+            return self.camera
+        return "optional" if self.camera_to_provider else "off"
 
 
 class _BrainConfig(BaseModel):
@@ -129,6 +141,10 @@ class AnamConfig(BaseModel):
     llm_id: str | None = Field(default=None, min_length=1, max_length=128)
     persona_id: str | None = Field(default=None, min_length=1, max_length=128)
     brain: BrainMode | None = None
+    prompt_override: str | None = Field(default=None, min_length=1)
+    """Provider mode only: system prompt sent to Anam in place of a saved persona's own prompt
+    (or of the persona prompt for an ephemeral Anam persona). Without it a saved Anam persona
+    keeps its own prompt and never receives the persona prompt."""
     avatar_model: str | None = None
     language: str | None = Field(default=None, min_length=1)
     """Provider language code, for example `en`. None leaves the provider default."""
@@ -211,9 +227,23 @@ class Persona(BaseModel):
     def _uses_sdk_brain(self) -> bool:
         return any(self._brain_mode(provider) == "sdk" for provider in self.failover.order or ())
 
+    @property
+    def camera(self) -> CameraMode:
+        """Effective camera requirement: ``input.camera``, else derived from the deprecated
+        ``input.camera_to_provider`` ("optional" when true)."""
+        return self.input._camera()
+
+    def _camera_for(self, order: Sequence[str]) -> CameraMode:
+        # No camera-capable provider left in the order means no attempt can use the camera.
+        if any(name in _CAMERA_PROVIDERS for name in order):
+            return self.camera
+        return "off"
+
     @model_validator(mode="after")
     def validate_policy(self) -> Persona:
         """Reject invalid provider order and camera policy."""
+        if self.input.camera == "off" and self.input.camera_to_provider:
+            raise ValueError("input.camera: off conflicts with camera_to_provider")
         order = self.failover.order
         if order is None:
             if not any(getattr(self.providers, name) is not None for name in SUPPORTED_PROVIDERS):
@@ -231,6 +261,11 @@ class Persona(BaseModel):
         for name in order:
             if name in _PROVIDERS and (check := _PROVIDERS[name].check_policy):
                 check(self)
+        if self.camera == "required" and not all(name in _CAMERA_PROVIDERS for name in order):
+            raise ValueError(
+                "camera: required needs every provider in failover.order to accept the camera "
+                "(Anam does not); use optional or a Tavus-only order"
+            )
 
 
 def load_personas(

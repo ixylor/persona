@@ -18,16 +18,16 @@ Set up provider resources once for the SDK brain. Build and start each persona i
 ixylor-persona setup --public-base-url https://persona.example.com --dry-run
 ```
 
-| Option              | Purpose                                                                           |
-| ------------------- | --------------------------------------------------------------------------------- |
-| `--personas`        | Optional persona file or directory for voice parity and explicit PALs.            |
-| `--public-base-url` | Required public HTTPS URL.                                                        |
-| `--prefix`          | Route mount prefix, default `/persona`.                                           |
-| `--dry-run`         | Preview request methods, URLs and bodies with secrets masked.                     |
-| `--replace`         | Update the registered Anam LLM and Tavus PALs in place.                           |
-| `--wait-seconds`    | Maximum wait for public DNS and HTTPS health before registration. Defaults to 60. |
+| Option              | Purpose                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| `--personas`        | Optional persona file or directory for voice parity and explicit PALs.               |
+| `--public-base-url` | Required public HTTPS URL.                                                           |
+| `--prefix`          | Route mount prefix, default `/persona`.                                              |
+| `--dry-run`         | Preview request methods, URLs and bodies with secrets masked.                        |
+| `--replace`         | Update the registered Anam LLM and Tavus PALs in place. Refuses provider-hosted IDs. |
+| `--wait-seconds`    | Maximum wait for public DNS and HTTPS health before registration. Defaults to 60.    |
 
-Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values in the server environment. Rerun setup with `--replace` only if the public URL changes. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
+Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It also refuses, before any provider request, to change an LLM or PAL that a persona in `--personas` marks as provider-hosted, because those belong to you and the SDK never modifies them. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values in the server environment. Rerun setup with `--replace` only if the public URL changes. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
 
 See [Provider setup](/docs/provider-setup) for the IDs to save and the replacement workflow.
 

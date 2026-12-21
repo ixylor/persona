@@ -1,5 +1,9 @@
 export { PersonaClient } from './client';
-export type { PersonaClientOptions, PrepareMicrophoneOptions } from './client';
+export type {
+  PersonaClientOptions,
+  PrepareCameraOptions,
+  PrepareMicrophoneOptions,
+} from './client';
 export { PersonaSession } from './session';
 export type { SessionEvents, SessionState } from './session';
 export { PersonaError } from './errors';
@@ -16,7 +20,7 @@ export type {
   FailureSignal,
   ProviderWarning,
 } from './adapters/types';
-export type { EndResult, SessionGrant, StopState } from './api';
+export type { BrainMode, CameraPolicy, EndResult, SessionGrant, StopState } from './api';
 export type { ProviderName } from './providers';
 export type { Clock } from './timers';
 export type { Logger } from './logger';

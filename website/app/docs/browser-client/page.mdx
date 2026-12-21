@@ -30,7 +30,7 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 }
 ```
 
-`connect` also accepts `metadata`, `inputMode` and preselected `devices`. Only one connect runs at a time: calling it again while one is in progress returns the same promise. The page must be served over HTTPS or from localhost, or microphone pre-flight rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
+`connect` also accepts `metadata`, `inputMode`, preselected `devices` and `camera`. Only one connect runs at a time: calling it again while one is in progress, without a grant or with the same grant, returns the same promise. A different grant rejects with `connect_in_progress`, and the client ends that grant's session with its own token. If a connect fails or is aborted, the client releases the microphone and camera that connect prepared, unless a newer pre-flight or connect has already claimed them. The page must be served over HTTPS or from localhost, or microphone pre-flight rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
 
 For runtime personas, prepare a working microphone before calling your endpoint. Fetch the grant, then connect:
 
@@ -51,15 +51,36 @@ try {
 }
 ```
 
-On cancellation before connect, call `client.releaseMicrophone()`. A supplied grant without a prepared mic rejects with `microphone_not_ready` and the browser ends that session through the SDK route. `connect({ createSession })` and `connect({ persona })` run the same microphone pre-flight automatically before creating a session. Nothing billable starts during the browser permission prompt. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
+On cancellation before connect, call `client.releaseMicrophone()`. A supplied grant without a prepared mic rejects with `microphone_not_ready` and the browser ends that session through the SDK route. `connect({ createSession })` and `connect({ persona })` run the same microphone pre-flight automatically before creating a session. Active sessions send heartbeats during adapter startup. Nothing billable starts during the browser permission prompt. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
+
+## Camera
+
+The camera is part of the same pre-flight, before your endpoint creates the session. Each grant carries `client_config.camera`, set by the persona on the server:
+
+| Policy     | Browser behaviour                                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `off`      | The camera is never requested or sent. A prepared camera is stopped. `setCameraEnabled(true)` returns `{ supported: false }` and opens nothing.  |
+| `optional` | The session uses a camera the user turned on before joining, or starts without one. The user can turn it on later with `setCameraEnabled(true)`. |
+| `required` | A camera must be prepared before `connect`. Otherwise the client rejects with `camera_not_ready` before any provider starts and ends the grant.  |
+
+```ts
+await client.prepareMicrophone({ signal });
+await client.prepareCamera({ signal }); // only when the persona requires the camera
+const grant: unknown = await fetch('/api/avatar/start', { method: 'POST', signal }).then((r) =>
+  r.json(),
+);
+const session = await client.connect({ grant, container, signal });
+```
+
+With `createSession` or `persona`, pass `camera: 'required'` to `connect`. The client asks for the camera together with the microphone, so if the user refuses either one, no session is created. Camera pre-flight rejects with `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `media_unsupported` or `aborted`, and makes no server calls. Call `client.releaseCamera()` when the user cancels. Grants from older servers have no `camera` field; the client then uses `optional` when `camera_to_provider` is true and `off` otherwise. On failover to an attempt whose camera is `off`, the client stops the camera.
 
 ## Session controls and devices
 
 - `switchProvider(target?)` starts a manual switch to the next available provider or to a named target. A rejected target leaves the current connection running. `getRemainingProviders()` gives the forward order.
 - `interrupt()` asks the active adapter to interrupt avatar speech. `resumeAudio()` retries blocked playback after a user gesture.
 - `setInputMode(mode)`, `pushToTalk(pressed)`, `cancelTalk()` and `canTalk` support [push to talk](/docs/push-to-talk).
-- `setMicEnabled(enabled)` and `setCameraEnabled(enabled)` control input. Camera sending depends on the persona and provider. The camera setter reports `{ supported }`.
-- `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.releaseMicrophone()` releases a prepared microphone if the user cancels before connecting.
+- `setMicEnabled(enabled)` and `setCameraEnabled(enabled)` control input. Camera sending depends on the attempt's camera policy and provider. The camera setter reports `{ supported }`. `getCameraPolicy()` and `getBrainMode()` return the current attempt's camera policy and brain mode; both can change on failover.
+- `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.releaseMicrophone()` and `client.releaseCamera()` release a prepared microphone or camera if the user cancels before connecting.
 - `setMicDevice(id)`, `setCameraDevice(id)` and `setSpeakerDevice(id)` set live selections. Output selection depends on browser support. `getMediaStreams()` exposes the SDK-owned microphone, avatar audio and avatar video streams when present.
 
 Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and `getStopState()` to read snapshots. `end()` resolves with an `EndResult` whose `stop` is `confirmed`, `pending` or `unknown`.
@@ -87,10 +108,10 @@ The read-only `session.id` is available whenever you have a `PersonaSession`, in
 
 `PersonaError` exposes a string `code`, a message and optional `provider`, `cause` and HTTP `status`. Server errors can retain their server code. See [Troubleshooting](/docs/troubleshooting) for the HTTP responses.
 
-| Area                    | Browser codes                                                                                                                                                      |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Connection and response | `aborted`, `connect_error`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`                                                                   |
-| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`                                     |
-| Media                   | `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `media_error`, `media_unsupported`, `autoplay_blocked` |
-| Lifecycle and timeouts  | `ended`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                  |
-| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                                                |
+| Area                    | Browser codes                                                                                                                                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection and response | `aborted`, `connect_error`, `connect_in_progress`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`, `unauthorized`                                                                                     |
+| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`                                                                                              |
+| Media                   | `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `camera_not_ready`, `media_error`, `media_unsupported`, `autoplay_blocked` |
+| Lifecycle and timeouts  | `ended`, `start_timeout`, `control_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                                                                           |
+| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                                                                                                         |

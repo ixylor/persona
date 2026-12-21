@@ -156,7 +156,7 @@ it('N7: a failed start releases the microphone it opened', async () => {
 });
 
 it('N7: turning the prejoin camera off stops it and its preview clone', async () => {
-  mount();
+  mount({ camera: 'optional' });
   await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
   await screen.findByRole('button', { name: 'Turn camera off' });
   expect(Track.all.filter((track) => track.kind === 'video').length).toBeGreaterThanOrEqual(2);
@@ -168,7 +168,7 @@ it('N7: turning the prejoin camera off stops it and its preview clone', async ()
 });
 
 it('N7: unmounting the room releases a prejoin camera and microphone', async () => {
-  const view = mount();
+  const view = mount({ camera: 'optional' });
   await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
   await screen.findByRole('button', { name: 'Turn camera off' });
   view.unmount();

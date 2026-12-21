@@ -9,7 +9,7 @@ export const metadata = {
 
 Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
 
-On Start, the React room first obtains a working microphone, then calls your own FastAPI start endpoint, then connects with its grant. Permission denial leaves the endpoint untouched. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
+On Start, the React room first obtains a working microphone (and camera, when you set `camera="required"`), then calls your own FastAPI start endpoint, then connects with its grant. Permission denial leaves the endpoint untouched. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
 
 ![A developer building a browser app](/illustrations/building-a-website.svg)
 
@@ -126,7 +126,7 @@ Copy the printed `ANAM_LLM_ID` into `.env`, restart FastAPI, then run `ixylor-pe
 
 ### Use a provider-hosted brain instead
 
-For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `PersonaServer.from_env(brain_mode="provider", authorize=disable_sdk_start)`. In the Start handler, use `build_persona(anam=AnamSettings(persona_id="your-saved-persona"), max_session_seconds=120)`. Use `uvicorn app:app --port 8000 --workers 1` with those variables exported. The saved persona supplies its own prompt and greeting. Skip the tunnel, deployment registration and brain secret.
+For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `PersonaServer.from_env(brain_mode="provider", authorize=disable_sdk_start)`. In the Start handler, use `build_persona(anam=AnamSettings(persona_id="your-saved-persona"), max_session_seconds=120)`. Use `uvicorn app:app --port 8000 --workers 1` with those variables exported. The saved persona supplies its own prompt and greeting; the persona `prompt` is never sent to it. Skip the tunnel, deployment registration and brain secret. With push to talk, a provider-hosted LLM may reply on pauses because the browser only mutes and unmutes the microphone.
 
 ## Part 2 · Frontend (React app)
 

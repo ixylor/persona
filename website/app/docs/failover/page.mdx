@@ -39,7 +39,7 @@ failover:
 
 ## Order and retained state
 
-Automatic failover moves forward through the effective order. A fallback unavailable during pre-flight is omitted from this session. A definite configuration error on any provider prevents startup. Provider-hosted attempts use their own LLM and prompt. `return_to_primary` is fixed at `false`. A manual switch can return to a previously used provider. Configure both providers and complete [Provider setup](/docs/provider-setup) before testing a switch.
+Automatic failover moves forward through the effective order. A fallback whose pre-flight times out, hits a network error, 408, 429 or 5xx is omitted from this session with a validation warning. A rejected API key or ID on any provider, primary or fallback, is a configuration error and prevents startup. Provider-hosted attempts use their own LLM and prompt. After failover to a saved Anam persona, its saved greeting is suppressed. Each grant carries the new attempt's `brain_mode` and `camera`, so push-to-talk behaviour and camera use follow the active provider. `return_to_primary` is fixed at `false`. A manual switch can return to a previously used provider. Configure both providers and complete [Provider setup](/docs/provider-setup) before testing a switch.
 
 The server allows three manual switches per session by default. Set `max_switches_per_session` to change that limit. Further manual requests return `429 switch_limit_reached`. Automatic failover continues to use the provider order and session deadline.
 

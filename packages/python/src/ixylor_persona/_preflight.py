@@ -7,7 +7,7 @@ import logging
 import os
 import uuid
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -15,10 +15,10 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, Field, SkipValidation
 
-from ._errors import PersonaConfigError, SessionStartError
+from ._errors import PersonaConfigError, SessionStartError, _definite_rejection, _unauthorized
 from .brains import FallbackBrain
 from .brains.registry import _validate_brain_env_order
-from .config import Persona, ProviderName
+from .config import CameraMode, Persona, ProviderName
 from .models import BrainContext
 from .providers.anam import AnamAdapter
 from .providers.base import ProviderAdapter
@@ -43,6 +43,9 @@ class ValidationReport(BaseModel):
     providers: list[SkipValidation[ProviderName]]
     primary_llm: str | None = None
     warnings: list[_ValidationWarning] = Field(default_factory=list)
+    camera: CameraMode = "off"
+    """Effective camera requirement for the eligible providers: the persona's own setting, or
+    "off" when no eligible provider accepts the camera."""
 
 
 @dataclass(frozen=True)
@@ -52,10 +55,17 @@ class _Resource:
     identifier: str
     field: str
     require_sdk_url: bool = False
+    require_perception: bool = False
 
     @property
     def key(self) -> _CacheKey:
-        return self.provider, self.kind, self.identifier, str(self.require_sdk_url)
+        return (
+            self.provider,
+            self.kind,
+            self.identifier,
+            str(self.require_sdk_url),
+            str(self.require_perception),
+        )
 
     def error(self, suffix: str, message: str) -> SessionStartError:
         return SessionStartError(
@@ -131,10 +141,15 @@ class _Preflight:
             raise TimeoutError("Pre-flight deadline reached")
         async with asyncio.timeout_at(deadline):
             response = await get()
-        if response.status_code == 404 or (
-            resource.provider == "tavus" and response.status_code == 400
-        ):
+        if resource.provider == "tavus" and response.status_code == 400:
             raise resource.error("not_found", f"The configured {resource.kind} was not found.")
+        # Definite rejections are configuration errors on every provider, primary or fallback;
+        # only availability failures (timeouts, 408, 429, 5xx) may skip a fallback.
+        rejection = _definite_rejection(
+            resource.provider, response.status_code, resource.kind, resource.field
+        )
+        if rejection is not None:
+            raise rejection
         response.raise_for_status()
         if resource.kind == "face":
             data = response.json()
@@ -156,12 +171,16 @@ class _Preflight:
                 raise resource.error(
                     "foreign", "The Anam LLM does not use this deployment's brain."
                 )
-        elif (
-            resource.kind == "pal"
-            and resource.require_sdk_url
-            and (_pal_brain_url(response.json()) != self._base + "/brain/v1")
-        ):
-            raise resource.error("foreign", "The Tavus PAL does not use this deployment's brain.")
+        elif resource.kind == "pal":
+            data = response.json()
+            if resource.require_sdk_url and _pal_brain_url(data) != self._base + "/brain/v1":
+                raise resource.error(
+                    "foreign", "The Tavus PAL does not use this deployment's brain."
+                )
+            if resource.require_perception and not _pal_perception(data):
+                raise resource.error(
+                    "camera_unavailable", "The Tavus PAL has no perception for the camera."
+                )
         self._remember(resource.key, 600)
 
     def _deadline(self) -> float:
@@ -205,10 +224,12 @@ class _Preflight:
         runtime = adapter._needs_runtime_pal(persona)
         deadline = self._deadline()
         field = "providers.tavus.pal_id" if cfg.pal_id or runtime else "TAVUS_PAL_ID"
+        # An explicit PAL's own perception layer decides whether it can use the camera.
+        perception = persona.camera != "off" and cfg.pal_id is not None
 
         async def verify(pal_id: str) -> None:
             await self._id(
-                _Resource("tavus", "pal", pal_id, field, sdk),
+                _Resource("tavus", "pal", pal_id, field, sdk, perception),
                 lambda: adapter._get_pal(pal_id),
                 deadline=None if runtime else deadline,
             )
@@ -228,6 +249,8 @@ class _Preflight:
         if check == "strict":
             async with asyncio.timeout_at(deadline):
                 response = await adapter._test_conversation(cfg.face_id, pal_id)
+            if response.status_code in (401, 403):
+                raise _unauthorized("tavus")
             if response.status_code in (400, 404, 422):
                 raise SessionStartError(
                     "tavus_combination_invalid",
@@ -248,51 +271,22 @@ class _Preflight:
     ) -> tuple[ValidationReport, str | None]:
         order = persona.failover.order
         assert order is not None  # Persona preparation resolves the effective order.
+        # Everything knowable locally fails first, before any provider is asked anything.
+        _check_local(persona, order, adapters)
         llms = (
             (persona.brain.order or brain._order)
             if persona._uses_sdk_brain() and isinstance(brain, FallbackBrain)
             else ()
         )
         primary = llms[0] if llms else None
-        report = ValidationReport(check=check, providers=order, primary_llm=primary)
+        report = ValidationReport(
+            check=check, providers=order, primary_llm=primary, camera=persona._camera_for(order)
+        )
         if check == "none":
             return report, None
-
-        async def brain_ready() -> None:
-            if not persona._uses_sdk_brain():
-                return
-            for llm in llms:
-                if env_brain:
-                    try:
-                        _validate_brain_env_order((llm,), os.environ)
-                    except ValueError as exc:
-                        raise _brain_error(llm) from exc
-                if isinstance(brain, FallbackBrain) and not brain._entry_ready(llm):
-                    raise _brain_error(llm)
-            if not callable(brain):
-                raise _brain_error(None)
-            if check != "strict" or primary is None or not isinstance(brain, FallbackBrain):
-                return
-            key = ("brain", primary)
-            if self._hit(key):
-                return
-            context = BrainContext(
-                persona.model_copy(update={"prompt": "Respond with one word."}),
-                "preflight-" + uuid.uuid4().hex,
-                [],
-                {},
-                next(name for name in order if persona._brain_mode(name) == "sdk"),
-            )
-            try:
-                async with asyncio.timeout(self._timeout * 0.9):
-                    await brain._probe_primary(primary, context)
-            except Exception as exc:  # noqa: BLE001 - sanitize arbitrary model failures
-                _log.warning(
-                    "preflight.brain_failed",
-                    extra={"llm": primary, "error_class": type(exc).__name__},
-                )
-                raise _brain_error(primary, http_status=503) from None
-            self._remember(key, 180)
+        if persona._uses_sdk_brain():
+            # Definite brain configuration is checked across the original order.
+            _check_brain_config(llms, brain, env_brain)
 
         runtime_pal_id: str | None = None
 
@@ -319,10 +313,72 @@ class _Preflight:
                     raise self._unavailable(name) from None
                 report.warnings.append(_ValidationWarning(name, "preflight_unavailable"))
 
-        await _parallel(brain_ready(), *(provider_ready(name) for name in order))
+        await _parallel(*(provider_ready(name) for name in order))
         skipped = {warning.provider for warning in report.warnings}
         report.providers = [name for name in order if name not in skipped]
+        report.camera = persona._camera_for(report.providers)
+        sdk_providers = [name for name in report.providers if persona._brain_mode(name) == "sdk"]
+        if not sdk_providers:
+            # Availability-dependent brain requirements apply to the surviving order only.
+            report.primary_llm = None
+        elif check == "strict" and primary is not None and isinstance(brain, FallbackBrain):
+            await self._probe_brain(brain, primary, persona, sdk_providers[0])
         return report, runtime_pal_id
+
+    async def _probe_brain(
+        self, brain: FallbackBrain, primary: str, persona: Persona, provider: ProviderName
+    ) -> None:
+        key = ("brain", primary)
+        if self._hit(key):
+            return
+        context = BrainContext(
+            persona.model_copy(update={"prompt": "Respond with one word."}),
+            "preflight-" + uuid.uuid4().hex,
+            [],
+            {},
+            provider,
+        )
+        try:
+            async with asyncio.timeout(self._timeout * 0.9):
+                await brain._probe_primary(primary, context)
+        except Exception as exc:  # noqa: BLE001 - sanitize arbitrary model failures
+            _log.warning(
+                "preflight.brain_failed",
+                extra={"llm": primary, "error_class": type(exc).__name__},
+            )
+            raise _brain_error(primary, http_status=503) from None
+        self._remember(key, 180)
+
+
+def _check_local(
+    persona: Persona, order: list[ProviderName], adapters: Mapping[ProviderName, ProviderAdapter]
+) -> None:
+    for name in order:
+        adapter = adapters.get(name)
+        cfg = persona.providers.tavus
+        if isinstance(adapter, TavusAdapter) and cfg and adapter._needs_runtime_pal(persona):
+            # Runtime PAL prerequisites: public HTTPS URL, secrets and private voice keys.
+            adapter._runtime_body(cfg)
+
+
+def _check_brain_config(llms: Sequence[str], brain: object, env_brain: bool) -> None:
+    for llm in llms:
+        if env_brain:
+            try:
+                _validate_brain_env_order((llm,), os.environ)
+            except ValueError as exc:
+                raise _brain_error(llm) from exc
+        if isinstance(brain, FallbackBrain) and not brain._entry_ready(llm):
+            raise _brain_error(llm)
+    if not callable(brain):
+        raise _brain_error(None)
+
+
+def _pal_perception(data: object) -> bool:
+    layers = data.get("layers") if isinstance(data, dict) else None
+    perception = layers.get("perception") if isinstance(layers, dict) else None
+    model = perception.get("perception_model") if isinstance(perception, dict) else None
+    return isinstance(model, str) and model not in ("", "off")
 
 
 def _brain_error(name: str | None, *, http_status: int = 422) -> SessionStartError:

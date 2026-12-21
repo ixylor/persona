@@ -24,6 +24,20 @@ def _hosted_anam_label(session_id: str, attempt_key: str | None) -> str:
     return f"{CLIENT_LABEL} {make_marker(session_id, attempt_key)}"
 
 
+def _hosted_anam_mark(label: object) -> tuple[str, str] | None:
+    # A hosted label is ours only when it is exactly the namespace plus a session marker that
+    # names one attempt. A label without an attempt key proves nothing about this SDK.
+    if not isinstance(label, str):
+        return None
+    parts = find_marker_parts(label)
+    if parts is None:
+        return None
+    session_id, attempt_key = parts
+    if attempt_key is None or label != _hosted_anam_label(session_id, attempt_key):
+        return None
+    return session_id, attempt_key
+
+
 def parse_time(value: object) -> datetime | None:
     """Parse a provider ISO-8601 timestamp; ``None`` when absent or malformed."""
     if not isinstance(value, str):
@@ -75,13 +89,7 @@ def owned_anam_mark(entry: dict[str, object]) -> tuple[str, str | None] | None:
     """
     label = entry.get("clientLabel")
     if label != CLIENT_LABEL:
-        if (
-            isinstance(label, str)
-            and (parts := find_marker_parts(label))
-            and label == _hosted_anam_label(*parts)
-        ):
-            return parts
-        return None
+        return _hosted_anam_mark(label)
     config = entry.get("personaConfig")
     prompt = config.get("systemPrompt") if isinstance(config, dict) else None
     if not isinstance(prompt, str):

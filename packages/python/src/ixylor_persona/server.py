@@ -13,17 +13,19 @@ import re
 import secrets
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
 
 import httpx
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ._builder import _persona_error
@@ -153,6 +155,36 @@ class _SessionLocks:
                 del self._entries[sid]
             else:
                 self._entries[sid] = (lock, users - 1)
+
+
+def _validation_field(exc: RequestValidationError) -> str:
+    errors = exc.errors()
+    location = errors[0].get("loc", ()) if errors and isinstance(errors[0], dict) else ()
+    # Locations can contain request-supplied mapping keys: keep a short, plain prefix only.
+    parts = [
+        str(part)[:32]
+        for part in location
+        if isinstance(part, int) or (isinstance(part, str) and re.fullmatch(r"\w{1,32}", part))
+    ]
+    return ".".join(parts)[:128]
+
+
+class _BoundedRoute(APIRoute):
+    """SDK route whose request-validation errors never echo the request."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def bounded(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                detail = {"error": "invalid_request", "message": "The request is invalid."}
+                if field := _validation_field(exc):
+                    detail["field"] = field
+                return JSONResponse({"detail": detail}, status_code=422)
+
+        return bounded
 
 
 def _session_input(field: str, message: str) -> SessionStartError:
@@ -460,7 +492,8 @@ class PersonaServer:
         self._webhooks_in_progress: set[str] = set()
         self._background_tasks: set[asyncio.Task[None]] = set()
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
-        self.router = APIRouter()
+        self.router = APIRouter(route_class=_BoundedRoute)
+
         self._routes()
 
     @classmethod
@@ -493,10 +526,15 @@ class PersonaServer:
             if setting not in kwargs and key in os.environ:
                 settings[setting] = float(os.environ[key])
         env_brain = False
+        raw = os.getenv("PERSONA_BRAIN_ORDER")
+        # A provider-default deployment loads model adapters only when a brain order is
+        # configured (mixed modes); a provider-only deployment stays dependency-free.
         if brain is None and (
-            settings["brain_mode"] == "sdk" or brains is not None or "brain_order" in kwargs
+            settings["brain_mode"] == "sdk"
+            or brains is not None
+            or "brain_order" in kwargs
+            or raw is not None
         ):
-            raw = os.getenv("PERSONA_BRAIN_ORDER")
             if raw is not None and "brain_order" not in kwargs:
                 names = [n.strip() for n in raw.split(",")]
                 if not all(names):
@@ -552,7 +590,7 @@ class PersonaServer:
                 )
             except ValueError as exc:
                 raise PersonaConfigError(str(exc).split()[0], str(exc)) from None
-            if not resolved.prompt:
+            if not resolved.prompt and self._needs_prompt(resolved):
                 raise PersonaConfigError("prompt", "SDK brain mode requires a prompt.")
         if self._real_providers:
             for provider in order:
@@ -563,6 +601,14 @@ class PersonaServer:
                     if field == "anam_llm_id":
                         field = "ANAM_LLM_ID"
                     raise PersonaConfigError(field, str(exc), provider) from None
+
+    def _needs_prompt(self, persona: Persona) -> bool:
+        # Built-in model adapters use the persona prompt as their system prompt. A custom brain
+        # may supply its own instructions, so an empty prompt stays valid for it.
+        if not isinstance(self._brain, FallbackBrain):
+            return False
+        names = persona.brain.order or self._brain._order
+        return any(isinstance(self._brain._llms.get(name), LLMAdapter) for name in names)
 
     def set_persona(self, persona: Persona | Mapping[str, object]) -> Persona:
         """Validate and register a persona for new sessions, replacing any with the same name."""
@@ -1361,6 +1407,7 @@ class PersonaServer:
             attempt.started_at = self._clock()
             order = session.persona.failover.order
             assert order is not None
+            camera = session.persona._camera_for(order)
             grant = _AttemptGrant.model_validate(
                 {
                     "session_id": session.id,
@@ -1373,7 +1420,9 @@ class PersonaServer:
                         "start_timeout_ms": start_timeout_ms,
                         "media_stall_ms": session.persona.failover.media_stall_ms,
                         "input_mode": session.input_mode,
-                        "camera_to_provider": session.persona.input.camera_to_provider,
+                        "camera_to_provider": camera != "off",
+                        "camera": camera,
+                        "brain_mode": session.persona._brain_mode(provider),
                         "ptt": self._ptt_config(session.persona),
                         "greeting": greet,
                     },

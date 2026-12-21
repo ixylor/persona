@@ -1,5 +1,5 @@
-import type { EndResult, SessionGrant, StopState } from './api';
-import { Api } from './api';
+import type { BrainMode, CameraPolicy, EndResult, SessionGrant, StopState } from './api';
+import { Api, brainMode, cameraPolicy } from './api';
 import type { AdapterFactory, ClientAdapter, FailureSignal } from './adapters/types';
 import { Emitter } from './events';
 import { PersonaError } from './errors';
@@ -173,9 +173,12 @@ export class PersonaSession {
     private readonly logger: Logger = createLogger(),
     devices: { mic?: string; camera?: string; speaker?: string } = {},
     inputMode?: InputMode,
+    /** A camera prepared before connecting is live: start with it on (unless the grant is `off`). */
+    camera = false,
   ) {
     this.events = new Emitter<SessionEvents>(logger);
     this.mode = inputMode ?? grant.client_config.input_mode;
+    this.cameraEnabled = camera && cameraPolicy(grant) !== 'off';
     this.devices = { ...devices };
     this.clientToken = grant.client_token;
     this.usedProviders.add(grant.provider);
@@ -203,7 +206,9 @@ export class PersonaSession {
         emitError: (error) => {
           this.events.emit('error', error);
         },
+        // A provider-hosted brain never receives committed turns.
         isReady: () =>
+          !this.hosted() &&
           this.adapter !== undefined &&
           (this.state === 'live' || this.state === 'needs_user_gesture'),
         echoes: () => this.adapter?.echoesUserMessages === true,
@@ -427,7 +432,7 @@ export class PersonaSession {
       if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
         this.lastSeq = turn.seq;
       if (turn.role === 'assistant' && turn.final) this.awaitingReply = false;
-      if (this.turns.handleTranscript(turn)) return;
+      if (!this.hosted() && this.turns.handleTranscript(turn)) return;
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
     });
     adapter.events.on('speaking', (value) => {
@@ -437,7 +442,7 @@ export class PersonaSession {
         this.speaking = value.speaking;
         if (!value.speaking) this.setGreetingGate(false);
         else this.reportFirstAudio();
-      } else this.turns.handleSpeech(value.speaking);
+      } else if (!this.hosted()) this.turns.handleSpeech(value.speaking);
       this.events.emit('speaking', value);
     });
     adapter.events.on('providerSessionId', (id) => {
@@ -459,7 +464,7 @@ export class PersonaSession {
       inputMode: this.mode,
       micMuted: this.muted(),
       cameraEnabled: this.cameraEnabled,
-      cameraToProvider: this.grant.client_config.camera_to_provider,
+      cameraToProvider: this.sendsCamera(),
       devices: this.devices,
       ptt: this.grant.client_config.ptt,
     };
@@ -510,10 +515,12 @@ export class PersonaSession {
         }, GREETING_GATE_MS);
       this.lastFrame = this.clock.now();
       if (!this.isAutoplayBlocked()) this.scheduleStall(token);
-      // The server gate follows the session's mode; tell it again for every live provider.
-      void this.turns.syncMode();
-      // Turns finished while no provider was live are committed and sent now.
-      this.turns.resume();
+      if (!this.hosted()) {
+        // The server gate follows the session's mode; tell it again for every live provider.
+        void this.turns.syncMode();
+        // Turns finished while no provider was live are committed and sent now.
+        this.turns.resume();
+      }
     } catch (cause) {
       if (this.isAttemptCancelled(token)) return;
       this.logger.warn('provider.start.failed', {
@@ -549,9 +556,40 @@ export class PersonaSession {
     await adapter.setInputMode(this.mode);
     await adapter.setMicMuted(this.muted());
     if (this.devices.camera) await adapter.setCameraDevice(this.devices.camera);
-    await adapter.setCameraEnabled(
-      this.cameraEnabled && this.grant.client_config.camera_to_provider,
-    );
+    await adapter.setCameraEnabled(this.cameraEnabled && this.sendsCamera());
+  }
+  /** True when this attempt's replies come from an LLM hosted by the provider. */
+  private hosted(): boolean {
+    return brainMode(this.grant) === 'provider';
+  }
+  /** True when this attempt may send the user's camera to the provider. */
+  private sendsCamera(): boolean {
+    return cameraPolicy(this.grant) !== 'off' && this.grant.client_config.camera_to_provider;
+  }
+  /**
+   * Apply a new attempt's grant settings that differ from the previous attempt: a brain
+   * change drops the push-to-talk hold (words buffered for one brain never reach another), and an
+   * attempt without a camera stops the local camera.
+   */
+  private adoptAttempt(previous: SessionGrant): void {
+    if (brainMode(previous) !== brainMode(this.grant)) {
+      this.logger.info('ptt.brain_changed', {
+        session_id: this.grant.session_id,
+        brain_mode: brainMode(this.grant),
+      });
+      this.pttHeld = false;
+      this.turns.reset();
+    }
+    const camera = cameraPolicy(this.grant);
+    if (camera === 'off' && this.cameraEnabled) {
+      this.cameraEnabled = false;
+      this.media.stopCamera();
+    } else if (camera === 'required' && !this.cameraEnabled) {
+      this.logger.warn('camera.required_unavailable', {
+        session_id: this.grant.session_id,
+        provider: this.grant.provider,
+      });
+    }
   }
   /** Await `promise` with a deadline; end() rejects it at once via `cancelWait`. */
   private withTimeout<T>(promise: Promise<T>, ms: number, code: string): Promise<T> {
@@ -762,7 +800,9 @@ export class PersonaSession {
       );
       if (this.failoverAbort === abort) this.failoverAbort = undefined;
       if (this.isEnded()) return;
+      const previous = this.grant;
       this.grant = next;
+      this.adoptAttempt(previous);
       this.clientToken = next.client_token ?? this.clientToken;
       this.usedProviders.add(next.provider);
       this.events.emit('failover', { from, to: next.provider, reason, manual });
@@ -812,7 +852,7 @@ export class PersonaSession {
   private muted(): boolean {
     return (
       !this.micEnabled ||
-      this.turns.isTransitioning() ||
+      (!this.hosted() && this.turns.isTransitioning()) ||
       (this.mode === 'push_to_talk' && !this.pttHeld)
     );
   }
@@ -859,26 +899,37 @@ export class PersonaSession {
     this.mode = mode;
     this.pttHeld = false;
     // Commits an active hold first, then tells the server (never rejects; failures are events).
-    const synced = this.turns.setMode(mode);
+    // A provider-hosted brain has no server turn gate: the mode applies locally.
+    const synced = this.turns.setMode(mode, !this.hosted());
     await this.adapter?.setInputMode(mode);
     await this.adapter?.setMicMuted(this.muted());
     await synced;
   }
   /**
-   * Press or release push to talk; repeated state is ignored. While held, the provider's user
-   * transcript is buffered; on release it is committed as one user message (see `turn` events).
-   * Returns false when a press is refused: push to talk is not selected, or the server has
-   * not confirmed it yet (the mic then stays muted).
+   * Press or release push to talk; repeated state is ignored. With the SDK brain, the
+   * provider's user transcript is buffered while held and committed as one user message on
+   * release (see `turn` events). With a provider-hosted brain (`getBrainMode() === "provider"`)
+   * push to talk only opens the microphone while held and closes it on release: the hosted
+   * LLM hears the speech directly and may reply on a pause during the hold.
+   * Returns false when a press is refused: push to talk is not selected, the avatar is still
+   * greeting, or the server has not confirmed push to talk yet (the mic then stays muted).
    */
   pushToTalk(pressed: boolean): boolean {
     if (this.mode !== 'push_to_talk') return false;
     if (this.pttHeld === pressed) return true;
+    if (pressed && this.greetingGate) {
+      // The provider is still greeting and not listening yet (see `canTalk`).
+      this.logger.debug('ptt.hold_unavailable', { session_id: this.grant.session_id });
+      return false;
+    }
+    if (this.hosted()) {
+      // Only the microphone is gated: there is no turn to buffer, commit or send.
+      if (pressed && this.speaking) this.adapter?.interrupt();
+      this.pttHeld = pressed;
+      void this.adapter?.setMicMuted(this.muted());
+      return true;
+    }
     if (pressed) {
-      if (this.greetingGate) {
-        // The provider is still greeting and not listening yet (see `canTalk`).
-        this.logger.debug('ptt.hold_unavailable', { session_id: this.grant.session_id });
-        return false;
-      }
       if (!this.turns.canHold()) {
         this.logger.warn('ptt.hold_rejected', { session_id: this.grant.session_id });
         return false;
@@ -906,7 +957,7 @@ export class PersonaSession {
     const held = this.pttHeld;
     this.pttHeld = false;
     if (held) void this.adapter?.setMicMuted(this.muted());
-    return this.turns.discard();
+    return this.hosted() ? held : this.turns.discard();
   }
   /**
    * False while push to talk is unavailable because the provider's opening greeting is
@@ -920,15 +971,18 @@ export class PersonaSession {
     this.micEnabled = enabled;
     await this.adapter?.setMicMuted(this.muted());
   }
-  /** Enable or disable local camera and provider camera when allowed. */
+  /**
+   * Enable or disable the local camera, and the provider camera when the attempt allows it.
+   * While the attempt's camera policy is `off` the camera is never opened: enabling resolves
+   * `{ supported: false }`.
+   */
   async setCameraEnabled(enabled: boolean): Promise<{ supported: boolean }> {
+    if (enabled && cameraPolicy(this.grant) === 'off') return { supported: false };
     if (enabled) await this.media.requestCamera(this.devices.camera);
     else this.media.stopCamera();
     this.cameraEnabled = enabled;
     return (
-      (await this.adapter?.setCameraEnabled(
-        enabled && this.grant.client_config.camera_to_provider,
-      )) ?? { supported: false }
+      (await this.adapter?.setCameraEnabled(enabled && this.sendsCamera())) ?? { supported: false }
     );
   }
   /** Select a microphone. */
@@ -1020,6 +1074,22 @@ export class PersonaSession {
   /** Providers the server may still fail over to (the grant's `remaining`, in order). */
   getRemainingProviders(): ProviderName[] {
     return [...this.grant.remaining];
+  }
+  /**
+   * Brain of the current attempt: `sdk` (push to talk commits whole turns) or `provider`
+   * (an LLM hosted by the provider; push to talk only mutes and unmutes the microphone).
+   * May change on failover.
+   */
+  getBrainMode(): BrainMode {
+    return brainMode(this.grant);
+  }
+  /** Camera policy of the current attempt (`off`, `optional` or `required`); may change on failover. */
+  getCameraPolicy(): CameraPolicy {
+    return cameraPolicy(this.grant);
+  }
+  /** Whether the local camera is on in this session. */
+  isCameraEnabled(): boolean {
+    return this.cameraEnabled;
   }
   /** Current input mode (from the grant until `setInputMode` changes it). */
   getInputMode(): 'hands_free' | 'push_to_talk' {

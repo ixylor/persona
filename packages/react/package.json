@@ -46,7 +46,7 @@
     "*.css"
   ],
   "scripts": {
-    "prepack": "npm run build && node -e \"require('fs').copyFileSync('../../README.md','README.md')\"",
+    "prepack": "npm run build",
     "build": "tsup && node -e \"require('fs').copyFileSync('src/styles.css','dist/styles.css')\"",
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit -p .",

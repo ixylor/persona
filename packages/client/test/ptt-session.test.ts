@@ -64,6 +64,7 @@ let turnPosts: Array<{ body: unknown; auth: string | undefined }>;
 let session: PersonaSession | undefined;
 let refuseTurn: boolean;
 let firstGrant: SessionGrant;
+let nextGrant: SessionGrant;
 beforeEach(() => {
   vi.useFakeTimers();
   Object.defineProperty(navigator, 'mediaDevices', {
@@ -78,6 +79,7 @@ beforeEach(() => {
     },
   });
   firstGrant = anam;
+  nextGrant = tavus;
   turnPosts = [];
   refuseTurn = false;
   fetcher = vi.fn((url: string, init?: RequestInit) => {
@@ -91,7 +93,7 @@ beforeEach(() => {
         } as Response);
     }
     const value = url.endsWith('/failover')
-      ? tavus
+      ? nextGrant
       : url.endsWith('/sessions')
         ? firstGrant
         : url.endsWith('/turn')
@@ -120,6 +122,10 @@ async function connect(a = new FakeAdapter(), t = new FakeAdapter()): Promise<Pe
   await flush();
   return session;
 }
+/** The same grant with a provider-hosted brain. */
+function hosted(grant: SessionGrant): SessionGrant {
+  return { ...grant, client_config: { ...grant.client_config, brain_mode: 'provider' } };
+}
 function commits(): unknown[] {
   return turnPosts
     .map((post) => post.body)
@@ -137,6 +143,103 @@ function turnEvents(current: PersonaSession): TurnEvent[] {
 }
 
 describe('push to talk session', () => {
+  it.each(['provider', 'sdk'] as const)(
+    'drops an in-progress hold on switching from %s mode to the other brain mode',
+    async (brainMode) => {
+      firstGrant = {
+        ...anam,
+        client_config: { ...anam.client_config, brain_mode: brainMode },
+      };
+      nextGrant = {
+        ...tavus,
+        client_config: {
+          ...tavus.client_config,
+          brain_mode: brainMode === 'sdk' ? 'provider' : 'sdk',
+        },
+      };
+      const a = new FakeAdapter();
+      const t = new FakeAdapter();
+      const current = await connect(a, t);
+      expect(current.pushToTalk(true)).toBe(true);
+      a.emit('transcript', user('u1', 'spoken before switch', true));
+      if (brainMode === 'provider') {
+        expect(current.getTranscript()).toContainEqual(
+          expect.objectContaining({ text: 'spoken before switch' }),
+        );
+      }
+      await current.switchProvider();
+      expect(t.contexts[0]?.micMuted).toBe(true);
+      expect(current.pushToTalk(false)).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(commits()).toEqual([]);
+      expect(sent(a)).toEqual([]);
+      expect(sent(t)).toEqual([]);
+    },
+  );
+
+  it('uses provider transcripts and only gates the microphone on hosted attempts', async () => {
+    firstGrant = {
+      ...anam,
+      client_config: { ...anam.client_config, brain_mode: 'provider' },
+    };
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    expect(current.pushToTalk(true)).toBe(true);
+    expect(last(a.calls.filter((call) => call.startsWith('mute:')))).toBe('mute:false');
+    a.emit('transcript', user('u1', 'handled by provider', true));
+    expect(current.pushToTalk(false)).toBe(true);
+    expect(last(a.calls)).toBe('mute:true');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(current.getTranscript()).toContainEqual(
+      expect.objectContaining({ text: 'handled by provider' }),
+    );
+    expect(turnPosts).toEqual([]);
+    expect(sent(a)).toEqual([]);
+  });
+  it('exposes the brain mode of the current attempt', async () => {
+    firstGrant = hosted(anam);
+    const current = await connect();
+    expect(current.getBrainMode()).toBe('provider');
+    await current.switchProvider();
+    expect(current.getBrainMode()).toBe('sdk');
+  });
+
+  it('changes the input mode of a hosted attempt without a server request', async () => {
+    firstGrant = hosted(anam);
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    await current.setInputMode('hands_free');
+    expect(last(a.calls)).toBe('mute:false');
+    await current.setInputMode('push_to_talk');
+    expect(last(a.calls)).toBe('mute:true');
+    expect(turnPosts).toEqual([]);
+  });
+
+  it('interrupts a speaking hosted avatar on press and cancels a hosted hold', async () => {
+    firstGrant = hosted(anam);
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    a.emit('speaking', { role: 'assistant', speaking: true });
+    expect(current.pushToTalk(true)).toBe(true);
+    expect(a.calls).toContain('interrupt');
+    expect(current.cancelTalk()).toBe(true);
+    expect(last(a.calls)).toBe('mute:true');
+    expect(current.cancelTalk()).toBe(false);
+  });
+
+  it('keeps the mic closed on an SDK attempt until the server confirms a mode chosen while hosted', async () => {
+    firstGrant = hosted(anam);
+    const a = new FakeAdapter();
+    const t = new FakeAdapter();
+    const current = await connect(a, t);
+    await current.setInputMode('hands_free');
+    await current.switchProvider();
+    expect(t.contexts[0]?.micMuted).toBe(true);
+    await flush();
+    expect(turnPosts.map((post) => post.body)).toEqual([{ action: 'mode', mode: 'hands_free' }]);
+    expect(last(t.calls)).toBe('mute:false');
+  });
+
   it('tells the server the grant input mode once after connect, with the client token', async () => {
     const current = await connect();
     expect(current.getInputMode()).toBe('push_to_talk');

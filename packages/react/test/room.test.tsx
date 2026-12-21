@@ -60,7 +60,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'mediaDevices', {
     configurable: true,
     value: {
-      getUserMedia: vi.fn(async ({ audio }: MediaStreamConstraints) => {
+      getUserMedia: vi.fn(async ({ audio, video }: MediaStreamConstraints) => {
         const selected =
           typeof audio === 'object' && !Array.isArray(audio) ? audio.deviceId : undefined;
         const deviceId =
@@ -70,7 +70,10 @@ beforeEach(() => {
         const track = audio
           ? new ConformanceTrack('audio', typeof deviceId === 'string' ? deviceId : undefined)
           : undefined;
-        return new ConformanceStream(track ? [track] : []) as unknown as MediaStream;
+        const tracks = [track, video ? new ConformanceTrack('video') : undefined].filter(
+          (item): item is ConformanceTrack => item !== undefined,
+        );
+        return new ConformanceStream(tracks) as unknown as MediaStream;
       }),
       enumerateDevices: vi.fn(async () => []),
       addEventListener: vi.fn(),
@@ -89,7 +92,20 @@ beforeEach(() => {
     adapterFactories: { anam: () => first, tavus: () => second },
   });
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+/** Serve an Anam grant whose persona lets the user turn the camera on. */
+function serveCameraGrant(): void {
+  const optional = { ...anam, client_config: { ...anam.client_config, camera: 'optional' } };
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => ({
+    ok: true,
+    status: 200,
+    json: async () =>
+      url.endsWith('/failover') ? tavus : url.endsWith('/sessions') ? optional : answer(url, init),
+  }));
+}
 function mount(props: Partial<React.ComponentProps<typeof PersonaRoom>> = {}) {
   return render(
     <PersonaProvider client={client}>
@@ -568,7 +584,16 @@ it('shows an error and Retry when the server rejects startup', async () => {
 it('toggles camera preview, microphone, transcript and optional controls', async () => {
   const onStateChange = vi.fn();
   const onEnd = vi.fn();
-  mount({ showProviderSwitch: false, showInterrupt: false, onStateChange, onEnd });
+  // The camera preview builds a MediaStream from clones of the camera tracks.
+  vi.stubGlobal('MediaStream', ConformanceStream);
+  serveCameraGrant();
+  mount({
+    showProviderSwitch: false,
+    showInterrupt: false,
+    onStateChange,
+    onEnd,
+    camera: 'optional',
+  });
   await userEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
   expect(screen.getByLabelText('Camera preview')).toBeVisible();
   await userEvent.click(screen.getByRole('button', { name: 'Turn camera off' }));
@@ -666,7 +691,7 @@ it('renders named devices and records selection changes', async () => {
     device('videoinput', 'cam1', ''),
     device('audiooutput', 'speaker1', 'Desk speaker'),
   ]);
-  mount();
+  mount({ camera: 'optional' });
   await waitFor(() => expect(screen.getByRole('option', { name: 'Desk mic' })).toBeInTheDocument());
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Microphone' }), 'mic1');
   await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Camera' }), 'cam1');
@@ -676,7 +701,8 @@ it('renders named devices and records selection changes', async () => {
 
 it('shows action errors and propagates session errors', async () => {
   const onError = vi.fn();
-  mount({ onError });
+  serveCameraGrant();
+  mount({ onError, camera: 'optional' });
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
   await screen.findByRole('button', { name: 'Turn camera on' });
   vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
@@ -796,25 +822,86 @@ it('keeps the permission prompt visible while the browser is deciding', async ()
   expect(first.contexts).toHaveLength(0);
 });
 
-it('measures microphone level before joining and releases its audio analyser', async () => {
-  const disconnect = vi.fn();
-  const close = vi.fn(async () => undefined);
+it.each([false, true])(
+  'measures and releases the prejoin microphone analyser after a start error=%s',
+  async (failed) => {
+    const disconnect = vi.fn();
+    const close = vi.fn(async () => undefined);
+    const original = globalThis.AudioContext;
+    const AudioContextFake = class {
+      createAnalyser() {
+        return { fftSize: 128, getByteTimeDomainData: (samples: Uint8Array) => samples.fill(192) };
+      }
+      createMediaStreamSource() {
+        return { connect: vi.fn(), disconnect };
+      }
+      close = close;
+    };
+    Object.defineProperty(globalThis, 'AudioContext', {
+      configurable: true,
+      value: AudioContextFake,
+    });
+    const view = mount();
+    if (failed) {
+      fetcher.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: 'unavailable' }),
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+      await screen.findByRole('button', { name: 'Retry' });
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+    await waitFor(() =>
+      expect(screen.getByRole('meter', { name: 'Microphone level' })).toHaveAttribute(
+        'aria-valuenow',
+        '50',
+      ),
+    );
+    view.unmount();
+    expect(disconnect).toHaveBeenCalled();
+    expect(close).toHaveBeenCalled();
+    Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: original });
+  },
+);
+
+it('reopens the level meter on the retry screen after it was on before a failed start', async () => {
+  const contexts: Array<{ close: ReturnType<typeof vi.fn> }> = [];
   const original = globalThis.AudioContext;
-  const AudioContextFake = class {
-    createAnalyser() {
-      return { fftSize: 128, getByteTimeDomainData: (samples: Uint8Array) => samples.fill(192) };
-    }
-    createMediaStreamSource() {
-      return { connect: vi.fn(), disconnect };
-    }
-    close = close;
-  };
   Object.defineProperty(globalThis, 'AudioContext', {
     configurable: true,
-    value: AudioContextFake,
+    value: class {
+      close = vi.fn(async () => undefined);
+      constructor() {
+        contexts.push(this);
+      }
+      createAnalyser() {
+        return { fftSize: 128, getByteTimeDomainData: (samples: Uint8Array) => samples.fill(192) };
+      }
+      createMediaStreamSource() {
+        return { connect: vi.fn(), disconnect: vi.fn() };
+      }
+    },
   });
   const view = mount();
   await userEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+  await waitFor(() => expect(contexts).toHaveLength(1));
+  fetcher.mockResolvedValueOnce({
+    ok: false,
+    status: 503,
+    json: async () => ({ error: 'unavailable' }),
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'Retry' });
+  expect(contexts[0]?.close).toHaveBeenCalled();
+  expect(screen.getByRole('meter', { name: 'Microphone level' })).toHaveAttribute(
+    'aria-valuenow',
+    '0',
+  );
+
+  await userEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+
+  await waitFor(() => expect(contexts).toHaveLength(2));
   await waitFor(() =>
     expect(screen.getByRole('meter', { name: 'Microphone level' })).toHaveAttribute(
       'aria-valuenow',
@@ -822,8 +909,7 @@ it('measures microphone level before joining and releases its audio analyser', a
     ),
   );
   view.unmount();
-  expect(disconnect).toHaveBeenCalled();
-  expect(close).toHaveBeenCalled();
+  expect(contexts[1]?.close).toHaveBeenCalled();
   Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: original });
 });
 

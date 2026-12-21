@@ -26,7 +26,7 @@ from ixylor_persona import (
     TavusVoice,
     build_persona,
 )
-from ixylor_persona.cli import _check, setup
+from ixylor_persona.cli import _check, kill_all, setup
 from ixylor_persona.marker import make_marker
 from ixylor_persona.models import Session
 from ixylor_persona.providers.tavus import TavusAdapter
@@ -87,6 +87,405 @@ def lookups() -> None:
     respx.get(f"{TAVUS}/pals/default").respond(json=PAL)
 
 
+@pytest.mark.parametrize("provider", ["anam", "tavus", "explicit-tavus"])
+@respx.mock
+async def test_setup_protects_hosted_ids_before_requests(
+    provider: str, monkeypatch: pytest.MonkeyPatch, setup_dns: None
+) -> None:
+    monkeypatch.setenv("ANAM_API_KEY", "key")
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
+    monkeypatch.setenv("PERSONA_PROVIDER_ORDER", "anam,tavus")
+    monkeypatch.setenv("PERSONA_BRAIN_MODE", "sdk")
+    monkeypatch.setenv("PERSONA_BRAIN_SECRET", "secret")
+    monkeypatch.setenv("ANAM_LLM_ID", "llm")
+    monkeypatch.setenv("TAVUS_PAL_ID", "default")
+    monkeypatch.setenv("TAVUS_DEFAULT_FACE_ID", "face")
+    configs = {
+        "anam": {"avatar_id": "avatar", "voice_id": "voice", "llm_id": "llm"},
+        "tavus": {"face_id": "face", "pal_id": "default"},
+        "explicit-tavus": {"face_id": "face", "pal_id": "shared"},
+    }
+    entries: list[dict[str, object]] = [
+        {
+            "name": "hosted",
+            "brain_mode": "provider",
+            "failover": {},
+            "providers": {provider.split("-")[-1]: configs[provider]},
+        }
+    ]
+    if provider == "explicit-tavus":
+        entries.append(
+            {
+                "name": "sdk",
+                "prompt": "prompt",
+                "failover": {},
+                "providers": {"tavus": configs[provider]},
+            }
+        )
+    respx.get("https://host/persona/health").respond(json={"ok": True})
+    with pytest.raises(SystemExit, match="hosted"):
+        await setup(
+            argparse.Namespace(
+                dry_run=False,
+                prefix="/persona",
+                public_base_url="https://host",
+                replace=True,
+                personas=entries,
+            )
+        )
+    assert not respx.calls
+
+
+@pytest.mark.parametrize("cleanup", ["sweep", "cli"])
+@respx.mock
+async def test_hosted_anam_cleanup_requires_exact_attempt_label(
+    cleanup: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANAM_API_KEY", "key")
+    monkeypatch.delenv("TAVUS_API_KEY", raising=False)
+    sid = "ps_" + "1" * 26
+    marker = make_marker(sid, "a" * 12)
+    records = {
+        "valid": f"ixylor-persona {marker}",
+        "incomplete": f"ixylor-persona {make_marker(sid)}",
+        "malformed": f"ixylor-persona [[psdk:{sid}.invalid]]",
+        "foreign": f"other-app {marker}",
+        "legacy": "ixylor-persona",
+    }
+    respx.get(f"{ANAM}/sessions").respond(
+        json={
+            "data": [
+                {
+                    "id": key,
+                    "clientLabel": label,
+                    "startTime": "2025-01-01T00:00:00Z",
+                    "endTime": None,
+                    "personaConfig": {"systemPrompt": make_marker(sid)} if key == "legacy" else {},
+                }
+                for key, label in records.items()
+            ]
+        }
+    )
+    respx.get(f"{ANAM}/sessions/concurrency").respond(json={"active": len(records)})
+    stops = {key: respx.post(f"{ANAM}/sessions/{key}/stop").respond(200) for key in records}
+
+    if cleanup == "cli":
+        assert await kill_all(True) == 0
+    else:
+        sdk = PersonaServer(
+            brain_mode="provider",
+            anam_api_key="key",
+            clock=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        try:
+            await sdk._sweep_orphans()
+        finally:
+            await sdk._shutdown()
+    assert {key for key, route in stops.items() if route.called} == {"valid", "legacy"}
+
+
+@pytest.mark.parametrize("tavus_first", [False, True])
+@pytest.mark.parametrize("provider", ["anam", "tavus"])
+@pytest.mark.parametrize("status", [401, 403, 404, 422])
+@respx.mock
+async def test_id_rejections_are_definite_for_both_providers(
+    tavus_first: bool, provider: str, status: int
+) -> None:
+    lookups()
+    url, kind = (
+        (f"{ANAM}/avatars/avatar", "avatar")
+        if provider == "anam"
+        else (f"{TAVUS}/replicas/face", "face")
+    )
+    respx.get(url).respond(status, json={"message": "private provider value"})
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    create = respx.post(f"{TAVUS}/conversations").respond(500)
+    async with running() as sdk:
+        with pytest.raises(SessionStartError) as error:
+            await sdk.create_session(persona(tavus_first=tavus_first))
+    suffix = (
+        "unauthorized"
+        if status in (401, 403)
+        else (f"{kind}_not_found" if status == 404 else f"{kind}_invalid")
+    )
+    assert error.value.code == f"{provider}_{suffix}"
+    assert error.value.http_status == 422
+    assert "private provider value" not in json.dumps(error.value.to_dict())
+    assert not token.called and not create.called
+
+
+@pytest.mark.parametrize("first_check", ["none", "ids"])
+@pytest.mark.parametrize("outcome", ["success", "rejected", "timeout", "cancelled"])
+@respx.mock
+async def test_runtime_pal_shares_resolution_across_check_levels(
+    first_check: str, outcome: str
+) -> None:
+    lookups()
+    respx.get(f"{TAVUS}/pals/runtime").respond(json=PAL)
+    respx.get(f"{TAVUS}/pals").respond(json={"data": []})
+    entered, release, joined = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def provision(request: httpx.Request) -> httpx.Response:
+        entered.set()
+        await release.wait()
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("private timeout")
+        if outcome == "rejected":
+            return httpx.Response(422, json={"message": "private"})
+        return httpx.Response(200, json={"pal_id": "runtime"})
+
+    pal = respx.post(f"{TAVUS}/pals").mock(side_effect=provision)
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    respx.post(f"{TAVUS}/conversations").respond(
+        json={
+            "conversation_id": "c1",
+            "conversation_url": "https://daily/room",
+            "meeting_token": "token",
+        }
+    )
+    respx.post(f"{TAVUS}/conversations/c1/end").respond(200)
+    async with running() as sdk:
+        adapter = sdk._adapters["tavus"]
+        assert isinstance(adapter, TavusAdapter)
+        original = adapter._runtime_pal
+
+        async def join(*args: object, **kwargs: object) -> str:
+            if entered.is_set():
+                joined.set()
+            return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+        adapter._runtime_pal = join  # type: ignore[method-assign]
+
+        async def start(check: str) -> str:
+            try:
+                grant = await sdk.create_session(
+                    persona(runtime=True, tavus_first=check == "none"), check=check
+                )  # type: ignore[arg-type]
+                return f"{grant.provider}:{','.join(grant.remaining)}"
+            except SessionStartError as exc:
+                return exc.code
+
+        first = asyncio.create_task(start(first_check))
+        await asyncio.wait_for(entered.wait(), 1)
+        second = asyncio.create_task(start("ids" if first_check == "none" else "none"))
+        await asyncio.wait_for(joined.wait(), 1)
+        if outcome == "cancelled":
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+        release.set()
+        if outcome == "rejected":
+            assert await first == await second == "tavus_pal_invalid"
+            assert not token.called
+        elif outcome == "timeout":
+            # Tavus is unavailable for both: skipped as a fallback, failed over as a primary.
+            assert {await first, await second} == {"anam:"}
+        elif outcome == "cancelled":
+            assert await second == ("anam:tavus" if first_check == "none" else "tavus:anam")
+        else:
+            assert {await first, await second} == {"anam:tavus", "tavus:anam"}
+    assert pal.call_count == 1
+
+
+@respx.mock
+async def test_local_runtime_voice_error_precedes_fallback_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("REVIEW_TTS_KEY", raising=False)
+    lookups()
+    outage = respx.get(f"{TAVUS}/replicas/face").respond(503)
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    draft = persona(runtime=True)
+    assert draft.providers.tavus and draft.providers.tavus.tts
+    draft.providers.tavus.tts.api_key_env = "REVIEW_TTS_KEY"
+    async with running() as sdk:
+        with pytest.raises(PersonaConfigError) as error:
+            await sdk.create_session(draft)
+    assert error.value.field == "providers.tavus.tts.api_key_env"
+    assert not outage.called and not token.called
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"voice_id": "voice", "extra": "private" * 20_000},
+        {"persona_id": "saved", "llm_id": "llm"},
+    ],
+)
+def test_anam_identity_errors_are_typed_and_bounded(settings: dict[str, str]) -> None:
+    with pytest.raises(PersonaConfigError) as error:
+        AnamSettings(**settings)  # type: ignore[arg-type]
+    assert len(json.dumps(error.value.to_dict())) < 512
+    assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize("tavus_first", [False, True])
+@respx.mock
+async def test_saved_anam_keeps_its_prompt_and_only_greets_initially(tavus_first: bool) -> None:
+    lookups()
+    respx.get(f"{ANAM}/personas/saved").respond(json={})
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    respx.post(f"{TAVUS}/conversations").respond(
+        json={
+            "conversation_id": "c1",
+            "conversation_url": "https://daily/room",
+            "meeting_token": "token",
+        }
+    )
+    respx.post(f"{TAVUS}/conversations/c1/end").respond(200)
+    draft = build_persona(
+        prompt="private SDK instructions",
+        providers=["tavus", "anam"] if tavus_first else ["anam", "tavus"],
+        anam=AnamSettings(persona_id="saved", brain="provider"),
+        tavus=TavusSettings(face_id="face"),
+    )
+    async with running() as sdk:
+        grant = await sdk.create_session(draft)
+        assert grant.model_dump()["client_config"].get("brain_mode") == (
+            "sdk" if tavus_first else "provider"
+        )
+        if tavus_first:
+            app = FastAPI()
+            app.include_router(sdk.router)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as http:
+                response = await http.post(
+                    f"/sessions/{grant.session_id}/failover",
+                    headers={"Authorization": f"Bearer {grant.client_token}"},
+                    json={"from_provider": "tavus", "reason": "start_failed"},
+                )
+            assert response.status_code == 200
+            config = response.json()["client_config"]
+            assert config["brain_mode"] == "provider" and config["greeting"] is False
+        config = json.loads(token.calls.last.request.content)["personaConfig"]
+        assert "systemPrompt" not in config
+        assert config.get("skipGreeting") is (True if tavus_first else None)
+
+
+@pytest.mark.parametrize("check", ["ids", "strict"])
+@respx.mock
+async def test_skipped_only_sdk_attempt_needs_no_live_brain_probe(check: str) -> None:
+    probed = False
+
+    async def unavailable(ctx: BrainContext) -> AsyncIterator[str]:
+        nonlocal probed
+        probed = True
+        raise RuntimeError("outage")
+        yield ""
+
+    lookups()
+    respx.get(f"{ANAM}/personas/saved").respond(json={})
+    respx.get(f"{TAVUS}/replicas/face").respond(503)
+    draft = build_persona(
+        prompt="private",
+        anam=AnamSettings(persona_id="saved", brain="provider"),
+        tavus=TavusSettings(face_id="face"),
+    )
+    sdk = server(brain=None, brains={"custom": unavailable})
+    try:
+        report = await sdk.validate_persona(draft, check)  # type: ignore[arg-type]
+    finally:
+        await sdk._shutdown()
+    assert report.providers == ["anam"] and report.primary_llm is None
+    assert not probed
+
+
+@pytest.mark.parametrize("mode", ["sdk", "provider"])
+@pytest.mark.parametrize("perception", ["off", "raven-1", "raven-2"])
+@pytest.mark.parametrize("check", ["ids", "strict", "none"])
+@respx.mock
+async def test_explicit_pal_camera_uses_verified_perception(
+    mode: str, perception: str, check: str
+) -> None:
+    lookups()
+    details = respx.get(f"{TAVUS}/pals/camera").respond(
+        json={"layers": {**PAL["layers"], "perception": {"perception_model": perception}}}
+    )
+    respx.post(f"{TAVUS}/conversations").respond(json={})  # the strict test-mode probe
+
+    draft = build_persona(
+        brain=mode,
+        prompt="prompt",
+        camera_to_provider=True,
+        tavus=TavusSettings(face_id="face", pal_id="camera"),
+    )  # type: ignore[arg-type]
+    sdk = server()
+    try:
+        if perception == "off" and check != "none":
+            with pytest.raises(SessionStartError) as error:
+                await sdk.validate_persona(draft, check)  # type: ignore[arg-type]
+            assert error.value.code == "tavus_pal_camera_unavailable"
+        else:
+            report = await sdk.validate_persona(draft, check)  # type: ignore[arg-type]
+            assert report.providers == ["tavus"] and report.camera == "optional"
+    finally:
+        await sdk._shutdown()
+    # "none" trusts the persona: no remote lookup, the camera capability included.
+    assert details.called is (check != "none")
+
+
+@respx.mock
+async def test_provider_default_honors_environment_brain_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PERSONA_BRAIN_MODE", "provider")
+    monkeypatch.setenv("PERSONA_BRAIN_ORDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+    lookups()
+    draft = build_persona(
+        prompt="prompt", anam=AnamSettings(avatar_id="avatar", voice_id="voice", brain="sdk")
+    )
+    sdk = PersonaServer.from_env(
+        public_base_url="https://host",
+        brain_secret="brain-secret",
+        anam_api_key="key",
+        anam_llm_id="llm",
+        provider_order=["anam"],
+    )
+    try:
+        assert (await sdk.validate_persona(draft)).primary_llm == "anthropic"
+    finally:
+        await sdk._shutdown()
+
+
+@pytest.mark.parametrize(
+    ("suffix", "body"),
+    [
+        ("", {"input_mode": "private" * 20_000}),
+        (
+            "/ps_123/provider-session",
+            {"provider": "anam", "provider_session_id": "private" * 20_000},
+        ),
+    ],
+)
+async def test_sdk_route_bounds_validation_error_before_authorization(
+    suffix: str, body: dict[str, str]
+) -> None:
+    sdk = server()
+    app = FastAPI()
+    app.include_router(sdk.router)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            response = await http.post("/sessions" + suffix, json=body)
+        assert response.status_code == 422
+        assert len(response.content) < 512 and "private" not in response.text
+    finally:
+        await sdk._shutdown()
+
+
+@respx.mock
+async def test_custom_brain_accepts_explicit_empty_prompt() -> None:
+    lookups()
+    respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    draft = build_persona(prompt="", anam=AnamSettings(avatar_id="avatar", voice_id="voice"))
+    async with running() as sdk:
+        sdk.set_persona(draft)
+        assert (await sdk.create_session(draft)).provider == "anam"
+
+
 def test_builder_reports_field_without_echoing_input() -> None:
     with pytest.raises(PersonaConfigError) as error:
         build_persona(prompt="Private prompt", providers=["tavus"])
@@ -112,15 +511,16 @@ async def test_invalid_fallback_blocks_primary() -> None:
     assert not token.called
 
 
+@pytest.mark.parametrize("status", [408, 429, 500, 503])
 @pytest.mark.parametrize("tavus_first", [False, True])
 @respx.mock
 async def test_outage_skips_only_the_fallback(
-    tavus_first: bool, caplog: pytest.LogCaptureFixture
+    tavus_first: bool, status: int, caplog: pytest.LogCaptureFixture
 ) -> None:
     lookups()
     primary, fallback = ("tavus", "anam") if tavus_first else ("anam", "tavus")
     url = f"{ANAM}/avatars/avatar" if tavus_first else f"{TAVUS}/replicas/face"
-    respx.get(url).respond(503)
+    respx.get(url).respond(status)
     respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
     respx.post(f"{TAVUS}/conversations").respond(
         json={
@@ -274,9 +674,14 @@ async def test_saved_anam_persona_accepts_optional_prompt_avatar_and_voice() -> 
     token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
     draft = build_persona(
         brain="provider",
-        prompt="An override",
+        prompt="Not sent to a saved persona",
         greeting="Welcome",
-        anam=AnamSettings(persona_id="saved", avatar_id="custom-avatar", voice_id="custom-voice"),
+        anam=AnamSettings(
+            persona_id="saved",
+            avatar_id="custom-avatar",
+            voice_id="custom-voice",
+            prompt_override="An override",
+        ),
     )
     sdk = PersonaServer(brain_mode="provider", anam_api_key="key")
     async with sdk.lifespan(FastAPI()):
@@ -323,10 +728,25 @@ async def test_provider_tavus_uses_customer_pal_without_callback_or_brain() -> N
             await sdk.create_session(draft)
         assert error.value.code == "tavus_pal_not_found" and not create.called
         lookup.respond(json={"system_prompt": "customer prompt"})
-        assert (await sdk.create_session(draft)).provider == "tavus"
+        grant = await sdk.create_session(draft)
+        assert grant.provider == "tavus"
+        session = await sdk.store.get(grant.session_id)
+        assert session is not None
         body = json.loads(create.calls.last.request.content)
-        assert body["pal_id"] == "hosted"
-        assert not {"callback_url", "callback_secret", "system_prompt"} & body.keys()
+        # The hosted PAL generates replies: only the ownership marker, no SDK placeholder.
+        assert body == {
+            "pal_id": "hosted",
+            "face_id": "face",
+            "conversation_name": grant.session_id,
+            "conversational_context": make_marker(grant.session_id, session.attempts[-1].key),
+            "require_auth": True,
+            "max_participants": 2,
+            "properties": {
+                "max_call_duration": 900,
+                "participant_left_timeout": 0,
+                "participant_absent_timeout": 60,
+            },
+        }
     assert stop.called and all(call.request.method in {"GET", "POST"} for call in respx.calls)
 
 
@@ -1283,3 +1703,144 @@ async def test_loader_returning_mutated_model_gets_the_same_error_as_customer_ap
             response = await http.post("/sessions", json={"persona": draft.name})
         assert response.status_code == 422 and response.json() == error.value.to_dict()
         assert draft.name not in sdk.personas
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@respx.mock
+async def test_strict_probe_and_runtime_pal_report_rejected_tavus_key(status: int) -> None:
+    lookups()
+    respx.post(f"{TAVUS}/conversations").respond(status)
+    sdk = server()
+    try:
+        with pytest.raises(SessionStartError) as error:
+            await sdk.validate_persona(persona(), "strict")
+        assert error.value.code == "tavus_unauthorized"
+        respx.get(f"{TAVUS}/pals").respond(json={"data": []})
+        respx.post(f"{TAVUS}/pals").respond(status, json={"message": "private"})
+        with pytest.raises(SessionStartError) as error:
+            await sdk.validate_persona(persona(runtime=True))
+        assert error.value.code == "tavus_unauthorized"
+        assert "private" not in json.dumps(error.value.to_dict())
+    finally:
+        await sdk._shutdown()
+
+
+@respx.mock
+async def test_anam_prompt_override_replaces_persona_prompt_for_hosted_llm() -> None:
+    lookups()
+    respx.get(f"{ANAM}/llms/hosted").respond(json={})
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    draft = build_persona(
+        prompt="private SDK instructions",
+        providers=["anam"],
+        anam=AnamSettings(
+            avatar_id="avatar",
+            voice_id="voice",
+            llm_id="hosted",
+            brain="provider",
+            prompt_override="Hosted instructions",
+        ),
+    )
+    async with running() as sdk:
+        grant = await sdk.create_session(draft)
+    assert grant.client_config.brain_mode == "provider"
+    config = json.loads(token.calls.last.request.content)["personaConfig"]
+    assert config["systemPrompt"] == "Hosted instructions"
+
+
+async def test_anam_prompt_override_requires_provider_mode() -> None:
+    draft = build_persona(
+        prompt="prompt",
+        anam=AnamSettings(avatar_id="avatar", voice_id="voice", prompt_override="hosted"),
+    )
+    sdk = server()
+    try:
+        with pytest.raises(PersonaConfigError) as error:
+            await sdk.validate_persona(draft, "none")
+    finally:
+        await sdk._shutdown()
+    assert error.value.field == "providers.anam.prompt_override"
+
+
+def test_required_camera_rejects_an_order_with_anam() -> None:
+    with pytest.raises(PersonaConfigError) as error:
+        build_persona(
+            prompt="prompt",
+            camera="required",
+            providers=["tavus", "anam"],
+            anam=AnamSettings(avatar_id="avatar", voice_id="voice"),
+            tavus=TavusSettings(face_id="face", perception="raven-2"),
+        )
+    assert error.value.field == "camera"
+
+
+@pytest.mark.parametrize(
+    ("camera", "alias", "expected"),
+    [
+        (None, False, "off"),
+        (None, True, "optional"),
+        ("optional", False, "optional"),
+        ("required", False, "required"),
+        ("required", True, "required"),
+    ],
+)
+@respx.mock
+async def test_grant_carries_camera_requirement_and_legacy_flag(
+    camera: str | None, alias: bool, expected: str
+) -> None:
+    lookups()
+    respx.get(f"{TAVUS}/pals").respond(json={"data": []})
+    respx.post(f"{TAVUS}/pals").respond(json={"pal_id": "runtime"})
+    respx.get(f"{TAVUS}/pals/runtime").respond(json=PAL)
+    respx.post(f"{TAVUS}/conversations").respond(
+        json={
+            "conversation_id": "c1",
+            "conversation_url": "https://daily/room",
+            "meeting_token": "t",
+        }
+    )
+    respx.post(f"{TAVUS}/conversations/c1/end").respond(200)
+    draft = build_persona(
+        prompt="prompt",
+        camera=camera,  # type: ignore[arg-type]
+        camera_to_provider=alias,
+        providers=["tavus"],
+        tavus=TavusSettings(face_id="face", perception="raven-2"),
+    )
+    assert draft.camera == expected
+    async with running() as sdk:
+        assert (await sdk.validate_persona(draft)).camera == expected
+        config = (await sdk.create_session(draft)).model_dump(mode="json")["client_config"]
+    assert config["camera"] == expected
+    assert config["camera_to_provider"] is (expected != "off")
+    assert config["brain_mode"] == "sdk"
+
+
+@respx.mock
+async def test_optional_camera_is_off_once_tavus_is_skipped() -> None:
+    lookups()
+    respx.get(f"{TAVUS}/replicas/face").respond(503)
+    token = respx.post(f"{ANAM}/auth/session-token").respond(json={"sessionToken": "token"})
+    draft = build_persona(
+        prompt="prompt",
+        camera="optional",
+        anam=AnamSettings(avatar_id="avatar", voice_id="voice"),
+        tavus=TavusSettings(face_id="face", perception="raven-2"),
+    )
+    async with running() as sdk:
+        report = await sdk.validate_persona(draft)
+        grant = await sdk.create_session(draft)
+    assert draft.camera == "optional" and report.camera == "off"
+    assert grant.client_config.camera == "off" and not grant.client_config.camera_to_provider
+    assert token.called
+
+
+def test_camera_off_conflicts_with_the_legacy_flag() -> None:
+    with pytest.raises(PersonaConfigError) as error:
+        build_persona(
+            prompt="prompt",
+            camera="off",
+            camera_to_provider=True,
+            tavus=TavusSettings(face_id="face", perception="raven-2"),
+        )
+    assert error.value.field == "input.camera"

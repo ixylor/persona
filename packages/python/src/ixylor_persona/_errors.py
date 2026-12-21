@@ -52,3 +52,40 @@ class PersonaConfigError(SessionStartError):
 class _DeadlineReachedError(SessionStartError):
     def __init__(self) -> None:
         super().__init__("deadline_reached", "The session deadline is too close.", http_status=409)
+
+
+def _unauthorized(provider: ProviderName) -> SessionStartError:
+    return SessionStartError(
+        f"{provider}_unauthorized",
+        f"{provider.capitalize()} rejected the configured API key.",
+        provider=provider,
+        field=f"{provider.upper()}_API_KEY",
+    )
+
+
+def _definite_rejection(
+    provider: ProviderName, status: int, resource: str, field: str
+) -> SessionStartError | None:
+    """Typed configuration error for a definite provider rejection, else ``None``.
+
+    401/403 mean the API key is invalid or lacks access; 404 a missing resource; other 4xx
+    (except 408 and 429) an invalid resource or request. Timeouts, 408, 429 and 5xx are
+    availability failures and return ``None``.
+    """
+    if status in (401, 403):
+        return _unauthorized(provider)
+    if status == 404:
+        return SessionStartError(
+            f"{provider}_{resource}_not_found",
+            f"The configured {resource} was not found.",
+            provider=provider,
+            field=field,
+        )
+    if 400 <= status < 500 and status not in (408, 429):
+        return SessionStartError(
+            f"{provider}_{resource}_invalid",
+            f"{provider.capitalize()} rejected the configured {resource}.",
+            provider=provider,
+            field=field,
+        )
+    return None
