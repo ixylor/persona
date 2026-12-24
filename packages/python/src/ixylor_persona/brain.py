@@ -45,7 +45,10 @@ _RETRY_WINDOW_SECONDS = 2.0
 """A repeated identical user turn within this window is a provider retry, not a new turn."""
 _FINALIZE_TIMEOUT_SECONDS = 5.0
 _HANDS_FREE_CUTOFF_SECONDS = 0.5
+_ANAM_COMPLAINT = "Validation feedback:\n"
 _DROPPED_TURN_SECONDS = 30.0
+_TRAILING_SPEECH_SECONDS = 2.5
+"""How long after a committed turn Anam may still send speech from before the release."""
 """How long a provider may repeat a committed turn whose request it dropped."""
 """Upper bound for closing the brain and persisting a turn after it finishes or is cancelled."""
 _UNSTARTED_TTL_SECONDS = 30.0
@@ -351,6 +354,17 @@ class _Generation:
         )
 
 
+def _repeats(text: str, committed: str) -> bool:
+    """True when ``text`` holds no words beyond a part of the committed turn."""
+
+    def words(value: str) -> str:
+        return " ".join("".join(c if c.isalnum() else " " for c in value.casefold()).split())
+
+    return f" {words(strip_noise(text))} " in f" {words(committed)} " or not words(
+        strip_noise(text)
+    )
+
+
 class BrainRuns:
     """Track brain generations per session: coalesce retries, cancel on transitions.
 
@@ -381,12 +395,38 @@ class BrainRuns:
         if generation.committed and not generation.context.cancelled.is_set():
             self._dropped[generation.sid] = generation
 
-    def repeated(self, sid: str, user_text: str) -> _Generation | None:
-        """Take the dropped turn a provider now asks for again, once and only while fresh."""
+    def committed(self, sid: str) -> _Generation | None:
+        """Return the running or just finished answer to a committed push-to-talk turn."""
+        for generation in self._active.get(sid, []):
+            if (
+                generation.committed
+                and not generation.done
+                and not generation.context.cancelled.is_set()
+            ):
+                return generation
+        recent = self._recent.get(sid)
+        if (
+            recent is not None
+            and recent.committed
+            and recent.finished_at is not None
+            and self._clock() - recent.finished_at <= _RETRY_WINDOW_SECONDS
+        ):
+            return recent
+        return None
+
+    def trails(self, answer: _Generation) -> bool:
+        """True so soon after the turn that a new hold cannot have been heard yet."""
+        return time.monotonic() - answer.created <= _TRAILING_SPEECH_SECONDS
+
+    def repeated(self, sid: str, user_text: str | None) -> _Generation | None:
+        """Take the dropped turn a provider now asks for again, once and only while fresh.
+
+        ``None`` matches whatever turn was dropped.
+        """
         dropped = self._dropped.get(sid)
         if (
             dropped is None
-            or dropped.user_text != user_text
+            or user_text not in (None, dropped.user_text)
             or self._clock() - dropped.created > _DROPPED_TURN_SECONDS
         ):
             return None
@@ -575,15 +615,18 @@ async def handle_brain(
             )
             return _empty_completion(model, streaming)
         ((sid, key),) = markers
+        spoken = [
+            message["content"]
+            for message in messages
+            if isinstance(message, dict)
+            and message.get("role") == "user"
+            and isinstance(message.get("content"), str)
+        ]
+        # Anam answers silence with a request of its own that complains about the empty reply.
+        # That text is Anam's, never something the user said.
+        complaint = bool(spoken) and spoken[-1].startswith(_ANAM_COMPLAINT)
         raw_text = next(
-            (
-                message["content"]
-                for message in reversed(messages)
-                if isinstance(message, dict)
-                and message.get("role") == "user"
-                and isinstance(message.get("content"), str)
-            ),
-            None,
+            (text for text in reversed(spoken) if not text.startswith(_ANAM_COMPLAINT)), None
         )
     except (ValueError, TypeError):
         return JSONResponse({"error": "invalid_request"}, status_code=400)
@@ -628,9 +671,22 @@ async def handle_brain(
             )
             # A provider may drop a committed request and ask again, e.g. when its own end-of-turn
             # detection and the SDK's message both start one. The user is still owed the answer.
-            repeated = runs.repeated(sid, user_text) if turn_id is None else None
+            repeated = None
+            if turn_id is None:
+                repeated = runs.repeated(sid, None if complaint else user_text)
             if repeated is not None:
-                turn_id = repeated.turn_id
+                turn_id, user_text = repeated.turn_id, repeated.user_text
+            elif (
+                turn_id is None
+                and provider == "anam"
+                and (answer := runs.committed(sid)) is not None
+                and (complaint or runs.trails(answer) or _repeats(user_text, answer.user_text))
+            ):
+                # Anam speaks only the answer to its newest request. Its complaint, its late
+                # transcript of the same words or the last sound before the button came up
+                # replaces the committed turn there, and silence would silence that turn's
+                # answer: give them all the same one.
+                generation = answer
             if turn_id is not None:
                 committed = True
                 generation = None
