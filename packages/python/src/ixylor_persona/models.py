@@ -127,6 +127,16 @@ class Session:
     """Manual switch requests admitted after validation, including failed provider starts."""
     _failover_request: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
 
+    can_rejoin: bool = False
+    reconnect_until: datetime | None = None
+    network_back: bool = False
+    rejoins: int = 0
+    live_since: datetime | None = None
+    live_reported: bool = False
+    live_seconds: float = 0
+    ending_soon_reported: bool = False
+    end_reason: str | None = None
+
     def attempt_key(self) -> str | None:
         """Key of the newest attempt (the one being started), for its provider marker."""
         return self.attempts[-1].key if self.attempts else None
@@ -281,19 +291,40 @@ BrainChunk = str
 class SessionEvent(str):
     """Name of a lifecycle event, as a plain string with details about it.
 
-    ``started``, ``failover``, ``idle``, ``active``, ``ended``, ``error`` or ``orphan_ended``.
+    Compare it with the event name, for example ``event == "ended"``.
     """
 
     reason: str | None
-    """``ended`` only: why, for example ``idle_timeout``, ``deadline`` or ``heartbeat_lost``."""
+    """``ended``: why, for example ``idle_timeout``, ``deadline`` or ``heartbeat_lost``.
+    ``failover``: what the browser reported, ``network`` for a rejoin."""
     ends_in_seconds: float | None
-    """``idle`` only: silence left before the call is ended, ``None`` when it will not be."""
+    """``idle``, ``network_lost`` and ``ending_soon``: time left, ``None`` when the call goes on."""
+    provider: ProviderName | None
+    """``live`` and ``failover``: the provider now on the call."""
+    from_provider: ProviderName | None
+    """``failover``: the provider before."""
+    seconds: float | None
+    """``ended``: how long the avatar was on screen."""
+    providers: tuple[ProviderName, ...] | None
+    """``ended``: every provider that was used, in order."""
 
     def __new__(
-        cls, name: str, *, reason: str | None = None, ends_in_seconds: float | None = None
+        cls,
+        name: str,
+        *,
+        reason: str | None = None,
+        ends_in_seconds: float | None = None,
+        provider: ProviderName | None = None,
+        from_provider: ProviderName | None = None,
+        seconds: float | None = None,
+        providers: tuple[ProviderName, ...] | None = None,
     ) -> Self:
         """Name an event; the details are optional."""
         event = super().__new__(cls, name)
         event.reason = reason
         event.ends_in_seconds = ends_in_seconds
+        event.provider = provider
+        event.from_provider = from_provider
+        event.seconds = seconds
+        event.providers = providers
         return event

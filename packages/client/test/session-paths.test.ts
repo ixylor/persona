@@ -186,7 +186,10 @@ describe('session recovery and cleanup paths', () => {
         : (normal?.(url, init) ?? Promise.reject(new Error(url))),
     );
     const beacon = vi.fn(() => true);
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { sendBeacon: beacon }));
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, { sendBeacon: { value: beacon }, onLine: { value: true } }),
+    );
     const current = await connect();
     const ending = current.end();
     const sent = request.mock.calls.some(([url]) => url.endsWith('/end'));
@@ -338,7 +341,7 @@ describe('session recovery and cleanup paths', () => {
       } as Response);
     });
     const current = await connect();
-    await vi.advanceTimersByTimeAsync(18000);
+    await vi.advanceTimersByTimeAsync(8000);
     expect(beats).toBe(1);
     expect(logger.warn).toHaveBeenCalledWith(
       'heartbeat.failed',
@@ -404,7 +407,7 @@ describe('session recovery and cleanup paths', () => {
     await vi.advanceTimersByTimeAsync(30000);
     expect(current.getState()).toBe('ended');
     expect(adapter.calls).toContain('stop');
-    expect(request.mock.calls.filter((call) => call[0].endsWith('/heartbeat'))).toHaveLength(0);
+    expect(request.mock.calls.filter((call) => call[0].endsWith('/heartbeat'))).toHaveLength(1);
     await current.end(); // idempotent: no second /end
     expect(request.mock.calls.filter((call) => call[0].endsWith('/end'))).toHaveLength(1);
   });
@@ -435,6 +438,7 @@ describe('session recovery and cleanup paths', () => {
       .filter((call) => !call[0].endsWith('/sessions'))
       .map((call) => [call[0].split('/').pop(), authOf(call[1])]);
     expect(routes).toEqual([
+      ['heartbeat', 'Bearer session-token-fixture'],
       ['turn', 'Bearer session-token-fixture'],
       ['provider-session', 'Bearer session-token-fixture'],
       ['heartbeat', 'Bearer session-token-fixture'],

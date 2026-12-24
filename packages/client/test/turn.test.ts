@@ -24,6 +24,7 @@ let recorded: Array<{ text: string; turnId: string }>;
 let turns: TurnEvent[];
 let errors: PersonaError[];
 let ids: number;
+let attempt: number;
 let controller: TurnController;
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 
@@ -32,6 +33,7 @@ function make(mode: 'hands_free' | 'push_to_talk' = 'push_to_talk'): TurnControl
     {
       clock: browserClock,
       logger,
+      attempt: () => attempt,
       post: (body, signal) => post(body, signal),
       deliver: (text) => {
         delivered.push(text);
@@ -64,6 +66,7 @@ beforeEach(() => {
   turns = [];
   errors = [];
   ids = 0;
+  attempt = 1;
   post = vi.fn((body: TurnRequest) => {
     posts.push(body);
     return Promise.resolve();
@@ -77,6 +80,30 @@ afterEach(() => {
 });
 
 describe('push to talk turn buffer', () => {
+  it('commits again if the provider attempt changed before the turn was sent', async () => {
+    let respond = (): void => undefined;
+    post.mockImplementationOnce((body) => {
+      posts.push(body);
+      return new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+    });
+    controller.press();
+    controller.handleTranscript(piece('a', 'hello', true));
+    controller.release();
+    await settle();
+    attempt++;
+    respond();
+    await settle();
+    expect(posts).toEqual([
+      { action: 'commit', turn_id: 't1', text_sha256: 'sha:hello' },
+      { action: 'cancel', turn_id: 't1' },
+      { action: 'commit', turn_id: 't2', text_sha256: 'sha:hello' },
+    ]);
+    expect(delivered).toEqual(['hello']);
+    expect(recorded).toEqual([{ text: 'hello', turnId: 't2' }]);
+  });
+
   it('delivers a held turn in the confirmed mode before changing to hands free', async () => {
     controller.press();
     controller.handleTranscript(piece('a', 'hello', true));

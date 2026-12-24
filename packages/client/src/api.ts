@@ -239,11 +239,14 @@ export interface HeartbeatAnswer {
   say: ServerLine[];
   /** When to send the next heartbeat, if not at the usual time. */
   nextMs?: number;
+  rejoin?: boolean;
+  endingSoon?: number;
 }
 function heartbeatAnswer(value: unknown): HeartbeatAnswer {
   if (!isRecord(value)) return { say: [] };
   const left = isRecord(value.idle) ? value.idle.ends_in_seconds : undefined;
   const next = value.next_seconds;
+  const ending = isRecord(value.ending_soon) ? value.ending_soon.ends_in_seconds : undefined;
   return {
     ...(isRecord(value.idle)
       ? { idle: { endsInSeconds: typeof left === 'number' ? left : null } }
@@ -252,6 +255,10 @@ function heartbeatAnswer(value: unknown): HeartbeatAnswer {
       (line): line is ServerLine =>
         isRecord(line) && typeof line.id === 'string' && typeof line.text === 'string',
     ),
+    ...(typeof value.rejoin === 'boolean' ? { rejoin: value.rejoin } : {}),
+    ...(typeof ending === 'number' && Number.isFinite(ending) && ending >= 0
+      ? { endingSoon: ending }
+      : {}),
     ...(typeof next === 'number' && next >= 1 ? { nextMs: next * 1000 } : {}),
   };
 }
@@ -385,8 +392,9 @@ export class Api {
     signal?: AbortSignal,
     token?: string,
     quietSeconds?: number,
+    liveAttempt?: number,
   ): Promise<HeartbeatAnswer> {
-    const body = quietSeconds === undefined ? undefined : { quiet_seconds: quietSeconds };
+    const body = { can_rejoin: true, quiet_seconds: quietSeconds, live_attempt: liveAttempt };
     return heartbeatAnswer(
       await this.post(this.sessionPath(sid, 'heartbeat'), body, signal, token),
     );

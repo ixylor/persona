@@ -152,6 +152,7 @@ class LocalAdapter implements ClientAdapter {
         this.events.emit('failure', {
           provider: this.provider,
           kind: 'local_answer_failed',
+          transport: true,
           detail: cause instanceof Error ? cause.message : undefined,
         });
     } finally {

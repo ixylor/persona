@@ -120,7 +120,12 @@ export class AnamAdapter implements ClientAdapter {
       if (this.closed || this.stopping) return;
       this.closed = true;
       if (reason !== 'CONNECTION_CLOSED_CODE_NORMAL')
-        this.events.emit('failure', { provider: 'anam', kind: reason, detail });
+        this.events.emit('failure', {
+          provider: 'anam',
+          kind: reason,
+          detail,
+          transport: reason !== 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+        });
     });
     this.listen(client, 'MIC_PERMISSION_DENIED', () => {
       this.events.emit('failure', { provider: 'anam', kind: 'mic_permission_denied' });

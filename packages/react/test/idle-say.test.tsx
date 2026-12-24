@@ -104,6 +104,38 @@ it('passes idle events on and shows when the call is about to end', async () => 
   expect(seen).toEqual(['idle', 'idle', 'active']);
 });
 
+it('passes network and time-limit events on and uses the room labels', async () => {
+  const onNetwork = vi.fn();
+  const onEndingSoon = vi.fn();
+  render(
+    <PersonaProvider client={client}>
+      <Watch />
+      <PersonaRoom
+        persona="demo"
+        onNetwork={onNetwork}
+        onEndingSoon={onEndingSoon}
+        labels={{ networkLost: 'Connection paused', endingSoon: 'Time nearly up' }}
+      />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await waitFor(() => expect(live?.getState()).toBe('live'));
+  const lost = { state: 'lost', side: 'user' };
+  const ending = { ends_in_seconds: 20 };
+  const events = (live as unknown as { events: { emit(name: string, value: object): void } })
+    .events;
+  act(() => {
+    events.emit('network', lost);
+    events.emit('ending_soon', ending);
+  });
+  expect(onNetwork).toHaveBeenCalledWith(lost);
+  expect(onEndingSoon).toHaveBeenCalledWith(ending);
+  expect(screen.getByText('Connection paused')).toBeInTheDocument();
+  expect(screen.getByText('Time nearly up')).toBeInTheDocument();
+  act(() => events.emit('network', { state: 'back', side: 'user' }));
+  expect(screen.queryByText('Connection paused')).toBeNull();
+});
+
 it('says why the call ended, and forgets it for the next call', async () => {
   await start();
   report({ state: 'ended', ends_in_seconds: 0 });

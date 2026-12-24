@@ -221,19 +221,23 @@ With an SDK brain, `committed` means the local adapter send completed. `accepted
 
 ### Session events
 
-| Name         | Type                                                                        | Default | Purpose                                                     |
-| ------------ | --------------------------------------------------------------------------- | ------- | ----------------------------------------------------------- |
-| `state`      | `SessionState`                                                              | —       | Session state transition.                                   |
-| `transcript` | `TranscriptEvent`                                                           | —       | New or updated transcript segment.                          |
-| `failover`   | `{ from: string; to: string; reason: string; manual: boolean }`             | —       | Provider switch and reason.                                 |
-| `provider`   | `ProviderName`                                                              | —       | Active provider has changed.                                |
-| `speaking`   | `{ role: 'user' \| 'assistant'; speaking: boolean }`                        | —       | Speech started or stopped for a role.                       |
-| `error`      | `PersonaError`                                                              | —       | A typed session error.                                      |
-| `turn`       | `TurnEvent`                                                                 | —       | Push-to-talk turn state or timing update.                   |
-| `talk`       | `{ available: boolean }`                                                    | —       | Whether a new talk hold is available.                       |
-| `metrics`    | `{ turn_id: string; release_to_first_audio_ms: number; source?: string }`   | —       | Estimated push-to-talk latency and its speech-onset signal. |
-| `idle`       | `{ state: 'idle' \| 'active' \| 'ended'; ends_in_seconds: number \| null }` | —       | Idle detection, when the persona has it on.                 |
-| `end`        | `EndResult`                                                                 | —       | Result of the session cleanup request.                      |
+The browser can wait and rejoin the current provider after a network drop. If the avatar still plays during a server outage, the call stays live. While waiting for media, the state is `failing_over`. See [Failover and recovery](https://ixylor-persona.vercel.app/docs/failover#when-the-connection-drops).
+
+| Name          | Type                                                                        | Default | Purpose                                                                                   |
+| ------------- | --------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `state`       | `SessionState`                                                              | —       | Session state transition.                                                                 |
+| `transcript`  | `TranscriptEvent`                                                           | —       | New or updated transcript segment.                                                        |
+| `failover`    | `{ from: string; to: string; reason: string; manual: boolean }`             | —       | Provider switch and reason.                                                               |
+| `provider`    | `ProviderName`                                                              | —       | Active provider has changed.                                                              |
+| `speaking`    | `{ role: 'user' \| 'assistant'; speaking: boolean }`                        | —       | Speech started or stopped for a role.                                                     |
+| `error`       | `PersonaError`                                                              | —       | A typed session error.                                                                    |
+| `turn`        | `TurnEvent`                                                                 | —       | Push-to-talk turn state or timing update.                                                 |
+| `talk`        | `{ available: boolean }`                                                    | —       | Whether a new talk hold is available.                                                     |
+| `metrics`     | `{ turn_id: string; release_to_first_audio_ms: number; source?: string }`   | —       | Estimated push-to-talk latency and its speech-onset signal.                               |
+| `idle`        | `{ state: 'idle' \| 'active' \| 'ended'; ends_in_seconds: number \| null }` | —       | See [Idle detection](https://ixylor-persona.vercel.app/docs/cost-safety#end-quiet-calls). |
+| `network`     | `{ state, side }`                                                           | —       | State is `weak`, `lost`, `rejoining` or `back`. Side is `user`, `provider` or `server`.   |
+| `ending_soon` | `{ ends_in_seconds: number }`                                               | —       | Sent once when the call reaches the persona's time warning.                               |
+| `end`         | `EndResult`                                                                 | —       | Result of the session cleanup request.                                                    |
 
 ### `new PersonaError(...)`
 
