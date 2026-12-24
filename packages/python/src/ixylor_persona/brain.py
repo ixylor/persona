@@ -843,8 +843,13 @@ async def handle_brain(
             current = await store.get(sid)
             if current is None:
                 return JSONResponse({"error": "session_not_found"}, status_code=404)
+            persona = current.persona
+            if persona.language:
+                # Every brain reads its instructions here, so this one place covers them all.
+                prompt = persona._with_language(persona.prompt)
+                persona = persona.model_copy(update={"prompt": prompt})
             context = BrainContext(
-                current.persona,
+                persona,
                 sid,
                 _brain_history(current.history, retry_of_last_user=duplicate),
                 {

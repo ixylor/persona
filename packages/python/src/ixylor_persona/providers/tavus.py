@@ -155,11 +155,16 @@ class TavusAdapter:
             self._client, "https://tavusapi.com/v2/replicas", face_id, self._headers
         )
 
-    async def _test_conversation(self, face_id: str, pal_id: str) -> httpx.Response:
+    async def _test_conversation(
+        self, face_id: str, pal_id: str, language: str | None = None
+    ) -> httpx.Response:
+        body: dict[str, object] = {"face_id": face_id, "pal_id": pal_id, "test_mode": True}
+        if language:
+            body["properties"] = {"languages": [language]}
         return await self._client.post(
             _CONVERSATIONS_URL,
             headers=self._headers,
-            json={"face_id": face_id, "pal_id": pal_id, "test_mode": True},
+            json=body,
             follow_redirects=False,
         )
 
@@ -245,23 +250,28 @@ class TavusAdapter:
         cfg = persona.providers.tavus
         if cfg is None:
             raise ValueError("providers.tavus missing")
+        properties: dict[str, object] = {
+            "max_call_duration": persona.max_session_seconds,
+            "participant_left_timeout": 0,
+            "participant_absent_timeout": 60,
+        }
+        if language := persona._language_code:
+            properties["languages"] = [language]
         body: dict[str, object] = {
             "pal_id": pal_id,
             "face_id": cfg.face_id,
             "conversation_name": session.id,
             # Tavus appends this context to the PAL's prompt. A hosted PAL generates replies
-            # itself, so it gets the ownership marker alone, never the SDK placeholder.
-            "conversational_context": make_marker(session.id, session.attempt_key())
+            # itself, so it gets the ownership marker and the language, never the placeholder.
+            "conversational_context": persona._with_language(
+                make_marker(session.id, session.attempt_key())
+            )
             if persona._brain_mode("tavus") == "provider"
             else placeholder(session.id, session.attempt_key()),
             "require_auth": True,
             # Private room: one human plus the face; nobody else can join with the link.
             "max_participants": 2,
-            "properties": {
-                "max_call_duration": persona.max_session_seconds,
-                "participant_left_timeout": 0,
-                "participant_absent_timeout": 60,
-            },
+            "properties": properties,
         }
         if self._public_base_url and self._callback_secret:
             body["callback_url"] = self._base + "/webhooks/tavus"

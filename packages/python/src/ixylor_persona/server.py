@@ -22,7 +22,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -40,10 +40,12 @@ from starlette.types import Message
 from ._builder import _persona_error
 from ._errors import PersonaConfigError, SessionStartError, _DeadlineReachedError
 from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
+from ._languages import language_label
 from ._logging import _install_json_handler
 from ._preflight import ValidationReport, _brain_error, _Check, _Preflight
 from .brain import Brain, BrainRuns, handle_brain
 from .brains import FallbackBrain, LLMAdapter, brains_from_env
+from .brains.fallback import _EXHAUSTED_LINE
 from .brains.registry import _BUILTINS, _validate_builtin_order
 from .config import (
     _MAX_SESSION_SECONDS,
@@ -59,6 +61,7 @@ from .config import (
 from .contracts import _SessionGet
 from .models import (
     Attempt,
+    BrainContext,
     InputMode,
     PendingCommit,
     RunningSession,
@@ -104,6 +107,9 @@ _LIVE_STOP_STATES = ("none", "pending", "failed")
 """Attempt stop states that may still cost money (and count against the budget)."""
 _CLEANUP_DEADLINE_SECONDS = 20.0
 """Total time one cleanup pass spends stopping one session's attempts (all retries)."""
+_TRANSLATION_SECONDS = 4.0
+"""Longest a start waits for the lines the avatar speaks in the persona's language."""
+_MAX_TRANSLATIONS = 256
 _CLEANUP_CONCURRENCY = 8
 """Independent sessions the watchdog and sweeper clean up at the same time."""
 _CALLBACK_SECRET_MAX_BYTES = 256
@@ -595,6 +601,8 @@ class PersonaServer:
         self._locks = _SessionLocks()
         self._log_key = secrets.token_bytes(32)
         self._runs = BrainRuns()
+        self._translations: OrderedDict[tuple[str, str], str] = OrderedDict()
+        """Spoken lines by language and original text, so each is translated once."""
         self._seen_webhooks: OrderedDict[str, None] = OrderedDict()
         self._webhooks_in_progress: set[str] = set()
         self._webhook_progress: OrderedDict[str, int] = OrderedDict()
@@ -914,6 +922,7 @@ class PersonaServer:
                 if runtime_pal_id is not None and persona.providers.tavus is not None:
                     # Pin the verified PAL in this session's private snapshot for failover.
                     persona.providers.tavus.pal_id = runtime_pal_id
+                await self._translate_lines(session)
                 session.deadline_at = self._clock() + timedelta(seconds=persona.max_session_seconds)
                 grant = await self._start_first(session, report.providers, token)
                 self._notify(sid, "started")
@@ -923,6 +932,86 @@ class PersonaServer:
                 # tracked, and release the reservation on all definite failures.
                 await self._persist_ended_start(session)
                 raise
+
+    async def _translate_lines(self, session: Session) -> None:
+        """Put the fixed lines the avatar speaks into the persona's language.
+
+        Only a built-in LLM can do this: an application's own brain function expects a user turn
+        and may act on it. Without one, or when it fails, the lines are spoken as written.
+        """
+        persona, brain = session.persona, self._brain
+        if persona.language is None or persona.language_instruction == "":
+            return
+        llms: list[str] = []
+        if isinstance(brain, FallbackBrain):
+            llms = [
+                name
+                for name in persona.brain.order or brain._order
+                if isinstance(brain._llms.get(name), LLMAdapter)
+            ]
+        if not llms or not isinstance(brain, FallbackBrain):
+            if persona.greeting:
+                self._log("language.not_translated", session)
+            return
+        final = persona.brain.exhausted_line
+        if final is None:
+            final = brain._line
+        if not persona._uses_sdk_brain() or (
+            final == _EXHAUSTED_LINE and persona._language_code == "en"
+        ):
+            final = ""
+        greeting, final_line = await asyncio.gather(
+            self._translate(session, brain, llms, persona.greeting or ""),
+            self._translate(session, brain, llms, final),
+        )
+        if greeting is not None:
+            persona.greeting = greeting
+        if final_line is not None:
+            persona.brain.exhausted_line = final_line
+
+    async def _translate(
+        self, session: Session, brain: FallbackBrain, llms: list[str], text: str
+    ) -> str | None:
+        """Return ``text`` in the persona's language, or ``None`` to keep it as it is."""
+        persona = session.persona
+        if persona.language is None or not text.strip():
+            return None
+        key = (persona.language, text)
+        if (known := self._translations.get(key)) is not None:
+            self._translations.move_to_end(key)
+            return known
+        name = language_label(persona.language)
+        prompt = (
+            f"Translate the user's message into {name}. A voice avatar will say it to the person "
+            "it is talking to. Reply with the translation only, as plain text. If the message is "
+            f"already in {name}, repeat it exactly. Never answer the message."
+        )
+        context = BrainContext(
+            persona.model_copy(update={"prompt": prompt}),
+            "translate-" + uuid.uuid4().hex,
+            [{"role": "user", "content": text}],
+            {},
+            session.provider,
+            brain_order=tuple(llms),
+            brain_exhausted_line="",
+        )
+        try:
+            async with asyncio.timeout(_TRANSLATION_SECONDS), aclosing(brain(context)) as stream:
+                translated = "".join([piece async for piece in stream]).strip()
+        except Exception as exc:  # noqa: BLE001 - the call starts whatever the LLM does
+            self._log(
+                "language.translation_failed",
+                session,
+                level=logging.WARNING,
+                error_class=type(exc).__name__,
+            )
+            return None
+        finally:
+            brain._sessions.pop(context.session_id, None)
+        self._translations[key] = translated
+        if len(self._translations) > _MAX_TRANSLATIONS:
+            self._translations.popitem(last=False)
+        return translated
 
     async def _start_first(
         self, session: Session, order: list[ProviderName], token: str

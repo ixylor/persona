@@ -83,6 +83,8 @@ def build_persona(
     perception_to_brain: bool = False,
     name: str | None = None,
     camera: CameraMode | None = None,
+    language: str | None = None,
+    language_instruction: str | None = None,
 ) -> Persona:
     """Build a validated persona for a customer-owned session endpoint.
 
@@ -115,6 +117,13 @@ def build_persona(
             verified in pre-flight). "required" needs every provider in the order to accept
             the camera; Anam does not. Defaults to None (derive from camera_to_provider).
             Example: "optional".
+        language (str | None): Language of the whole conversation as a code, optionally with a
+            region. The LLM is told to speak it, the greeting is translated into it by a
+            built-in LLM, and the provider listens for it. Defaults to None (nothing is added).
+            Example: "es" or "pt-BR".
+        language_instruction (str | None): Replaces the text the SDK adds to the prompt for
+            language. "" adds nothing and speaks the greeting exactly as written. Defaults to
+            None (the SDK's own text). Example: "Speak informal Mexican Spanish."
 
     Returns:
         Persona: Validated configuration for this session.
@@ -129,6 +138,8 @@ def build_persona(
                 "prompt": "" if prompt is None else prompt,
                 "brain_mode": brain,
                 "greeting": greeting,
+                "language": language,
+                "language_instruction": language_instruction,
                 "max_session_seconds": max_session_seconds,
                 "failover": {"order": providers},
                 "input": {
