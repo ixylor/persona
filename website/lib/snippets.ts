@@ -54,7 +54,7 @@ export function Coach({ appToken }: { appToken: string }) {
       <PersonaRoom
         createSession={() => fetch('/api/avatar/start', {
           method: 'POST',
-  headers: { Authorization: 'Bearer ' + appToken },
+          headers: { Authorization: 'Bearer ' + appToken },
         })}
       />
     </PersonaProvider>
@@ -104,6 +104,6 @@ server = PersonaServer.from_env(
     brains=brains_from_env(),
     brain_order=["anthropic", "azure", "google"],
 )
-# Claude answers. On an error, timeout or refusal, Azure takes over,
-# then Gemini, usually before the avatar has said a word.`,
+# Claude answers. On an error, timeout or refusal,
+# Azure takes over, then Gemini.`,
 } as const;

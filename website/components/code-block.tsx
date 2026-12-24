@@ -8,43 +8,25 @@ export async function CodeBlock({
   lang,
   title,
   className,
-  onInk = false,
 }: {
   /** Source to show. */
   code: string;
   /** Language for highlighting. */
   lang: CodeLang;
   /** File name or caption shown above the code. */
-  title?: string;
+  title: string;
   /** Extra classes on the frame. */
   className?: string;
-  /** Render with the dark theme on an ink surface. */
-  onInk?: boolean;
 }) {
   const html = await highlight(code.trim(), lang);
   return (
-    <figure
-      className={cn(
-        'overflow-hidden rounded-xl border',
-        onInk ? 'on-ink border-ink-line bg-ink-deep' : 'border-border bg-code',
-        className,
-      )}
-    >
-      <figcaption
-        className={cn(
-          'flex items-center justify-between gap-3 border-b py-1.5 pr-1.5 pl-4',
-          onInk ? 'border-ink-line text-ink-muted' : 'border-border text-muted-foreground',
-        )}
-      >
-        <span className="truncate font-mono text-xs">{title ?? lang}</span>
-        <CopyButton
-          text={code.trim()}
-          label={title ?? `${lang} code`}
-          className={onInk ? 'text-ink-muted hover:bg-white/10 hover:text-white' : undefined}
-        />
+    <figure className={cn('min-w-0 overflow-hidden rounded-lg border bg-code', className)}>
+      <figcaption className="flex items-center justify-between gap-3 border-b py-1 pr-1 pl-5">
+        <span className="truncate text-sm font-semibold">{title}</span>
+        <CopyButton text={code.trim()} label={title} />
       </figcaption>
       <div
-        className="overflow-x-auto py-4 font-mono text-[0.8125rem] leading-6 [&_pre]:min-w-max"
+        className="overflow-x-auto py-4 font-mono text-[0.875rem] leading-6 [&_pre]:min-w-max"
         dangerouslySetInnerHTML={{ __html: html }}
       />
     </figure>

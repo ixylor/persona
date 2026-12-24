@@ -1,20 +1,15 @@
-import type { Metadata } from 'next';
-import { Bricolage_Grotesque, Inter_Tight, JetBrains_Mono } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
+import { Red_Hat_Display, Red_Hat_Mono, Red_Hat_Text } from 'next/font/google';
 import type { ReactNode } from 'react';
 import { SiteFooter } from '@/components/site-footer';
 import { SiteHeader } from '@/components/site-header';
-import { TooltipProvider } from '@/components/ui/tooltip';
 import { site } from '@/lib/site';
 import { cn } from '@/lib/utils';
 import './globals.css';
 
-const bricolage = Bricolage_Grotesque({
-  subsets: ['latin'],
-  variable: '--font-bricolage',
-  axes: ['opsz', 'wdth'],
-});
-const interTight = Inter_Tight({ subsets: ['latin'], variable: '--font-inter-tight' });
-const jetbrains = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains' });
+const display = Red_Hat_Display({ subsets: ['latin'], variable: '--font-red-hat-display' });
+const text = Red_Hat_Text({ subsets: ['latin'], variable: '--font-red-hat-text' });
+const mono = Red_Hat_Mono({ subsets: ['latin'], variable: '--font-red-hat-mono' });
 
 export const metadata: Metadata = {
   metadataBase: new URL(site.url),
@@ -27,22 +22,27 @@ export const metadata: Metadata = {
   twitter: { card: 'summary_large_image', title: site.name, description: site.description },
 };
 
+export const viewport: Viewport = {
+  themeColor: [
+    { media: '(prefers-color-scheme: light)', color: '#1a39e0' },
+    { media: '(prefers-color-scheme: dark)', color: '#1c36c9' },
+  ],
+};
+
 /** Root layout: fonts, header, footer. */
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en" className={cn(bricolage.variable, interTight.variable, jetbrains.variable)}>
+    <html lang="en" className={cn(display.variable, text.variable, mono.variable)}>
       <body className="min-h-dvh">
         <a
           href="#main"
-          className="sr-only z-[60] rounded-md bg-skin px-4 py-2 font-semibold text-ink focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+          className="sr-only z-[60] rounded-md bg-pink px-4 py-2 font-semibold text-ink focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
         >
           Skip to content
         </a>
-        <TooltipProvider>
-          <SiteHeader />
-          {children}
-          <SiteFooter />
-        </TooltipProvider>
+        <SiteHeader />
+        {children}
+        <SiteFooter />
       </body>
     </html>
   );

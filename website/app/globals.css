@@ -4,19 +4,20 @@
 @plugin '@tailwindcss/typography';
 
 @custom-variant dark {
-  &:where(.dark, .dark *) {
-    @slot;
-  }
   @media (prefers-color-scheme: dark) {
     @slot;
   }
 }
 
+/*
+ * One call, two colours. Cobalt is the provider that is on the call, pink is the one that takes
+ * over, and coral marks a stall. Everything else is ink on white (or the same at night).
+ */
 @theme inline {
   --font-heading: var(--font-display);
-  --font-display: var(--font-bricolage);
-  --font-sans: var(--font-inter-tight);
-  --font-mono: var(--font-jetbrains);
+  --font-display: var(--font-red-hat-display);
+  --font-sans: var(--font-red-hat-text);
+  --font-mono: var(--font-red-hat-mono);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -35,72 +36,217 @@
   --color-input: var(--border);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
-  /* Palette: colorhunt.co/palette/1a4c59c18652e9c5a2ffeed9 (petrol, copper, skin, peach). */
-  --color-ink: #1a4c59;
-  --color-ink-2: #215a69;
-  --color-ink-deep: #123842;
-  --color-ink-line: #3a6f7d;
-  --color-ink-text: #ffeed9;
-  --color-ink-muted: #d6c6b3;
-  --color-copper: #c18652;
-  --color-copper-deep: #8c5a2c;
-  --color-skin: #e9c5a2;
-  --color-peach: #ffeed9;
-  --color-live: #e0563b;
+  --color-link: var(--link);
   --color-code: var(--code-bg);
-  --radius-sm: 0.375rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.75rem;
-  --radius-xl: 1.25rem;
-  --radius-2xl: 1.75rem;
+  --color-cobalt: var(--cobalt);
+  --color-cobalt-deep: var(--cobalt-deep);
+  --color-pink: #ffb3c7;
+  --color-ink: #14163a;
+  --color-coral: #ff8a73;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --radius-2xl: 1.25rem;
 }
 
 :root {
-  color-scheme: light dark;
-  --background: light-dark(#fffaf4, #0f3039);
-  --foreground: light-dark(#163f4a, #ffeed9);
-  --card: light-dark(#ffffff, #15404b);
-  --primary: light-dark(#1a4c59, #e9c5a2);
-  --primary-foreground: light-dark(#ffeed9, #123842);
-  --accent: light-dark(#f8e9d9, #1f5563);
-  --accent-foreground: light-dark(#6e4520, #ffeed9);
-  --muted: light-dark(#f4eadf, #143a44);
-  --muted-foreground: light-dark(#4a6268, #cdbca8);
-  --border: light-dark(#ecdcca, #2b5e6b);
-  --ring: light-dark(#c18652, #e9c5a2);
-  --destructive: light-dark(#b23a22, #ff9c85);
-  --code-bg: light-dark(#fffdf9, #0c2a32);
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #14163a;
+  --card: #ffffff;
+  --primary: #1a39e0;
+  --primary-foreground: #ffffff;
+  --accent: #ffe6ec;
+  --accent-foreground: #14163a;
+  --muted: #f1f3fe;
+  --muted-foreground: #4d5178;
+  --border: #d5d9f1;
+  --ring: #1a39e0;
+  --link: #1a39e0;
+  --destructive: #b3261e;
+  --code-bg: #f5f6ff;
+  --code-inline: #e4e9ff;
+  --cobalt: #1a39e0;
+  --cobalt-deep: #1229ad;
+  --ink-field: #14163a;
+  --pink-field: #ffc6d5;
+  --pink-field-text: #14163a;
+  --pink-field-muted: #4a2f50;
+  --pink-field-bar: #1a39e0;
+  --pink-field-line: #e693ab;
 }
 
-.dark {
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #11132f;
+    --foreground: #eef0ff;
+    --card: #1a1d45;
+    --primary: #a9b6ff;
+    --primary-foreground: #11132f;
+    --accent: #3a2347;
+    --accent-foreground: #ffe3ea;
+    --muted: #1b1e47;
+    --muted-foreground: #b3b8dd;
+    --border: #343968;
+    --ring: #ffb3c7;
+    --link: #b4bfff;
+    --destructive: #ff9c8f;
+    --code-bg: #0b0d26;
+    --code-inline: #292e64;
+    --cobalt: #1c36c9;
+    --cobalt-deep: #142896;
+    --ink-field: #0b0d26;
+    --pink-field: #47193b;
+    --pink-field-text: #ffe9ee;
+    --pink-field-muted: #f2bfcd;
+    --pink-field-bar: #ffb3c7;
+    --pink-field-line: #7d3f69;
+  }
+}
+
+/* Flat colour fields. Each one swaps the tokens its content is drawn with. */
+.field-cobalt {
   color-scheme: dark;
+  --foreground: #ffffff;
+  --muted-foreground: #dce1ff;
+  --border: #6f85f5;
+  --ring: #ffb3c7;
+  --link: #ffffff;
+  --accent: #2f4df0;
+  --accent-foreground: #ffffff;
+  background: var(--cobalt);
+  color: #ffffff;
+}
+.field-ink {
+  color-scheme: dark;
+  --foreground: #eef0ff;
+  --muted-foreground: #b9bfe6;
+  --border: #373c70;
+  --ring: #ffb3c7;
+  --link: #ffffff;
+  --muted: #232757;
+  --accent: #232757;
+  --accent-foreground: #ffffff;
+  --code-bg: #0d0f2b;
+  background: var(--ink-field);
+  color: #eef0ff;
+}
+.field-pink {
+  --foreground: var(--pink-field-text);
+  --muted-foreground: var(--pink-field-muted);
+  --border: var(--pink-field-line);
+  --link: var(--pink-field-text);
+  background: var(--pink-field);
+  color: var(--pink-field-text);
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
   html {
-    scroll-padding-top: 5rem;
+    scroll-padding-top: 5.5rem;
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
-    font-feature-settings: 'ss01', 'cv11';
   }
   :focus-visible {
     outline: 3px solid var(--ring);
     outline-offset: 3px;
   }
+  ::selection {
+    background: #ffb3c7;
+    color: #14163a;
+  }
 }
 
-/* Shiki dual themes (landing code blocks and rehype-pretty-code in the docs): light by default,
-   dark when the system asks for it or on ink surfaces. */
+@layer components {
+  .page {
+    width: 100%;
+    max-width: 80rem;
+    margin-inline: auto;
+    padding-inline: clamp(1rem, 4vw, 2.5rem);
+  }
+  .title-1 {
+    font-family: var(--font-red-hat-display);
+    font-weight: 900;
+    font-size: clamp(2.75rem, 1.7rem + 3.6vw, 4.875rem);
+    line-height: 0.98;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  .title-2 {
+    font-family: var(--font-red-hat-display);
+    font-weight: 900;
+    font-size: clamp(2rem, 1.4rem + 2.3vw, 3.25rem);
+    line-height: 1.04;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
+  }
+  .title-3 {
+    font-family: var(--font-red-hat-display);
+    font-weight: 800;
+    font-size: 1.375rem;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
+  }
+  .lead {
+    font-size: 1.125rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+    text-wrap: pretty;
+  }
+  .text-link {
+    font-weight: 600;
+    color: var(--link);
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 5px;
+    text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
+  }
+  .text-link:hover {
+    text-decoration-color: currentColor;
+  }
+  /* Buttons are round because they are call controls; code and tables are not. */
+  .btn {
+    display: inline-flex;
+    min-height: 3rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: 999px;
+    padding: 0.5rem clamp(1.125rem, 4vw, 1.5rem);
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: center;
+    transition:
+      background-color 0.15s,
+      color 0.15s;
+  }
+  .btn-solid {
+    background: #ffffff;
+    color: #14163a;
+  }
+  .btn-solid:hover {
+    background: #ffb3c7;
+  }
+  .btn-line {
+    border: 2px solid var(--border);
+    color: var(--foreground);
+  }
+  .btn-line:hover {
+    border-color: currentColor;
+  }
+}
+
+/* Shiki: both themes are in the markup as variables; the page or the ink field picks one. */
 .shiki,
 .shiki span,
 [data-rehype-pretty-code-figure] code,
 [data-rehype-pretty-code-figure] code span {
   color: var(--shiki-light);
-  background-color: transparent;
 }
 @media (prefers-color-scheme: dark) {
   .shiki,
@@ -110,81 +256,58 @@
     color: var(--shiki-dark);
   }
 }
-.on-ink .shiki,
-.on-ink .shiki span {
+.field-ink .shiki,
+.field-ink .shiki span {
   color: var(--shiki-dark);
-}
-
-/* Code lines produced by rehype-pretty-code and the landing code tour. */
-pre code[data-line-numbers] {
-  counter-reset: line;
-}
-pre code[data-line-numbers] > [data-line]::before {
-  counter-increment: line;
-  content: counter(line);
-  display: inline-block;
-  width: 1.5rem;
-  margin-right: 1.25rem;
-  text-align: right;
-  color: var(--muted-foreground);
-  opacity: 0.6;
 }
 pre [data-line] {
   padding: 0 1.25rem;
-  border-left: 3px solid transparent;
 }
 pre [data-highlighted-line] {
-  background: color-mix(in oklab, var(--color-copper) 16%, transparent);
-  border-left-color: var(--color-copper);
+  background: color-mix(in oklab, #ffb3c7 32%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  pre [data-highlighted-line] {
+    background: color-mix(in oklab, #ffb3c7 18%, transparent);
+  }
 }
 pre [data-highlighted-chars] {
-  background: color-mix(in oklab, var(--color-copper) 26%, transparent);
+  background: color-mix(in oklab, #ffb3c7 45%, transparent);
   border-radius: 0.25rem;
   padding: 0.1rem 0.2rem;
 }
 
-@keyframes onair-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
+/* The demo call (components/call-demo.tsx). */
+.call-next {
+  clip-path: inset(0 0 0 100%);
+  transition: clip-path 0.7s cubic-bezier(0.7, 0, 0.2, 1);
 }
-.onair-dot {
-  animation: onair-pulse 1.6s ease-in-out infinite;
+.call-next[data-on='true'] {
+  clip-path: inset(0);
 }
-
-@keyframes wave {
-  0%,
-  100% {
-    transform: scaleY(0.3);
-  }
-  50% {
-    transform: scaleY(1);
-  }
+.call-stalled {
+  filter: grayscale(1) brightness(0.55);
 }
-.wave-bar {
-  transform-origin: bottom;
-  animation: wave 0.9s ease-in-out infinite;
+.voice-played {
+  clip-path: inset(0 calc(100% - var(--t, 0) * 100%) 0 0);
 }
-
-@keyframes flow {
+.voice-head {
+  left: calc(var(--t, 0) * 100%);
+}
+@keyframes spin-slow {
   to {
-    stroke-dashoffset: -24;
+    transform: rotate(1turn);
   }
 }
-.flow-line {
-  stroke-dasharray: 6 6;
-  animation: flow 1s linear infinite;
+.spin {
+  animation: spin-slow 1.1s linear infinite;
 }
-
 @media (prefers-reduced-motion: reduce) {
-  .onair-dot,
-  .wave-bar,
-  .flow-line {
+  .spin {
     animation: none;
+  }
+  .call-next {
+    transition: none;
   }
 }
 
@@ -192,151 +315,179 @@ pre [data-highlighted-chars] {
 .docs-prose {
   --tw-prose-body: var(--foreground);
   --tw-prose-headings: var(--foreground);
-  --tw-prose-links: var(--foreground);
+  --tw-prose-links: var(--link);
   --tw-prose-bold: var(--foreground);
   --tw-prose-code: var(--foreground);
   --tw-prose-th-borders: var(--border);
   --tw-prose-td-borders: var(--border);
   --tw-prose-hr: var(--border);
-  --tw-prose-bullets: var(--color-copper);
-  --tw-prose-counters: var(--color-copper);
-  --tw-prose-invert-body: var(--foreground);
-  --tw-prose-invert-headings: var(--foreground);
-  --tw-prose-invert-links: var(--foreground);
-  --tw-prose-invert-bold: var(--foreground);
-  --tw-prose-invert-code: var(--foreground);
-  --tw-prose-invert-th-borders: var(--border);
-  --tw-prose-invert-td-borders: var(--border);
+  --tw-prose-bullets: var(--link);
+  --tw-prose-counters: var(--link);
   font-size: 1.0625rem;
-  line-height: 1.75;
+  line-height: 1.7;
 }
 .docs-prose :where(h1, h2, h3) {
-  font-family: var(--font-display);
-  letter-spacing: -0.025em;
+  font-family: var(--font-red-hat-display);
+  text-wrap: balance;
 }
 .docs-prose h1 {
-  font-size: clamp(2.25rem, 4vw, 3rem);
-  font-weight: 800;
-  line-height: 1.05;
+  margin-bottom: 1rem;
+  font-size: clamp(2.25rem, 1.75rem + 2vw, 3.25rem);
+  font-weight: 900;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
 }
 .docs-prose h2 {
-  font-weight: 700;
-  margin-top: 2.75em;
+  margin-top: 2.6em;
+  margin-bottom: 0.7em;
+  font-size: 1.75rem;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
 }
-.docs-prose a {
-  text-decoration-color: var(--color-copper);
+.docs-prose h3 {
+  margin-top: 2em;
+  font-size: 1.3125rem;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+.docs-prose a:not([class]) {
+  font-weight: 600;
+  text-decoration-thickness: 2px;
+  text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
   text-underline-offset: 4px;
 }
+.docs-prose a:not([class]):hover {
+  text-decoration-color: currentColor;
+}
+.docs-prose :where(li:not(.not-prose li)) {
+  padding-inline-start: 0.25em;
+}
+.docs-prose ol > li::marker {
+  font-weight: 700;
+}
+/* The highlighter also wraps inline code in a figure span, so this covers both. */
 .docs-prose :where(:not(pre) > code) {
-  background: var(--muted);
-  border-radius: 0.375rem;
-  padding: 0.15em 0.4em;
+  border-radius: 0.25rem;
+  background: var(--code-inline);
+  padding: 0.12em 0.35em;
+  font-size: 0.9em;
   font-weight: 500;
-  font-size: 0.875em;
+  overflow-wrap: anywhere;
 }
 .docs-prose :where(:not(pre) > code)::before,
 .docs-prose :where(:not(pre) > code)::after {
   content: none;
 }
+.docs-prose img {
+  width: 100%;
+  margin-block: 2rem;
+  border-radius: var(--radius-lg);
+}
+
+/* Reference tables: ruled rows, no box. On phones each row becomes a small block. */
+.docs-table {
+  margin-block: 1.75rem;
+  overflow-x: auto;
+}
 .docs-prose table {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: 0.96875rem;
+  line-height: 1.6;
+}
+.docs-prose thead {
+  border-bottom: 2px solid var(--foreground);
 }
 .docs-prose th {
-  background: var(--muted);
-  padding: 0.6rem 0.9rem !important;
+  padding: 0 1.25rem 0.6rem 0;
+  font-weight: 700;
 }
-.docs-prose td {
-  padding: 0.6rem 0.9rem !important;
+.docs-prose tbody tr {
+  border-bottom: 1px solid var(--border);
 }
-.docs-prose figure[data-rehype-pretty-code-figure] {
-  margin: 1.75rem 0;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 0.75rem;
-  background: var(--code-bg);
+.docs-prose tbody td {
+  padding: 0.8rem 1.25rem 0.8rem 0;
 }
-.docs-prose figure[data-rehype-pretty-code-figure] pre {
-  margin: 0;
-  background: transparent;
-  border-radius: 0;
-  padding-left: 0;
+.docs-prose tbody td:first-child {
+  font-weight: 600;
+}
+.docs-prose :where(th, td):last-child {
   padding-right: 0;
 }
-.docs-prose [data-rehype-pretty-code-title] {
-  border-bottom: 1px solid var(--border);
-  padding: 0.55rem 1rem;
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: var(--muted-foreground);
-}
-.docs-prose img {
-  border-radius: 0.75rem;
-}
-
-/* Logo colours per surface (see components/logo.tsx). */
-.logo-light {
-  --logo-back: #c18652;
-  --logo-front: #1a4c59;
-  --logo-gap: #fffaf4;
-  --logo-wave: #c18652;
-  --logo-wave-far: #e9c5a2;
-}
-.logo-dark {
-  --logo-back: #c18652;
-  --logo-front: #e9c5a2;
-  --logo-gap: #1a4c59;
-  --logo-wave: #ffeed9;
-  --logo-wave-far: rgb(255 238 217 / 0.5);
-}
-.logo-auto {
-  --logo-back: #c18652;
-  --logo-front: light-dark(#1a4c59, #e9c5a2);
-  --logo-gap: var(--background);
-  --logo-wave: light-dark(#c18652, #ffeed9);
-  --logo-wave-far: light-dark(#e9c5a2, rgb(255 238 217 / 0.5));
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .packet {
+@media (max-width: 40rem) {
+  .docs-prose thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .docs-prose :where(table, tbody, tr, td) {
+    display: block;
+  }
+  .docs-prose tbody {
+    border-top: 2px solid var(--foreground);
+  }
+  .docs-prose tbody tr {
+    padding-block: 0.9rem;
+  }
+  .docs-prose tbody td {
+    padding: 0;
+  }
+  .docs-prose tbody td:not(:first-child) {
+    margin-top: 0.35rem;
+  }
+  .docs-prose tbody td:not(:first-child)::before {
+    display: block;
+    margin-top: 0.6rem;
+    font-size: 0.8125rem;
+    line-height: 1.3;
+    color: var(--muted-foreground);
+    content: attr(data-label);
+  }
+  .docs-prose tr > td:nth-child(2):last-child::before {
     display: none;
   }
 }
 
-/* Hero "media stalled" effect: frozen frame with channel split and jitter. */
-@keyframes glitch-shift {
-  0%,
-  100% {
-    transform: translate(0, 0);
-    filter: none;
-  }
-  20% {
-    transform: translate(-6px, 2px);
-    filter: drop-shadow(4px 0 0 rgb(224 86 59 / 0.85)) drop-shadow(-4px 0 0 rgb(233 197 162 / 0.7));
-  }
-  40% {
-    transform: translate(5px, -3px);
-    filter: grayscale(0.6) contrast(1.3);
-  }
-  60% {
-    transform: translate(-3px, 0);
-    filter: drop-shadow(-5px 0 0 rgb(224 86 59 / 0.8));
-  }
-  80% {
-    transform: translate(2px, 3px);
-    filter: grayscale(1) brightness(0.7);
-  }
+/* Code fences from rehype-pretty-code. */
+.docs-prose figure[data-rehype-pretty-code-figure] {
+  position: relative;
+  margin: 1.5rem 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--code-bg);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
-.glitch {
-  animation: glitch-shift 0.45s steps(2, end) infinite;
+.docs-prose figure[data-rehype-pretty-code-figure] pre {
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-inline: 0;
 }
-.scanlines {
-  background: repeating-linear-gradient(to bottom, rgb(0 0 0 / 0.28) 0 2px, transparent 2px 5px);
-  mix-blend-mode: multiply;
+.docs-prose [data-rehype-pretty-code-title] {
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0.7rem 6rem 0.7rem 1.25rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--foreground);
 }
-@media (prefers-reduced-motion: reduce) {
-  .glitch {
-    animation: none;
-    filter: grayscale(1) brightness(0.7);
-  }
+
+/* Logo colours per surface (see components/logo.tsx). */
+.logo-field {
+  --logo-back: #ffb3c7;
+  --logo-front: #ffffff;
+  --logo-gap: var(--cobalt);
+  --logo-wave: #ffffff;
+  --logo-wave-far: #ffb3c7;
+}
+.logo-ink {
+  --logo-back: #ffb3c7;
+  --logo-front: #ffffff;
+  --logo-gap: var(--ink-field);
+  --logo-wave: #ffffff;
+  --logo-wave-far: #ffb3c7;
 }

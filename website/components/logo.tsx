@@ -9,7 +9,7 @@ export interface LogoMarkProps {
   /** Rendered size in pixels (square). */
   size?: number;
   /** Colour scheme of the surface the mark sits on. */
-  tone?: 'auto' | 'light' | 'dark';
+  tone?: 'field' | 'ink';
   /** Extra classes. */
   className?: string;
   /** Accessible name; omit when the mark sits next to visible text. */
@@ -19,9 +19,9 @@ export interface LogoMarkProps {
 /**
  * The Ixylor Persona mark: a speaking human profile with a second profile behind it. One
  * conversation, and another provider ready to carry it on. Colours come from the `logo-*`
- * classes in globals.css so the mark adapts to light, dark or automatic surfaces.
+ * classes in globals.css: one set for the cobalt field and one for the ink field.
  */
-export function LogoMark({ size = 32, tone = 'auto', className, title }: LogoMarkProps) {
+export function LogoMark({ size = 32, tone = 'field', className, title }: LogoMarkProps) {
   return (
     <svg
       viewBox="0 0 64 64"
@@ -65,19 +65,18 @@ export interface LogoProps extends Omit<LogoMarkProps, 'title'> {
   compact?: boolean;
 }
 
-/** Mark plus the "ixylor persona" wordmark set in Bricolage Grotesque. */
-export function Logo({ size = 34, tone = 'auto', className, compact = false }: LogoProps) {
+/** Mark plus the "ixylor persona" wordmark. */
+export function Logo({ size = 34, tone = 'field', className, compact = false }: LogoProps) {
   return (
     <span className={cn('inline-flex items-center gap-2', className)}>
       <LogoMark size={size} tone={tone} />
       <span
         className={cn(
-          'font-display text-[1.2rem] leading-none tracking-[-0.03em]',
+          'font-display whitespace-nowrap text-[1.3rem] leading-none tracking-[-0.03em]',
           compact && 'max-sm:sr-only',
         )}
       >
-        <span className="font-extrabold">ixylor</span>{' '}
-        <span className="font-medium opacity-75">persona</span>
+        <span className="font-black">ixylor</span> <span className="font-medium">persona</span>
       </span>
     </span>
   );

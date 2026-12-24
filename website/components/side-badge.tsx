@@ -1,18 +1,12 @@
-import { MonitorSmartphone, Server } from 'lucide-react';
+import { AppWindow, Server } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const sides = {
-  backend: {
-    icon: Server,
-    label: 'Backend',
-    detail: 'Python server · ixylor-persona',
-    frame: 'border-copper/50 bg-copper/10',
-  },
+  backend: { icon: Server, label: 'Backend', detail: 'Python server, ixylor-persona' },
   frontend: {
-    icon: MonitorSmartphone,
+    icon: AppWindow,
     label: 'Frontend',
-    detail: 'Browser app · @ixylor/persona, @ixylor/persona-react',
-    frame: 'border-ink/25 bg-ink/5 dark:border-skin/30 dark:bg-skin/5',
+    detail: 'Browser app, @ixylor/persona and @ixylor/persona-react',
   },
 } as const;
 
@@ -20,7 +14,7 @@ const sides = {
 export type Side = keyof typeof sides;
 
 /**
- * A badge saying where the code on a page or section runs, so backend and frontend
+ * A line saying where the code on a page or section runs, so backend and frontend
  * instructions are never confused. Pass both sides for pages that cover the whole flow.
  */
 export function SideBadge({
@@ -34,23 +28,19 @@ export function SideBadge({
 }) {
   const list: readonly Side[] = typeof side === 'string' ? [side] : side;
   return (
-    <p className={cn('my-4 flex flex-wrap gap-2', className)}>
+    <ul className={cn('not-prose my-5 space-y-1.5 text-[0.9375rem] leading-snug', className)}>
       {list.map((key) => {
-        const { icon: Icon, label, detail, frame } = sides[key];
+        const { icon: Icon, label, detail } = sides[key];
         return (
-          <span
-            key={key}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm',
-              frame,
-            )}
-          >
-            <Icon className="size-4 shrink-0 text-primary" aria-hidden="true" />
-            <span className="font-semibold">{label}</span>
-            <span className="text-muted-foreground">{detail}</span>
-          </span>
+          <li key={key} className="flex gap-2.5">
+            <Icon className="mt-0.5 size-4 shrink-0 text-link" aria-hidden="true" />
+            <span>
+              <strong className="font-bold">{label}</strong>{' '}
+              <span className="text-muted-foreground">{detail}</span>
+            </span>
+          </li>
         );
       })}
-    </p>
+    </ul>
   );
 }

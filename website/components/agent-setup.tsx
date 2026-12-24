@@ -1,11 +1,10 @@
 'use client';
 
+import { siClaudecode } from 'simple-icons';
 import { Check } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { siClaudecode } from 'simple-icons';
 import { OPENAI_PATH } from '@/components/logos';
 import { site } from '@/lib/site';
-import { cn } from '@/lib/utils';
 
 const prompt = `Read ${site.url}/llms.txt and set up Ixylor Persona in this project: a FastAPI backend and a Next.js frontend.`;
 
@@ -15,15 +14,8 @@ const agents = [
     label: 'Claude Code',
     command: `claude "${prompt}"`,
     path: siClaudecode.path,
-    color: `#${siClaudecode.hex}`,
   },
-  {
-    id: 'codex',
-    label: 'Codex',
-    command: `codex "${prompt}"`,
-    path: OPENAI_PATH,
-    color: undefined,
-  },
+  { id: 'codex', label: 'Codex', command: `codex "${prompt}"`, path: OPENAI_PATH },
 ] as const;
 
 /** One-click buttons that copy a setup command for a coding agent pointed at llms.txt. */
@@ -53,11 +45,16 @@ export function AgentSetup() {
   }
 
   return (
-    <div>
-      <p className="text-sm text-ink-muted">
-        Or let a coding agent do it: click to copy, then paste in your project folder.
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-4 border-t pt-8">
+      <p className="max-w-xl text-muted-foreground">
+        Or let a coding agent set it up. Copy the command and run it in your project folder. It
+        reads{' '}
+        <a href="/llms.txt" className="text-link">
+          llms.txt
+        </a>
+        .
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap gap-2 lg:ml-auto">
         {agents.map((agent) => (
           <button
             key={agent.id}
@@ -66,33 +63,18 @@ export function AgentSetup() {
             onClick={() => {
               void copy(agent.id, agent.command);
             }}
-            className={cn(
-              'inline-flex h-10 items-center gap-2 rounded-lg border border-ink-line px-4 text-sm font-semibold transition-colors hover:bg-ink-2',
-              copied === agent.id && 'border-copper',
-            )}
+            className="btn btn-line min-h-11 px-5"
           >
             {copied === agent.id ? (
-              <Check className="size-4 text-copper" aria-hidden="true" />
+              <Check className="size-4" aria-hidden="true" />
             ) : (
-              <svg
-                viewBox="0 0 24 24"
-                className="size-4"
-                fill={agent.color ?? 'currentColor'}
-                aria-hidden="true"
-              >
+              <svg viewBox="0 0 24 24" className="size-4" fill="currentColor" aria-hidden="true">
                 <path d={agent.path} />
               </svg>
             )}
-            {copied === agent.id ? 'Copied' : agent.label}
-            <span className="sr-only"> setup command</span>
+            {copied === agent.id ? 'Copied' : `Copy for ${agent.label}`}
           </button>
         ))}
-        <a
-          href="/llms.txt"
-          className="px-2 text-sm text-ink-muted underline underline-offset-4 hover:text-ink-text"
-        >
-          llms.txt
-        </a>
       </div>
       <p className="sr-only" aria-live="polite">
         {copied ? 'Setup command copied' : ''}

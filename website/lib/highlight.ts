@@ -1,4 +1,5 @@
 import { codeToHtml } from 'shiki';
+import { codeThemes } from '@/lib/code-themes';
 
 /** Languages the site highlights. */
 export type CodeLang = 'python' | 'tsx' | 'ts' | 'json' | 'sh' | 'dotenv' | 'yaml';
@@ -10,7 +11,7 @@ export type CodeLang = 'python' | 'tsx' | 'ts' | 'json' | 'sh' | 'dotenv' | 'yam
 export function highlight(code: string, lang: CodeLang): Promise<string> {
   return codeToHtml(code, {
     lang,
-    themes: { light: 'vitesse-light', dark: 'vitesse-dark' },
+    themes: codeThemes,
     defaultColor: false,
     transformers: [
       {
