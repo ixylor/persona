@@ -78,6 +78,14 @@ class StopUnconfirmedError(Exception):
     code = "stop_unconfirmed"
 
 
+class _IncompleteListingError(ValueError):
+    """The listing was incomplete, but the returned entries can still be reconciled."""
+
+    def __init__(self, provider: str, items: list[dict[str, object]]) -> None:
+        super().__init__(f"Incomplete {provider} listing")
+        self.items = items
+
+
 class ProviderAdapter(Protocol):
     """Server-side provider operations."""
 

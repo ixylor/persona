@@ -227,6 +227,35 @@ async def test_check_reports_missing_provider_env_and_unreachable_routes(
 
 
 @pytest.mark.usefixtures("deployment_env")
+@respx.mock
+async def test_check_can_verify_configured_brain_secret_without_starting_work(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("ANAM_LLM_ID", "llm")
+    respx.get(HEALTH).respond(json={"ok": True})
+    brain = respx.post(BRAIN).mock(
+        side_effect=[
+            httpx.Response(401, json={"detail": {"error": "unauthorized"}}),
+            httpx.Response(400, json={"error": "invalid_request"}),
+        ]
+    )
+    args = argparse.Namespace(
+        public_base_url=None,
+        prefix="/persona",
+        brain=False,
+        verify_brain_secret=True,
+    )
+    async with httpx.AsyncClient() as http:
+        assert await cli._check(args, http, resolve_host=_resolve_host) == 0
+    assert brain.call_count == 2
+    request = brain.calls.last.request
+    assert request.headers["Authorization"] == "Bearer brain-secret"
+    assert request.content == b"{}"
+    assert "brain-secret" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("deployment_env")
 @pytest.mark.parametrize("healthy", [True, False])
 @respx.mock
 async def test_check_brain_makes_one_azure_request(

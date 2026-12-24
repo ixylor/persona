@@ -48,6 +48,7 @@ function stream(options: MediaStreamConstraints): MediaStream {
 }
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.stubGlobal('MediaStream', ConformanceStream);
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
   ConformanceTrack.all.length = 0;
   getUserMedia = vi.fn(async (options: MediaStreamConstraints) => stream(options));
@@ -67,6 +68,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   expect(vi.getTimerCount()).toBe(0);
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 function client(): PersonaClient {

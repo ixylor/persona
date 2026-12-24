@@ -55,6 +55,8 @@ export class DeviceManager {
   private subscribers = 0;
   /** Bumped by stop(); acquisitions started under an older epoch are discarded. */
   private epoch = 0;
+  private cameraEpoch = 0;
+  private readonly previews = new Set<MediaStreamTrack>();
   /** Enumerate available browser devices. */
   async listDevices(): Promise<MediaDeviceInfo[]> {
     return mediaDevices().enumerateDevices();
@@ -65,6 +67,7 @@ export class DeviceManager {
     signal?: AbortSignal,
   ): Promise<MediaPermissions> {
     const epoch = this.epoch;
+    const cameraEpoch = options.video ? ++this.cameraEpoch : undefined;
     try {
       const browser = mediaDevices();
       if (typeof browser.getUserMedia !== 'function')
@@ -72,7 +75,7 @@ export class DeviceManager {
           'media_unsupported',
           'Microphone access requires HTTPS or localhost.',
         );
-      const next = this.current(epoch, await browser.getUserMedia(options), signal);
+      const next = this.current(epoch, await browser.getUserMedia(options), signal, cameraEpoch);
       if (!this.stream) this.stream = next;
       else {
         if (options.audio)
@@ -80,11 +83,7 @@ export class DeviceManager {
             this.stream?.removeTrack(track);
             track.stop();
           });
-        if (options.video)
-          this.stream.getVideoTracks().forEach((track) => {
-            this.stream?.removeTrack(track);
-            track.stop();
-          });
+        if (options.video) this.clearCameraTracks();
         next.getTracks().forEach((track) => this.stream?.addTrack(track));
       }
       return {
@@ -102,8 +101,18 @@ export class DeviceManager {
     }
   }
   /** Stop a stream that arrived after stop(); a released manager must not reopen devices. */
-  private current(epoch: number, stream: MediaStream, signal?: AbortSignal): MediaStream {
-    if (epoch === this.epoch && !signal?.aborted) return stream;
+  private current(
+    epoch: number,
+    stream: MediaStream,
+    signal?: AbortSignal,
+    cameraEpoch?: number,
+  ): MediaStream {
+    if (
+      epoch === this.epoch &&
+      !signal?.aborted &&
+      (cameraEpoch === undefined || cameraEpoch === this.cameraEpoch)
+    )
+      return stream;
     stream.getTracks().forEach((track) => {
       track.stop();
     });
@@ -147,17 +156,26 @@ export class DeviceManager {
   clone(): MediaStream {
     if (!this.stream)
       throw new PersonaError('mic_permission_denied', 'Microphone access is required');
-    return this.stream.clone();
+    return this.stream.getVideoTracks().length
+      ? new MediaStream(this.stream.getAudioTracks().map((track) => track.clone()))
+      : this.stream.clone();
   }
   /** Create a local camera preview stream. */
   getPreviewStream(): MediaStream | undefined {
-    const tracks = this.stream?.getVideoTracks();
-    return tracks?.length ? new MediaStream(tracks.map((track) => track.clone())) : undefined;
+    const tracks = this.stream?.getVideoTracks().filter((track) => track.readyState !== 'ended');
+    if (!tracks?.length) return undefined;
+    for (const old of this.previews) {
+      if (old.readyState === 'ended') this.previews.delete(old);
+    }
+    const clones = tracks.map((track) => track.clone());
+    for (const clone of clones) this.previews.add(clone);
+    return new MediaStream(clones);
   }
   /** Request a local camera track while retaining the current microphone. */
   async requestCamera(id?: string, replace = false): Promise<void> {
-    if (this.stream?.getVideoTracks().length && !replace) return;
+    if (liveCamera(this.stream) && !replace) return;
     const epoch = this.epoch;
+    const cameraEpoch = ++this.cameraEpoch;
     let camera: MediaStream;
     try {
       camera = await mediaDevices().getUserMedia({
@@ -173,19 +191,22 @@ export class DeviceManager {
         cause,
       );
     }
-    this.current(epoch, camera);
+    this.current(epoch, camera, undefined, cameraEpoch);
     if (!this.stream) {
       this.stream = camera;
       return;
     }
-    this.stream.getVideoTracks().forEach((track) => {
-      this.stream?.removeTrack(track);
-      track.stop();
-    });
+    this.clearCameraTracks();
     camera.getVideoTracks().forEach((track) => this.stream?.addTrack(track));
   }
   /** Stop the SDK-owned camera tracks. */
   stopCamera(): void {
+    ++this.cameraEpoch;
+    this.clearCameraTracks();
+  }
+  private clearCameraTracks(): void {
+    for (const track of this.previews) track.stop();
+    this.previews.clear();
     this.stream?.getVideoTracks().forEach((track) => {
       this.stream?.removeTrack(track);
       track.stop();
@@ -215,6 +236,7 @@ export class DeviceManager {
    */
   stop(): void {
     this.epoch++;
+    this.stopCamera();
     this.stream?.getTracks().forEach((track) => {
       track.stop();
     });

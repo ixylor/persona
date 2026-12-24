@@ -57,7 +57,7 @@ def provider(request: pytest.FixtureRequest) -> Iterator[tuple[str, ProviderAdap
                 "https://api.anam.ai/v1/sessions/3f2b8c1e-0d4a-4c7e-9a51-2b6f0e8d7c19/transcript"
             ).mock(return_value=httpx.Response(404))
             respx.get("https://api.anam.ai/v1/sessions").mock(
-                return_value=httpx.Response(200, json={"data": [], "meta": {}})
+                return_value=httpx.Response(200, json={"data": [], "meta": {"next": None}})
             )
             persona.failover.order = ["anam"]
         elif kind == "tavus":

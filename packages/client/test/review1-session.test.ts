@@ -480,7 +480,7 @@ describe('transcript order across attempts (M2)', () => {
     store.upsert({ ...base, id: 'anam:1', text: 'first', provider: 'anam' }, 1);
     store.upsert({ ...base, id: 'tavus:2', text: 'third', provider: 'tavus', seq: 5 }, 2);
     store.upsert({ ...base, id: 'tavus:1', text: 'second', provider: 'tavus', seq: 1 }, 2);
-    store.upsert({ ...base, id: 'anam:1', text: 'first, revised', provider: 'anam' }, 3);
+    store.upsert({ ...base, id: 'anam:1', text: 'first, revised', provider: 'anam' }, 1);
     expect(store.all().map((turn) => turn.text)).toEqual(['first, revised', 'second', 'third']);
   });
 
@@ -509,4 +509,37 @@ describe('transcript order across attempts (M2)', () => {
     expect(session.getTranscript().map((turn) => turn.text)).toEqual(['hello', 'hi']);
     await session.end();
   });
+});
+
+it('ignores a replaced adapter after its stop times out but still registers a late provider ID', async () => {
+  const old = new FakeAdapter();
+  const replacement = new FakeAdapter();
+  const instance = client(old, replacement);
+  const session = await instance.connect({ persona: 'coach' });
+  const stop = old.stop.bind(old);
+  const delayed = deferred<undefined>();
+  old.stop = () => delayed.promise.then(stop);
+  const switching = session.switchProvider('tavus');
+  await vi.advanceTimersByTimeAsync(3000);
+  await switching;
+  const speaking = vi.fn();
+  session.on('speaking', speaking);
+  old.emit('transcript', {
+    id: 'late',
+    role: 'assistant',
+    text: 'stale',
+    final: true,
+    interrupted: false,
+    provider: 'anam',
+  });
+  old.emit('speaking', { role: 'assistant', speaking: true });
+  old.emit('autoplayBlocked', undefined);
+  old.emit('providerSessionId', 'late-provider-id');
+  expect(session.getState()).toBe('live');
+  expect(session.getTranscript()).toEqual([]);
+  expect(speaking).not.toHaveBeenCalled();
+  expect(calls('/provider-session')).toHaveLength(1);
+  delayed.resolve(undefined);
+  await delayed.promise;
+  await session.end();
 });

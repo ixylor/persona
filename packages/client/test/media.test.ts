@@ -105,6 +105,7 @@ describe('DeviceManager', () => {
     const provider = manager.clone();
     const preview = manager.getPreviewStream();
     expect(provider).not.toBe(original);
+    expect(provider.getVideoTracks()).toHaveLength(0);
     expect(preview?.getAudioTracks()).toHaveLength(0);
     expect(preview?.getVideoTracks()).toHaveLength(1);
     provider.getTracks().forEach((track) => {
@@ -165,6 +166,25 @@ describe('DeviceManager', () => {
     });
     manager.stopCamera();
     expect(manager.getStream()?.getVideoTracks()).toHaveLength(0);
+  });
+
+  it('stops preview clones and cancels pending camera replacement on Camera Off', async () => {
+    getUserMedia.mockResolvedValueOnce(media([new ConformanceTrack('video')]));
+    await manager.requestCamera();
+    const preview = manager.getPreviewStream();
+    let finish: (stream: MediaStream) => void = () => undefined;
+    getUserMedia.mockReturnValueOnce(
+      new Promise<MediaStream>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = manager.requestCamera('other', true).catch((error: unknown) => error);
+    manager.stopCamera();
+    const late = new ConformanceTrack('video');
+    finish(media([late]));
+    await pending;
+    expect(preview?.getVideoTracks()[0]?.readyState).toBe('ended');
+    expect(late.stopped).toBe(true);
   });
   it('surfaces camera permission errors', async () => {
     getUserMedia.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));

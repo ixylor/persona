@@ -277,6 +277,7 @@ async def test_idle_deadline_ignores_time_spent_waiting_for_the_subscriber():
     from ixylor_persona import BrainContext
     from ixylor_persona._hooks import _HookDispatcher
     from ixylor_persona.brain import _Generation
+    from ixylor_persona.models import Attempt, Session
     from ixylor_persona.store import InMemoryStore
 
     async def brain(ctx):
@@ -285,18 +286,22 @@ async def test_idle_deadline_ignores_time_spent_waiting_for_the_subscriber():
 
     persona = load_personas(FIXTURES)[0]
     ctx = BrainContext(persona, "ps_" + "a" * 26, [], {}, "anam")
+    attempt = Attempt("anam")
+    store = InMemoryStore()
+    await store.create(Session(ctx.session_id, persona, "anam", attempts=[attempt]))
     generation = _Generation(
         context=ctx,
         user_text="hi",
         user_turn=None,
         attempt=1,
         brain=brain,
-        store=InMemoryStore(),
+        store=store,
         on_transcript=None,
         on_event=None,
         created=0.0,
         hooks=_HookDispatcher(),
         idle_timeout_seconds=0.02,
+        attempt_key=attempt.key,
     )
     generation.ensure_started(lambda _: None)
     while not generation.done:

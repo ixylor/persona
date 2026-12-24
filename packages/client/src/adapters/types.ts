@@ -42,6 +42,10 @@ export interface AdapterContext {
 /** Provider adapter contract, including explicit cleanup. */
 export interface ClientAdapter {
   readonly events: Emitter<AdapterEvents>;
+  /** Provider signal used as a proxy for the start of playback. */
+  readonly speechOnsetSource?: 'anam_message_stream' | 'tavus_speech_event';
+  /** Observe when this adapter starts or stops sending the local camera track. */
+  onCameraSharing?(callback: (shared: boolean) => void): () => void;
   /**
    * True when the provider reports a sent user message back as a user transcript (Tavus);
    * only then is a matching transcript dropped as an echo. Default false.

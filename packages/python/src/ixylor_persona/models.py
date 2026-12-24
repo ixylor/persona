@@ -39,6 +39,7 @@ class TranscriptTurn:
     it: Anam ``timestamp``, ``speaking_duration_seconds``, ``was_interrupted``; Tavus
     ``timestamp``, ``seconds_from_start``, ``duration``, ``inference_id``. Never part of
     the brain history."""
+    _delivery_id: str | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -72,6 +73,7 @@ class PendingCommit:
     expires_at: datetime
     received_at: datetime | None = None
     """When the server recorded the commit (for ``commit_to_brain_ms``)."""
+    attempt_key: str | None = None
 
 
 @dataclass
@@ -103,6 +105,7 @@ class Session:
     auth: dict[str, object] | None = field(default=None, repr=False)
     manual_switches: int = 0
     """Manual switch requests admitted after validation, including failed provider starts."""
+    _failover_request: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
 
     def attempt_key(self) -> str | None:
         """Key of the newest attempt (the one being started), for its provider marker."""

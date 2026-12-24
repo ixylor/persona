@@ -9,6 +9,8 @@ export interface TranscriptEvent {
   interrupted: boolean;
   provider: ProviderName;
   seq?: number;
+  /** Provider attempt number when received through a session. */
+  attempt?: number;
 }
 interface StoredTurn {
   turn: TranscriptEvent;
@@ -23,9 +25,15 @@ interface StoredTurn {
 export class TranscriptStore {
   private turns = new Map<string, StoredTurn>();
   private inserted = 0;
+  /** Reserve ordering before an asynchronous send, and insert only once it succeeds. */
+  reserve(turn: TranscriptEvent, attempt: number): () => boolean {
+    const order = this.inserted++;
+    return () => this.upsert(turn, attempt, order);
+  }
   /** Insert a turn or replace its latest partial; returns whether it changed. */
-  upsert(turn: TranscriptEvent, attempt = 0): boolean {
-    const stored = this.turns.get(turn.id);
+  upsert(turn: TranscriptEvent, attempt = 0, order?: number): boolean {
+    const key = JSON.stringify([attempt, turn.provider, turn.id]);
+    const stored = this.turns.get(key);
     const previous = stored?.turn;
     if (previous?.final && !turn.final) return false;
     if (previous && previous.seq !== undefined && turn.seq !== undefined && turn.seq < previous.seq)
@@ -37,10 +45,10 @@ export class TranscriptStore {
       previous.interrupted === turn.interrupted
     )
       return false;
-    this.turns.set(turn.id, {
+    this.turns.set(key, {
       turn,
       attempt: stored?.attempt ?? attempt,
-      order: stored?.order ?? this.inserted++,
+      order: stored?.order ?? order ?? this.inserted++,
     });
     return true;
   }

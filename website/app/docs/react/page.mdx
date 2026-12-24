@@ -85,7 +85,7 @@ Set `camera` to match the persona's camera policy on the server (`persona.camera
 
 ## Theme and accessibility
 
-Apply `data-theme="dark"` to an ancestor for the built-in dark palette. Override `--psdk-accent`, `--psdk-bg`, `--psdk-fg`, `--psdk-surface`, `--psdk-radius` and `--psdk-font` on the room root with your own class.
+Apply `data-theme="dark"` to an ancestor for the built-in dark palette. Override `--psdk-accent`, `--psdk-accent-fg`, `--psdk-bg`, `--psdk-fg`, `--psdk-surface`, `--psdk-radius` and `--psdk-font` on the room root with your own class.
 
 ```tsx title="Use the dark room palette"
 'use client';
@@ -105,3 +105,5 @@ export function Room() {
 ```
 
 The room uses labelled buttons and device controls, visible keyboard focus and a polite live transcript log. When building a custom talk control, spread `buttonProps` onto a button and keep the keyboard shortcuts and feedback described in [Push to talk](/docs/push-to-talk).
+
+The room offers Cancel during setup and a Devices menu during the call. Camera status distinguishes the local preview from sharing with the avatar. Setting only `--psdk-accent` keeps the primary button text white.

@@ -381,10 +381,10 @@ async def test_unregistered_attempts_trigger_a_bounded_provider_listing() -> Non
     async with http(app) as c:
         sid = str((await create(c))["session_id"])
         await c.post(f"/persona/sessions/{sid}/end")
-    await server._sweep_heartbeats()
-    await server._sweep_heartbeats()  # within 30 s: no second listing
+    await server._discover_unbound()
+    await server._discover_unbound()  # within 30 s: no second listing
     clock.now += timedelta(seconds=31)
-    await server._sweep_heartbeats()
+    await server._discover_unbound()
     assert calls == 2
 
 

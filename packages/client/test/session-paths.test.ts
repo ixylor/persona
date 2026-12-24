@@ -24,7 +24,8 @@ const grant: SessionGrant = {
   },
 };
 let track: ConformanceTrack;
-let request: ReturnType<typeof vi.fn>;
+type FetchMock = (url: string, init?: RequestInit) => Promise<Response>;
+let request: ReturnType<typeof vi.fn<FetchMock>>;
 let logger: Logger & {
   debug: ReturnType<typeof vi.fn<(message: string, context?: Record<string, unknown>) => void>>;
   info: ReturnType<typeof vi.fn<(message: string, context?: Record<string, unknown>) => void>>;
@@ -91,6 +92,188 @@ async function connect(options?: {
 }
 
 describe('session recovery and cleanup paths', () => {
+  it('starts the adapter only once for repeated session.connect calls', async () => {
+    const start = vi.spyOn(adapter, 'start');
+    const current = await connect();
+    await Promise.all([current.connect(), current.connect()]);
+    expect(start).toHaveBeenCalledOnce();
+  });
+  it('sends the expected attempt and keeps the adapter on a stale manual switch', async () => {
+    const normal = request.getMockImplementation();
+    request.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/failover'))
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: { error: 'stale_attempt' } }), { status: 409 }),
+        );
+      return normal?.(url, init) ?? Promise.reject(new Error(url));
+    });
+    const current = await connect();
+    await expect(current.switchProvider('tavus')).rejects.toMatchObject({ status: 409 });
+    const call = request.mock.calls.find(([url]) => url.endsWith('/failover'));
+    expect(call?.[1]?.body).toContain('"expected_attempt":1');
+    expect(current.getState()).toBe('live');
+    expect(adapter.calls).not.toContain('stop');
+  });
+  it.each(['budget_exceeded', 'providers_failed'])(
+    'does not stay live when a manual switch fails after the old provider stopped (%s)',
+    async (code) => {
+      const normal = request.getMockImplementation();
+      request.mockImplementation((url: string, init?: RequestInit) =>
+        url.endsWith('/failover')
+          ? Promise.resolve(
+              new Response(JSON.stringify({ detail: { error: code } }), { status: 429 }),
+            )
+          : (normal?.(url, init) ?? Promise.reject(new Error(url))),
+      );
+      const current = await connect();
+      await current.switchProvider('tavus');
+      expect(current.getState()).toBe('error');
+      expect(adapter.calls).toContain('stop');
+      expect(track.stopped).toBe(true);
+    },
+  );
+  it('ignores a wrong visitor clock when enforcing the session limit', async () => {
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify(
+            url.endsWith('/sessions')
+              ? { ...grant, max_session_seconds: 60, deadline_at: '2020-01-01T00:00:00Z' }
+              : turnAnswer(init),
+          ),
+        ),
+      ),
+    );
+    const current = await connect();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(current.getState()).toBe('live');
+  });
+  it.each([401, 404, 410])('releases the local session on heartbeat HTTP %i', async (status) => {
+    const normal = request.getMockImplementation();
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/heartbeat')
+        ? Promise.resolve(new Response(null, { status }))
+        : (normal?.(url, init) ?? Promise.reject(new Error(url))),
+    );
+    const current = await connect();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(current.getState()).toBe('ended');
+    expect(track.stopped).toBe(true);
+  });
+  it('sends End promptly and still beacons on page close before confirmation', async () => {
+    const normal = request.getMockImplementation();
+    let resolveEnd: (value: Response) => void = () => undefined;
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/end')
+        ? new Promise<Response>((resolve) => {
+            resolveEnd = resolve;
+          })
+        : (normal?.(url, init) ?? Promise.reject(new Error(url))),
+    );
+    const beacon = vi.fn(() => true);
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { sendBeacon: beacon }));
+    const current = await connect();
+    const ending = current.end();
+    const sent = request.mock.calls.some(([url]) => url.endsWith('/end'));
+    window.dispatchEvent(new Event('pagehide'));
+    await vi.advanceTimersByTimeAsync(0);
+    resolveEnd(new Response(null, { status: 204 }));
+    await ending;
+    expect(sent).toBe(true);
+    expect(beacon).toHaveBeenCalledOnce();
+  });
+  it('starts audio playback within the gesture and ignores rejection after End', async () => {
+    const container = document.createElement('div');
+    const current = await connect({ container });
+    const video = container.querySelector('video');
+    const audio = container.querySelector('audio');
+    if (!video || !audio) throw new Error('Missing media elements');
+    let rejectPlay: (cause: Error) => void = () => undefined;
+    video.play = () =>
+      new Promise((_resolve, reject) => {
+        rejectPlay = reject;
+      });
+    audio.srcObject = new ConformanceStream() as unknown as MediaStream;
+    const play = vi.fn(() => Promise.resolve());
+    audio.play = play;
+    const resumed = current.resumeAudio();
+    const audioStarted = play.mock.calls.length === 1;
+    await current.end();
+    rejectPlay(new Error('blocked'));
+    await resumed;
+    expect(audioStarted).toBe(true);
+    expect(current.getState()).toBe('ended');
+  });
+
+  it('expires at the grant deadline even when the heartbeat request hangs', async () => {
+    request.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/heartbeat')) return new Promise<Response>(() => undefined);
+      const body = url.endsWith('/sessions')
+        ? { ...grant, max_session_seconds: 12, deadline_at: '2020-01-01T00:00:00Z' }
+        : turnAnswer(init);
+      return Promise.resolve(new Response(JSON.stringify(body)));
+    });
+    const current = await connect();
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(current.getState()).toBe('ended');
+    expect(track.stopped).toBe(true);
+  });
+  it('keeps push to talk muted until a differing grant mode is confirmed', async () => {
+    const normal = request.getMockImplementation();
+    let confirm: (response: Response) => void = () => undefined;
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/turn')
+        ? new Promise<Response>((resolve) => {
+            confirm = resolve;
+          })
+        : (normal?.(url, init) ?? Promise.reject(new Error(url))),
+    );
+    const client = new PersonaClient({
+      baseUrl: '/persona',
+      fetch: request as unknown as typeof fetch,
+      adapterFactories: { anam: () => adapter },
+    });
+    session = await client.connect({ persona: 'coach', inputMode: 'push_to_talk' });
+    expect(session.pushToTalk(true)).toBe(false);
+    confirm(new Response(JSON.stringify({ ok: true, mode: 'push_to_talk' })));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.pushToTalk(true)).toBe(true);
+  });
+  it('removes media elements after terminal startup failure', async () => {
+    const container = document.createElement('div');
+    vi.spyOn(adapter, 'start').mockRejectedValue(new Error('startup failed'));
+    const current = await connect({ container });
+    expect(current.getState()).toBe('error');
+    expect(container.querySelector('audio, video')).toBeNull();
+  });
+  it('suspends frame-stall detection in the background and resets it on return', async () => {
+    const current = await connect();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(current.getState()).toBe('live');
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(current.getState()).toBe('live');
+    hidden.mockRestore();
+  });
+
+  it('aborts a hanging session creation and releases the microphone', async () => {
+    let signal: AbortSignal | null | undefined;
+    request.mockImplementation((_url: string, init?: RequestInit) => {
+      signal = init?.signal;
+      return new Promise<Response>(() => undefined);
+    });
+    const client = new PersonaClient({
+      baseUrl: '/persona',
+      fetch: request as unknown as typeof fetch,
+    });
+    const pending = client.connect({ persona: 'coach' }).catch((cause: unknown) => cause);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(signal?.aborted).toBe(true);
+    expect(track.stopped).toBe(true);
+    expect(await pending).toMatchObject({ code: 'connect_timeout' });
+  });
   it('exposes owned and avatar streams and dispatches interruption controls', async () => {
     const container = document.createElement('div');
     const current = await connect({ container });
@@ -168,7 +351,7 @@ describe('session recovery and cleanup paths', () => {
     );
   }
   function providerSessionCalls(): number {
-    return request.mock.calls.filter(([url]) => String(url).endsWith('/provider-session')).length;
+    return request.mock.calls.filter(([url]) => url.endsWith('/provider-session')).length;
   }
   it('retries a transient provider-session report with bounded backoff, call stays live', async () => {
     respondToProviderSession(503);
@@ -200,17 +383,15 @@ describe('session recovery and cleanup paths', () => {
     });
     window.dispatchEvent(new Event('pagehide'));
     expect(track.stopped).toBe(true); // media released synchronously
-    const end = request.mock.calls.find((call) => String(call[0]).endsWith('/end'));
+    const end = request.mock.calls.find((call) => call[0].endsWith('/end'));
     expect(end?.[1]).toMatchObject({ keepalive: true });
-    expect(authOf(end?.[1] as RequestInit | undefined)).toBe('Bearer session-token-fixture');
+    expect(authOf(end?.[1])).toBe('Bearer session-token-fixture');
     await vi.advanceTimersByTimeAsync(30000);
     expect(current.getState()).toBe('ended');
     expect(adapter.calls).toContain('stop');
-    expect(
-      request.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
-    ).toHaveLength(0);
+    expect(request.mock.calls.filter((call) => call[0].endsWith('/heartbeat'))).toHaveLength(0);
     await current.end(); // idempotent: no second /end
-    expect(request.mock.calls.filter((call) => String(call[0]).endsWith('/end'))).toHaveLength(1);
+    expect(request.mock.calls.filter((call) => call[0].endsWith('/end'))).toHaveLength(1);
   });
   it('logs and surfaces a failed keepalive end after a refused beacon', async () => {
     const current = await connect();
@@ -218,7 +399,7 @@ describe('session recovery and cleanup paths', () => {
     request.mockImplementation((url: string) =>
       url.endsWith('/end')
         ? Promise.reject(new TypeError('offline'))
-        : Promise.resolve({ ok: true, status: 204 }),
+        : Promise.resolve(new Response(null, { status: 204 })),
     );
     const codes: string[] = [];
     current.on('error', (error) => codes.push(error.code));
@@ -236,8 +417,8 @@ describe('session recovery and cleanup paths', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await current.end();
     const routes = request.mock.calls
-      .filter((call) => !String(call[0]).endsWith('/sessions'))
-      .map((call) => [String(call[0]).split('/').pop(), authOf(call[1] as RequestInit)]);
+      .filter((call) => !call[0].endsWith('/sessions'))
+      .map((call) => [call[0].split('/').pop(), authOf(call[1])]);
     expect(routes).toEqual([
       ['turn', 'Bearer session-token-fixture'],
       ['provider-session', 'Bearer session-token-fixture'],

@@ -255,7 +255,10 @@ describe('PersonaClient', () => {
     const session = await connecting;
     await session.end();
 
-    expect(createSession).toHaveBeenCalledWith({ inputMode: 'push_to_talk' });
+    expect(createSession).toHaveBeenCalledWith(
+      { inputMode: 'push_to_talk' },
+      expect.any(AbortSignal),
+    );
     expect(initial).toMatchObject({ inputMode: 'push_to_talk', micMuted: true });
   });
 
@@ -742,8 +745,8 @@ describe('PersonaClient', () => {
     const session = await instance.connect({ persona: 'coach' });
     const errors: string[] = [];
     session.on('error', (error) => errors.push(error.code));
-    await session.switchProvider();
-    expect(session.getState()).toBe('error');
+    await expect(session.switchProvider()).rejects.toMatchObject({ code: 'no_provider_left' });
+    expect(session.getState()).toBe('live');
     expect(errors).toContain('no_provider_left');
     await session.end();
   });

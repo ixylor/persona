@@ -43,8 +43,8 @@ export interface TurnDeps {
   post(body: TurnRequest, signal: AbortSignal): Promise<unknown>;
   /** Hand the committed text to the active provider as one user message. */
   deliver(text: string): Promise<void> | void;
-  /** Record the committed text as the single user transcript entry of this turn. */
-  record(text: string, turnId: string): void;
+  /** Reserve transcript ordering and return the action that records a successful send. */
+  record(text: string, turnId: string): (() => void) | undefined;
   emitTurn(event: TurnEvent): void;
   emitError(error: PersonaError): void;
   /** True while a provider is live and can take a user message now. */
@@ -178,12 +178,21 @@ export class TurnController {
   constructor(
     private readonly deps: TurnDeps,
     mode: InputMode,
+    serverMode = mode,
   ) {
     this.mode = mode;
-    // The session was created with this mode, so the server already applies it.
-    this.serverMode = mode;
+    this.serverMode = serverMode;
+    this.transitioning = mode !== serverMode;
     this.hash = deps.hash ?? sha256Hex;
     this.newId = deps.newId ?? randomId;
+  }
+  /** Initialize the turn gate from the active grant. */
+  applyGrantMode(mode: InputMode): void {
+    ++this.modeVersion;
+    if (this.modeRetry !== undefined) this.deps.clock.clearTimeout(this.modeRetry);
+    this.modeRetry = undefined;
+    this.serverMode = mode;
+    this.transitioning = this.mode !== mode;
   }
   /** True while a mode change is not yet confirmed by the server (the mic stays muted). */
   isTransitioning(): boolean {
@@ -218,16 +227,23 @@ export class TurnController {
     this.transitioning = true;
     this.deps.modeChanged?.();
     if (this.turn) this.finish(this.turn);
-    return this.syncMode();
+    return this.syncMode(true);
   }
   /** Tell the server the current input mode (after connect and after every failover). */
-  syncMode(): Promise<void> {
+  syncMode(finishOldHold = false): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const version = ++this.modeVersion;
     if (this.modeRetry) this.deps.clock.clearTimeout(this.modeRetry);
     this.modeRetry = undefined;
     const mode = this.mode;
-    return this.chain(() => this.sendMode(mode, version, 0));
+    return this.chain(async () => {
+      if (finishOldHold && this.serverMode === 'push_to_talk' && this.queue.length) {
+        // Startup will sync again when it can finish the old hold on a live adapter.
+        if (!(this.deps.isReady?.() ?? true)) return;
+        await this.deliverQueued(true);
+      }
+      await this.sendMode(mode, version, 0);
+    });
   }
   private async sendMode(mode: InputMode, version: number, attempt: number): Promise<void> {
     if (this.disposed || version !== this.modeVersion) return;
@@ -500,17 +516,17 @@ export class TurnController {
     this.ops = next;
     return next;
   }
-  private ready(): boolean {
+  private ready(finishOldHold: boolean): boolean {
     return (
       !this.disposed &&
-      !this.transitioning &&
-      this.turn?.phase !== 'holding' &&
+      (!this.transitioning || finishOldHold) &&
+      !this.turn &&
       (this.deps.isReady?.() ?? true)
     );
   }
   /** Deliver queued turns in order while a provider is live and no hold is on. */
-  private async deliverQueued(): Promise<void> {
-    while (this.queue.length && this.ready()) {
+  private async deliverQueued(finishOldHold = false): Promise<void> {
+    while (this.queue.length && this.ready(finishOldHold)) {
       const item = this.queue.shift();
       if (item) await this.deliverOne(item);
     }
@@ -531,9 +547,12 @@ export class TurnController {
     }
     let commitRtt = 0;
     if (commit) {
+      let requested = false;
       try {
         const sha = await this.hash(item.text);
         const sent = this.deps.clock.now();
+        if (this.isDisposed()) return;
+        requested = true;
         const applied = await this.request({
           action: 'commit',
           turn_id: item.id,
@@ -543,6 +562,7 @@ export class TurnController {
         if (applied !== undefined && applied !== 'push_to_talk')
           throw new PersonaError('turn_mode_mismatch', `Server applied ${applied}`);
       } catch (cause) {
+        if (requested && !this.isDisposed()) this.withdraw(item.id);
         this.fail(item, 'turn_commit_failed', 'Could not commit the turn', cause);
         return;
       }
@@ -565,20 +585,23 @@ export class TurnController {
       // A new hold began, or the provider went away, while committing: do not send now.
       if (commit) this.withdraw(item.id);
       if (hold) this.carry(hold, item);
-      else this.queue.unshift(item);
+      else this.queue.unshift(commit ? { ...item, id: this.newId() } : item);
       return;
     }
-    this.deps.record(item.text, item.id);
+    const record = this.deps.record(item.text, item.id);
+    const echo = { text: item.text, at: this.deps.clock.now() };
+    if (this.deps.echoes?.() ?? true) this.recent.push(echo);
     try {
       await this.deps.deliver(item.text);
     } catch (cause) {
       if (commit) this.withdraw(item.id);
+      const echoIndex = this.recent.indexOf(echo);
+      if (echoIndex !== -1) this.recent.splice(echoIndex, 1);
       this.fail(item, 'turn_send_failed', 'Could not send the turn to the avatar', cause);
       return;
     }
     if (this.isDisposed()) return;
-    if (this.deps.echoes?.() ?? true)
-      this.recent.push({ text: item.text, at: this.deps.clock.now() });
+    record?.();
     this.deps.delivered?.(item.id, item.releasedAt);
     this.deps.emitTurn({ state: 'committed', turn_id: item.id, text: item.text, timing });
   }

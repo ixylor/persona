@@ -35,12 +35,24 @@ type Provider = ProviderName;
 type Failover = SessionEvents['failover'];
 type Speaking = SessionEvents['speaking'];
 type Listener<T> = (value: T) => void;
+/** Run an application callback; its error is reported but never interrupts the session. */
+function callObserver<T>(callback: Listener<T> | undefined, value: T): void {
+  try {
+    callback?.(value);
+  } catch (cause) {
+    console.error('Persona callback failed', cause);
+  }
+}
+/** Read again after an `await`, when the signal may have been aborted meanwhile. */
+function isAborted(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
 /** Session options known before connecting. */
 export interface ConnectOptions {
   /** Grant fetched after calling `prepareMicrophone`. */
   grant?: unknown;
   /** Request a customer grant after microphone pre-flight. Return the fetch Response or decoded JSON. */
-  createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
+  createSession?: (options: { inputMode?: InputMode }, signal?: AbortSignal) => Promise<unknown>;
   /** Input mode from the first moment (a push-to-talk mic never opens before a hold). */
   inputMode?: InputMode;
   /** Devices chosen before connecting; empty ids mean the browser default. */
@@ -177,7 +189,7 @@ export function PersonaProvider({
     setState(next);
     if (reportedState.current === next) return;
     reportedState.current = next;
-    listeners.current.state.forEach((fn) => fn(next));
+    listeners.current.state.forEach((fn) => callObserver(fn, next));
   }, []);
   const connect = useCallback(
     async (
@@ -202,10 +214,10 @@ export function PersonaProvider({
       setProvider(null);
       setBrainMode(null);
       setStartedAt(Date.now());
-      emitState(settings.grant === undefined ? 'requesting_permissions' : 'connecting');
       connecting.current?.abort();
       const controller = new AbortController();
       connecting.current = controller;
+      const hasSession = (): boolean => current.current !== null;
       /** True while `next` is this provider's current session (not replaced or cancelled). */
       const isCurrent = (next: PersonaSession): boolean =>
         current.current === next && !controller.signal.aborted;
@@ -243,35 +255,40 @@ export function PersonaProvider({
         next.on('transcript', (value) => {
           if (!isCurrent(next)) return;
           setTranscript(next.getTranscript());
-          listeners.current.transcript.forEach((fn) => fn(value));
+          listeners.current.transcript.forEach((fn) => callObserver(fn, value));
         });
         next.on('speaking', (value) => {
           if (!isCurrent(next)) return;
           if (value.role === 'assistant') setSpeaking(value.speaking);
-          listeners.current.speaking.forEach((fn) => fn(value));
+          listeners.current.speaking.forEach((fn) => callObserver(fn, value));
         });
         next.on('failover', (value) => {
           if (!isCurrent(next)) return;
           setFailover(value);
           setBrainMode(next.getBrainMode());
-          listeners.current.failover.forEach((fn) => fn(value));
+          listeners.current.failover.forEach((fn) => callObserver(fn, value));
         });
         next.on('error', (value) => {
           if (!isCurrent(next)) return;
           reported.add(value);
           setError(value);
-          listeners.current.error.forEach((fn) => fn(value));
+          listeners.current.error.forEach((fn) => callObserver(fn, value));
         });
       };
       try {
-        if (previous) await previous.end();
-        if (controller.signal.aborted) return;
+        const ending = previous?.end().catch(() => {
+          console.warn('Could not confirm the previous persona session ended');
+        });
+        emitState(settings.grant === undefined ? 'requesting_permissions' : 'connecting');
+        await ending;
+        if (isAborted(controller.signal)) return;
         const devices = chosenDevices(settings.devices);
         if (settings.grant === undefined) {
           await owned.prepareMicrophone({ deviceId: devices?.mic, signal: controller.signal });
           if (settings.camera === 'required')
             await owned.prepareCamera({ deviceId: devices?.camera, signal: controller.signal });
         }
+        if (isAborted(controller.signal)) return;
         emitState('connecting');
         const next = await owned.connect({
           persona: settings.persona,
@@ -285,6 +302,7 @@ export function PersonaProvider({
           camera: settings.camera,
           onSession: attach,
         });
+        if (isAborted(controller.signal)) return;
         setTranscript(next.getTranscript());
         // The session failed during startup without reporting an error event itself.
         if (next.getState() === 'error' && reported.size === 0)
@@ -293,23 +311,20 @@ export function PersonaProvider({
           );
         emitState(next.getState());
       } catch (cause) {
-        if (connecting.current === controller) {
-          // No session holds the devices: a mic or camera opened before connecting (level
-          // test, preview) must not stay on after a failed or cancelled start.
-          owned.devices.stop();
-        }
         if (controller.signal.aborted) {
           // Cancelled by end() or unmount (not an error); a newer connect owns the state.
           if (connecting.current === controller) emitState('ended');
           return;
         }
+        if (connecting.current === controller && !hasSession()) owned.devices.stop();
         const failure =
           cause instanceof PersonaError
             ? cause
             : new PersonaError('connect_error', 'Could not connect', undefined, cause);
         setError(failure);
         // Already delivered through the session's own `error` event: do not repeat it.
-        if (!reported.has(failure)) listeners.current.error.forEach((fn) => fn(failure));
+        if (!reported.has(failure))
+          listeners.current.error.forEach((fn) => callObserver(fn, failure));
         emitState('error');
       } finally {
         if (connecting.current === controller) connecting.current = null;
@@ -318,26 +333,28 @@ export function PersonaProvider({
     [owned, emitState],
   );
   const end = useCallback(async () => {
-    connecting.current?.abort();
-    if (!current.current) {
+    const pending = connecting.current;
+    pending?.abort();
+    const active = current.current;
+    if (active) await active.end();
+    else {
       owned.releaseMicrophone();
       owned.releaseCamera();
+      if (pending) emitState('ended');
     }
-    await current.current?.end();
-  }, [owned]);
+  }, [owned, emitState]);
   const switchProvider = useCallback(async (target?: Provider) => {
     await current.current?.switchProvider(target);
   }, []);
   useEffect(
     () => () => {
       connecting.current?.abort();
-      const ending = current.current?.end();
-      // Release every local device of this room (prejoin level test or camera preview too).
-      void Promise.resolve(ending)
-        .catch(() => undefined)
-        .finally(() => {
-          owned.devices.stop();
-        });
+      const active = current.current;
+      if (active) {
+        void active.end().catch(() => console.warn('Could not confirm the persona session ended'));
+      } else {
+        owned.devices.stop();
+      }
     },
     [owned],
   );
@@ -558,11 +575,13 @@ export function usePushToTalk({
   const owner = useRef<HoldTrigger | null>(null);
   const start = useCallback(
     (trigger: HoldTrigger) => {
-      if (owner.current) return;
-      // Refused until the server confirms push to talk (the mic stays muted meanwhile).
-      if (session?.pushToTalk(true) === false) return;
+      if (owner.current || !session || !session.canTalk) return false;
+      const state = session.getState();
+      if (state !== 'live' && state !== 'needs_user_gesture') return false;
+      if (!session.pushToTalk(true)) return false;
       owner.current = trigger;
       setPressed(true);
+      return true;
     },
     [session],
   );
@@ -578,10 +597,11 @@ export function usePushToTalk({
   );
   /** Cancel any hold: the mic closes and the buffered words are discarded. */
   const cancel = useCallback(() => {
-    if (!owner.current) return;
+    const discarded = session?.cancelTalk() ?? false;
+    if (!owner.current) return discarded;
     owner.current = null;
     setPressed(false);
-    session?.cancelTalk();
+    return true;
   }, [session]);
   useEffect(() => {
     if (!session) return;
@@ -610,15 +630,13 @@ export function usePushToTalk({
   useEffect(() => {
     if (!enabled) return;
     const down = (event: KeyboardEvent) => {
-      if (event.code === 'Escape' && owner.current) {
+      if (event.code === 'Escape' && cancel()) {
         event.preventDefault();
-        cancel();
         return;
       }
       if (event.code !== key || event.repeat) return;
       if (isTypingTarget(event.target) || isOtherControl(event.target)) return;
-      event.preventDefault();
-      start('key');
+      if (start('key')) event.preventDefault();
     };
     const up = (event: KeyboardEvent) => {
       // Enter held on the talk button ends wherever focus went meanwhile.
@@ -653,7 +671,9 @@ export function usePushToTalk({
     turn,
     missed,
     available,
-    press: () => start('manual'),
+    press: () => {
+      start('manual');
+    },
     release: () => stop('manual'),
     cancel,
     buttonProps: {
@@ -783,6 +803,14 @@ export function PersonaRoom({
   });
   const camera =
     cameraChoice.from === cameraOwner ? cameraChoice.on : (cameraOwner?.isCameraEnabled() ?? false);
+  const [previewVersion, refreshPreview] = useState(0);
+  const cameraAction = useRef(0);
+  const [sharing, setSharing] = useState<{ from: PersonaSession; shared: boolean } | null>(null);
+  const shared = sharing?.from === session ? sharing.shared : session?.isCameraShared();
+  useEffect(
+    () => session?.onCameraSharing((shared) => setSharing({ from: session, shared })),
+    [session],
+  );
   const cameraControls =
     cameraNeed !== 'off' && (!cameraOwner || cameraOwner.getCameraPolicy() !== 'off');
   const [collapsed, setCollapsed] = useState(false);
@@ -791,6 +819,7 @@ export function PersonaRoom({
   const elapsed = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
   const primaryButton = useRef<HTMLButtonElement>(null);
   const endButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   /** Whether keyboard/pointer focus was in this room (kept when the focused control unmounts). */
   const hadFocus = useRef(false);
   const [localError, setLocalError] = useState('');
@@ -816,7 +845,7 @@ export function PersonaRoom({
     const active = document.activeElement;
     const lost = !active || active === document.body;
     if (!hadFocus.current || !lost) return;
-    (endButton.current ?? primaryButton.current)?.focus();
+    (endButton.current ?? cancelButton.current ?? primaryButton.current)?.focus();
   }, [state]);
   useEffect(() => {
     if (!collapsed && typeof endOfTranscript.current?.scrollIntoView === 'function')
@@ -834,7 +863,7 @@ export function PersonaRoom({
       });
       if (element.srcObject === stream) element.srcObject = null;
     };
-  }, [camera, room.client, session]);
+  }, [camera, room.client, session, previewVersion]);
   useEffect(() => {
     // Every pre-join screen (first start, retry after an error, start again) has a meter.
     if (!meterStream || !prejoin || typeof AudioContext === 'undefined') return;
@@ -871,6 +900,7 @@ export function PersonaRoom({
   };
   const start = () => {
     setLocalError('');
+    setCameraChoice({ from: null, on: false });
     // The meter's stream may be replaced or stopped by the start; Test microphone reopens it.
     setMeterStream(null);
     setMicLevel(0);
@@ -884,27 +914,35 @@ export function PersonaRoom({
     );
   };
   const finish = () => {
-    act(room.end().then(() => onEnd?.()));
+    act(room.end().then(() => callObserver(onEnd, undefined)));
   };
   const cameraToggle = () => {
     const next = !camera;
     const owner = cameraOwner;
-    const task = owner
-      ? owner.setCameraEnabled(next)
-      : next
-        ? room.client
-            .prepareCamera({ deviceId: devices.selected.camera || undefined })
-            .then(() => ({ supported: false }))
-        : Promise.resolve().then(() => {
-            // No session: stop the prejoin camera now (nothing else would).
-            room.client.releaseCamera();
-            return { supported: false };
-          });
-    act(
-      task.then(() => {
-        setCameraChoice({ from: owner, on: owner ? owner.isCameraEnabled() : next });
-      }),
-    );
+    const action = ++cameraAction.current;
+    setCameraChoice({ from: owner, on: next });
+    const change = async () => {
+      try {
+        if (owner) await owner.setCameraEnabled(next);
+        else if (next)
+          await room.client.prepareCamera({ deviceId: devices.selected.camera || undefined });
+        else room.client.releaseCamera();
+        if (action === cameraAction.current) refreshPreview((old) => old + 1);
+      } catch (cause) {
+        if (action !== cameraAction.current) return;
+        setCameraChoice({ from: owner, on: owner?.isCameraEnabled() ?? false });
+        throw cause;
+      }
+    };
+    act(change());
+  };
+  const chooseCamera = async (id: string) => {
+    await devices.setCamera(id);
+    if (!cameraOwner && camera) {
+      if (!id) room.client.releaseCamera();
+      await room.client.prepareCamera({ deviceId: id || undefined });
+    }
+    refreshPreview((old) => old + 1);
   };
   const choose = (
     label: string,
@@ -1016,7 +1054,7 @@ export function PersonaRoom({
                   await devices.setMic(id);
                 })}
                 {cameraControls &&
-                  choose('Camera', devices.cameras, devices.selected.camera, devices.setCamera)}
+                  choose('Camera', devices.cameras, devices.selected.camera, chooseCamera)}
                 {choose('Speaker', devices.speakers, devices.selected.speaker, devices.setSpeaker)}
                 <div
                   className="psdk-meter"
@@ -1060,6 +1098,9 @@ export function PersonaRoom({
             <span className="psdk-spinner" />
             {cameraNeed === 'required' ? 'Allow microphone and camera' : 'Allow microphone'}
             <small>Allow access in your browser to start the session.</small>
+            <button type="button" ref={cancelButton} onClick={() => act(room.end())}>
+              Cancel
+            </button>
           </div>
         )}
         {state === 'connecting' && (
@@ -1067,6 +1108,9 @@ export function PersonaRoom({
             <span className="psdk-spinner" />
             {provider ? `Connecting to ${name(provider)}…` : 'Connecting…'}
             <small>{elapsed}s elapsed</small>
+            <button type="button" ref={cancelButton} onClick={() => act(room.end())}>
+              Cancel
+            </button>
           </div>
         )}
         {state === 'needs_user_gesture' && (
@@ -1128,7 +1172,7 @@ export function PersonaRoom({
                 disabled={!speaking || state !== 'live'}
                 onClick={() => {
                   session?.interrupt();
-                  onInterrupt?.();
+                  callObserver(onInterrupt, undefined);
                 }}
               >
                 Interrupt
@@ -1143,6 +1187,24 @@ export function PersonaRoom({
                 Switch provider
               </button>
             )}
+            {state !== 'failing_over' && (
+              <details className="psdk-devices">
+                <summary>Devices</summary>
+                {choose('Microphone', devices.microphones, devices.selected.mic, devices.setMic)}
+                {cameraControls &&
+                  choose('Camera', devices.cameras, devices.selected.camera, chooseCamera)}
+                {choose('Speaker', devices.speakers, devices.selected.speaker, devices.setSpeaker)}
+              </details>
+            )}
+            {cameraControls && (
+              <span role="status">
+                {state !== 'failing_over' && shared
+                  ? 'Camera shared with avatar'
+                  : camera
+                    ? 'Camera preview only'
+                    : 'Camera off'}
+              </span>
+            )}
             <button type="button" ref={endButton} onClick={finish}>
               End
             </button>
@@ -1153,6 +1215,8 @@ export function PersonaRoom({
             <p className="psdk-caption" role="status" aria-label="Push to talk" aria-live="polite">
               {!ptt.available ? (
                 <span id={talkWaitId}>{labels.waiting ?? 'Wait for the greeting to finish…'}</span>
+              ) : ptt.turn?.state === 'failed' ? (
+                'Your message could not be sent. Try again.'
               ) : ptt.missed ? (
                 (labels.missed ?? "Didn't catch that")
               ) : ptt.turn?.state === 'listening' ? (
@@ -1178,7 +1242,10 @@ export function PersonaRoom({
                 {turns
                   .filter((turn) => turn.final)
                   .map((turn) => (
-                    <p className="psdk-turn" key={turn.id}>
+                    <p
+                      className="psdk-turn"
+                      key={JSON.stringify([turn.attempt, turn.provider, turn.id])}
+                    >
                       <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
                       {turn.interrupted && ' (interrupted)'}
                     </p>
@@ -1187,7 +1254,11 @@ export function PersonaRoom({
               {turns
                 .filter((turn) => !turn.final)
                 .map((turn) => (
-                  <p className="psdk-turn psdk-partial" key={turn.id} aria-hidden="true">
+                  <p
+                    className="psdk-turn psdk-partial"
+                    key={JSON.stringify([turn.attempt, turn.provider, turn.id])}
+                    aria-hidden="true"
+                  >
                     <strong>{turn.role === 'assistant' ? 'Avatar' : 'You'}:</strong> {turn.text}
                   </p>
                 ))}

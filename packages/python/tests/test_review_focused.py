@@ -757,5 +757,7 @@ async def test_tavus_end_already_ended_is_ok(status: int, body: str) -> None:
         route = respx.post("https://tavusapi.com/v2/conversations/c/end").mock(
             return_value=httpx.Response(status, text=body)
         )
+        if status == 400:
+            respx.get("https://tavusapi.com/v2/conversations/c").respond(json={"status": "ended"})
         await TavusAdapter("k", "s", "c", "https://host").stop("c")
     assert route.call_count == 1

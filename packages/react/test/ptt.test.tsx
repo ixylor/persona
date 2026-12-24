@@ -243,3 +243,34 @@ it('exposes press, release and the turn through the hook for custom UIs', async 
   await waitFor(() => expect(api?.turn?.state).toBe('committed'));
   expect(adapter.calls).toContain('user:custom words');
 });
+
+it('leaves Space available to the page before a push-to-talk session starts', () => {
+  render(
+    <PersonaProvider client={client}>
+      <PersonaRoom initialInputMode="push_to_talk" />
+    </PersonaProvider>,
+  );
+  expect(fireEvent.keyDown(window, { code: 'Space' })).toBe(true);
+});
+it('discards a released turn when Escape is pressed while settling', async () => {
+  const hold = await startRoom();
+  fireEvent.keyDown(window, { code: 'Space' });
+  heard('still settling', false);
+  fireEvent.keyUp(window, { code: 'Space' });
+  expect(hold).toHaveAttribute('aria-pressed', 'false');
+  expect(fireEvent.keyDown(window, { code: 'Escape' })).toBe(false);
+  heard('late final', true);
+  expect(screen.getByRole('log', { name: 'Transcript' })).not.toHaveTextContent('late final');
+  expect(turnBodies).toEqual([{ action: 'mode', mode: 'push_to_talk' }]);
+});
+it('announces that a rejected user message can be tried again', async () => {
+  vi.spyOn(adapter, 'sendUserMessage').mockRejectedValueOnce(new Error('send failed'));
+  await startRoom();
+  fireEvent.keyDown(window, { code: 'Space' });
+  heard('try again', true);
+  fireEvent.keyUp(window, { code: 'Space' });
+  await waitFor(() =>
+    expect(screen.getByRole('status', { name: 'Push to talk' })).toHaveTextContent('Try again'),
+  );
+  expect(screen.getByRole('log', { name: 'Transcript' })).not.toHaveTextContent('try again');
+});

@@ -150,6 +150,7 @@ interface DailySdkMock {
   factory: Pick<DailyCallFactory, 'createCallObject' | 'getCallInstance'>;
   emit<T extends DailyEvent>(event: T, value: DailyEventObject<T>): void;
   listenerCount(): number;
+  readonly options: Parameters<DailyCallFactory['createCallObject']>[0];
   readonly destroyed: boolean;
   readonly left: boolean;
   readonly muted: boolean;
@@ -169,6 +170,7 @@ export function createDailySdkMock(): DailySdkMock {
   const listeners = new Map<DailyEvent, Set<(event: unknown) => void>>();
   let destroyed = false;
   let left = false;
+  let options: Parameters<DailyCallFactory['createCallObject']>[0];
   let muted = false;
   let camera = false;
   let device: string | undefined;
@@ -244,7 +246,10 @@ export function createDailySdkMock(): DailySdkMock {
     },
   } satisfies DailyMethods;
   const factory = {
-    createCallObject(): DailyCall {
+    createCallObject(initial?: Parameters<DailyCallFactory['createCallObject']>[0]): DailyCall {
+      options = initial;
+      muted = initial?.startAudioOff === true;
+      camera = initial?.startVideoOff !== true;
       return call as DailyCall;
     },
     getCallInstance(): DailyCall | undefined {
@@ -258,6 +263,9 @@ export function createDailySdkMock(): DailySdkMock {
       for (const callback of listeners.get(event) ?? []) callback(value);
     },
     listenerCount: () => [...listeners.values()].reduce((count, set) => count + set.size, 0),
+    get options() {
+      return options;
+    },
     get destroyed() {
       return destroyed;
     },

@@ -176,6 +176,7 @@
     },
     "status": {
       "enum": [
+        "starting",
         "active",
         "ended"
       ],

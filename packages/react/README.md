@@ -115,7 +115,7 @@ Mount these hooks inside `PersonaProvider`. `Provider` is `"anam" | "tavus"`; `F
 | `persona`            | `string`                            | undefined | Optional registered persona name for the SDK route.                                                                                                               |
 | `createSession`      | `ConnectOptions['createSession']`   | undefined | Request an application grant after Start and microphone approval.                                                                                                 |
 | `metadata`           | `Record<string, unknown>`           | undefined | Application metadata for the SDK route.                                                                                                                           |
-| `onEnd`              | `() => void`                        | undefined | Called when the room ends.                                                                                                                                        |
+| `onEnd`              | `() => void`                        | undefined | Called after the room's End action resolves.                                                                                                                      |
 | `onError`            | `(error: PersonaError) => void`     | undefined | Receives a typed error.                                                                                                                                           |
 | `onTranscript`       | `(event: TranscriptEvent) => void`  | undefined | Receives new or updated transcript segments.                                                                                                                      |
 | `onFailover`         | `(event: Failover) => void`         | undefined | Receives provider switch events.                                                                                                                                  |
@@ -225,3 +225,5 @@ Returns `TranscriptEvent[]`, initially empty, with ordered partial and final cap
 - Keep End accessible in custom controls and display failures or pending cleanup. Use the SDK watchdog and provider caps for abandoned sessions.
 
 [React guide](https://ixylor-persona.vercel.app/docs/react) · [Custom endpoints](https://ixylor-persona.vercel.app/docs/runtime-personas) · [Cost safety](https://ixylor-persona.vercel.app/docs/cost-safety)
+
+The room offers Cancel during setup and a Devices menu during the call. Camera status distinguishes the local preview from sharing with the avatar. Set `--psdk-accent-fg` to customize text on primary buttons. Setting only `--psdk-accent` keeps that text white.

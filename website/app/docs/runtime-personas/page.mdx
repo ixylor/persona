@@ -11,7 +11,7 @@ Deployment setup happens once for the SDK brain. At runtime your app chooses the
 
 ## Own the start endpoint
 
-The browser sends a preset name. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's `require_user` import with your application's authentication dependency.
+The browser sends a preset name and its same-origin sign-in cookie. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's `require_user` import with your application's authentication dependency. Apply your application's creation rate limit in that dependency or at the start endpoint.
 
 ```python
 import asyncio
@@ -139,7 +139,7 @@ Set `camera` on the persona: `"off"` (default), `"optional"` or `"required"`. Ca
 - `"required"`: every provider in the order must accept the camera. An order containing Anam raises `PersonaConfigError` with `field="camera"`.
 - `camera_to_provider=True` is a deprecated alias for `"optional"` and cannot be combined with `camera="off"`.
 
-`persona.camera`, `ValidationReport.camera` and the grant's `client_config.camera` report the effective requirement. They are `"off"` when no remaining provider accepts the camera, for example after pre-flight skipped an unreachable Tavus fallback. Tell your frontend before it starts a session, so it can pass `camera="required"` to `PersonaRoom` or `connect`.
+`persona.camera` reports the configured preference. `persona.effective_camera` accounts for the resolved provider order. Use `ValidationReport.camera` or the grant's `client_config.camera` for the policy after pre-flight, when an unreachable Tavus fallback may have been removed. Tell your frontend before it starts a session, so it can pass `camera="required"` to `PersonaRoom` or `connect`.
 
 ## Hosted provider resources
 
@@ -149,7 +149,7 @@ Use `brain="provider"` or inherit `PersonaServer(brain_mode="provider", ...)` fo
 - An Anam `persona_id` uses the saved persona's prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it. Avatar and voice can be overridden per session, and the prompt only with `prompt_override`. After failover to a saved Anam persona, its saved greeting is suppressed.
 - A Tavus `pal_id` supplies the system prompt and LLM. The conversation receives only the SDK's ownership marker as context.
 
-Provider-mode pre-flight checks existence only for those LLM, saved persona and PAL IDs, and never modifies them. It skips SDK brain validation when every provider uses hosted mode. Override `brain` in `AnamSettings` or `TavusSettings` for mixed failover. In a mixed persona, the persona `prompt` holds the SDK brain's private instructions. Each grant's `client_config.brain_mode` (`"sdk"` or `"provider"`) tells the browser who answers on that attempt. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone, so the avatar may reply during a pause. [Push to talk](/docs/push-to-talk#provider-hosted-llms) · [Provider setup](/docs/provider-setup)
+Provider-mode pre-flight checks existence only for those LLM, saved persona and PAL IDs, and never modifies them. It skips SDK brain validation when every provider uses hosted mode. Override `brain` in `AnamSettings` or `TavusSettings` for mixed failover. Set `AnamSettings.prompt_override` to keep SDK instructions private when hosted Anam uses an ephemeral persona. Without the override, the SDK sends the same `prompt` to Anam and warns at startup for registered mixed personas. Each grant's `client_config.brain_mode` (`"sdk"` or `"provider"`) tells the browser who answers on that attempt. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone, so the avatar may reply during a pause. [Push to talk](/docs/push-to-talk#provider-hosted-llms) · [Provider setup](/docs/provider-setup)
 
 ## API reference
 

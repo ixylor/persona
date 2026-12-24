@@ -33,6 +33,7 @@ export function mountAvatar(appToken: string) {
 
   start.onclick = async () => {
     start.disabled = true;
+    session = undefined;
     try {
       await client.prepareMicrophone();
       const response = await fetch('/api/avatar/start', {
@@ -56,20 +57,29 @@ export function mountAvatar(appToken: string) {
           });
         },
       });
-      end.disabled = false;
     } catch (error) {
       client.releaseMicrophone();
       container.dataset.error = error instanceof Error ? error.message : 'Could not connect';
-      start.disabled = false;
+    } finally {
+      const state = session?.getState();
+      const usable = state === 'live' || state === 'needs_user_gesture';
+      end.disabled = !usable;
+      start.disabled = usable;
     }
   };
 
   end.onclick = async () => {
     end.disabled = true;
-    const result = await session?.end();
-    container.dataset.stop = result?.stop ?? 'unknown';
-    session = undefined;
-    start.disabled = false;
+    try {
+      const result = await session?.end();
+      container.dataset.stop = result?.stop ?? 'unknown';
+    } catch (error) {
+      container.dataset.stop = 'unknown';
+      container.dataset.error = error instanceof Error ? error.message : 'Could not confirm End';
+    } finally {
+      session = undefined;
+      start.disabled = false;
+    }
   };
 }
 ```
@@ -79,9 +89,10 @@ Use `createSession` for the usual Start flow. It prepares the microphone before 
 ```ts
 await client.connect({
   container,
-  createSession: ({ inputMode }) =>
+  createSession: ({ inputMode }, signal) =>
     fetch('/api/avatar/start', {
       method: 'POST',
+      signal,
       headers: { Authorization: `Bearer ${appToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ input_mode: inputMode }),
     }),
@@ -91,6 +102,10 @@ await client.connect({
 The Start order is browser microphone pre-flight, your endpoint issuing a grant, then `connect({ grant })`. A direct grant without a prepared microphone rejects with `microphone_not_ready` and ends the grant with its capability token. Call `releaseMicrophone()` when cancelling before connection. `connect({ createSession })` and named personas run the same pre-flight automatically. Active sessions send heartbeats during adapter startup.
 
 If a connect fails, the client releases the microphone and camera that connect prepared. It does not release them if a newer pre-flight or connect has already claimed them, so an aborted Start never stops the microphone of the retry that replaced it. While a connect is in flight, a call without a grant, or with the same grant, returns the same promise. A different grant rejects with `connect_in_progress`, and the client ends that grant's session with its own token.
+
+Provider startup and failover can exhaust their options and return an `error`-state session from `connect()`. Check `getState()` for `live` or `needs_user_gesture` before enabling call controls. The client serializes startup calls and can return multiple sessions from successive connections. Those sessions share the client's device manager, so ending one can stop devices used by another.
+
+Grant creation has a 30-second deadline. Forward the optional second `createSession` argument to fetch to cancel the request with the connection. A rejected manual switch leaves the current adapter running if the server declined the switch.
 
 ### Camera
 
@@ -103,10 +118,17 @@ The camera is part of the same pre-flight, before your endpoint creates the sess
 Grants from older servers have no `camera` field. The client then uses `optional` when `camera_to_provider` is true and `off` when it is false.
 
 ```ts
-await client.prepareMicrophone();
-await client.prepareCamera(); // only when the persona needs the camera
-const grant = await fetch('/api/avatar/start', { method: 'POST' }).then((r) => r.json());
-const session = await client.connect({ grant, container });
+const session = await client.connect({
+  container,
+  camera: 'required',
+  createSession: ({ inputMode }, signal) =>
+    fetch('/api/avatar/start', {
+      method: 'POST',
+      signal,
+      headers: { Authorization: `Bearer ${appToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input_mode: inputMode }),
+    }),
+});
 ```
 
 With `createSession` or `persona`, pass `camera: 'required'` to `connect`. The client asks for the camera together with the microphone, so if the user refuses either one, no session is created. Camera pre-flight rejects with `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `media_unsupported` or `aborted`. Call `releaseCamera()` when the user cancels.
@@ -116,6 +138,8 @@ With `createSession` or `persona`, pass `camera: 'required'` to `connect`. The c
 Each grant carries `client_config.brain_mode`: `sdk` (the default, also used when the field is absent) or `provider`. With the SDK brain, push to talk buffers what the user says while holding the key and sends it as one turn on release. The avatar waits for the release.
 
 With a provider-hosted LLM (`brain_mode: "provider"`), push to talk only mutes and unmutes the microphone. The provider's LLM hears the speech directly, so the avatar may reply during a pause while the key is still held. Nothing is committed or sent again on release, and no `turn` events are emitted. `session.getBrainMode()` returns the mode of the current attempt. The mode can change on failover. If it changes during a hold, the hold is dropped (`turn` `discarded`), and the user presses again to speak to the new provider.
+
+With an SDK brain, `committed` means the local adapter send completed. `accepted` means the SDK server accepted the commit request. Provider receipt is unconfirmed. The `metrics` event's `release_to_first_audio_ms` is an estimate based on its `source` speech-onset signal.
 
 ## API reference
 
@@ -196,18 +220,18 @@ With a provider-hosted LLM (`brain_mode: "provider"`), push to talk only mutes a
 
 ### Session events
 
-| Name         | Type                                                            | Default | Purpose                                     |
-| ------------ | --------------------------------------------------------------- | ------- | ------------------------------------------- |
-| `state`      | `SessionState`                                                  | —       | Session state transition.                   |
-| `transcript` | `TranscriptEvent`                                               | —       | New or updated transcript segment.          |
-| `failover`   | `{ from: string; to: string; reason: string; manual: boolean }` | —       | Provider switch and reason.                 |
-| `provider`   | `ProviderName`                                                  | —       | Active provider has changed.                |
-| `speaking`   | `{ role: 'user' \| 'assistant'; speaking: boolean }`            | —       | Speech started or stopped for a role.       |
-| `error`      | `PersonaError`                                                  | —       | A typed session error.                      |
-| `turn`       | `TurnEvent`                                                     | —       | Push-to-talk turn state or timing update.   |
-| `talk`       | `{ available: boolean }`                                        | —       | Whether a new talk hold is available.       |
-| `metrics`    | `{ turn_id: string; release_to_first_audio_ms: number }`        | —       | Push-to-talk release-to-first-audio timing. |
-| `end`        | `EndResult`                                                     | —       | Result of the session cleanup request.      |
+| Name         | Type                                                                      | Default | Purpose                                                     |
+| ------------ | ------------------------------------------------------------------------- | ------- | ----------------------------------------------------------- |
+| `state`      | `SessionState`                                                            | —       | Session state transition.                                   |
+| `transcript` | `TranscriptEvent`                                                         | —       | New or updated transcript segment.                          |
+| `failover`   | `{ from: string; to: string; reason: string; manual: boolean }`           | —       | Provider switch and reason.                                 |
+| `provider`   | `ProviderName`                                                            | —       | Active provider has changed.                                |
+| `speaking`   | `{ role: 'user' \| 'assistant'; speaking: boolean }`                      | —       | Speech started or stopped for a role.                       |
+| `error`      | `PersonaError`                                                            | —       | A typed session error.                                      |
+| `turn`       | `TurnEvent`                                                               | —       | Push-to-talk turn state or timing update.                   |
+| `talk`       | `{ available: boolean }`                                                  | —       | Whether a new talk hold is available.                       |
+| `metrics`    | `{ turn_id: string; release_to_first_audio_ms: number; source?: string }` | —       | Estimated push-to-talk latency and its speech-onset signal. |
+| `end`        | `EndResult`                                                               | —       | Result of the session cleanup request.                      |
 
 ### `new PersonaError(...)`
 
