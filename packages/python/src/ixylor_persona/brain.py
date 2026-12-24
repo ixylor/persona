@@ -31,6 +31,7 @@ from .marker import (
     canonical_turn_text,
     cut_perception,
     find_all_markers,
+    is_silence_notice,
     strip_noise,
 )
 from .models import BrainContext, PerceptionItem, Session, SessionEvent, TranscriptTurn, utcnow
@@ -664,7 +665,7 @@ def _brain_history(
             # would stand by them, so it gets them with no more weight than what the user says.
             messages.append(_note("The page had you say", turn.text))
             continue
-        if turn.said_by is not None and not messages:
+        if turn.said_by == "server" and not messages:
             # LLM services refuse a conversation that begins with the assistant.
             messages.append(_note("You said", turn.text))
             continue
@@ -864,10 +865,14 @@ async def handle_brain(
                 )
             )
             if not duplicate:
-                user_turn = TranscriptTurn("user", user_text, provider, "brain")
+                notice = provider == "anam" and is_silence_notice(user_text)
+                user_turn = TranscriptTurn(
+                    "user", user_text, provider, "brain", said_by="provider" if notice else None
+                )
                 await store.append_turn(sid, user_turn)
-                # Sent now: what the user said is final, whatever happens to the answer.
-                _dispatch_transcript(hooks, on_transcript, sid, user_turn)
+                if not notice:
+                    # Sent now: what the user said is final, whatever happens to the answer.
+                    _dispatch_transcript(hooks, on_transcript, sid, user_turn)
             # A store may return detached copies. Re-read after append so the new turn is included.
             current = await store.get(sid)
             if current is None:

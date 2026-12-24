@@ -39,9 +39,10 @@ class TranscriptTurn:
     it: Anam ``timestamp``, ``speaking_duration_seconds``, ``was_interrupted``; Tavus
     ``timestamp``, ``seconds_from_start``, ``duration``, ``inference_id``. Never part of
     the brain history."""
-    said_by: Literal["server", "browser"] | None = None
+    said_by: Literal["server", "browser", "provider"] | None = None
     """Set when the application had the avatar say these words: through ``PersonaServer.say``, or
-    in the browser, whose claim is untrusted (``source`` is then ``client``)."""
+    in the browser, whose claim is untrusted (``source`` is then ``client``). ``provider`` marks
+    Anam's notice that the user is silent, which stands in the user's place but was never said."""
     _delivery_id: str | None = field(default=None, repr=False, compare=False)
 
 

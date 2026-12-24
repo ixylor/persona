@@ -51,7 +51,7 @@ class _TranscriptTurn(BaseModel):
             "seconds_from_start, duration, inference_id). Not part of the brain history."
         ),
     )
-    said_by: Literal["server", "browser"] | None = Field(
+    said_by: Literal["server", "browser", "provider"] | None = Field(
         default=None,
         description=(
             "Set when the application had the avatar say these words, from its server or in the "

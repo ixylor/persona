@@ -19,6 +19,10 @@ Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and s
 - A custom browser adapter needs the new optional method `say` for this.
 - Custom session stores have to keep the new fields of `Session` and `TranscriptTurn`.
 
+### Fixes
+
+- **Fixed:** Anam's own message "User has been silent for 19 seconds" no longer reaches `on_transcript` as something the user said. The LLM still gets it, and the stored turn has `said_by="provider"`. Set `silence_before_skip_turn_seconds=0` to switch these messages off.
+
 ### Install
 
 - The SDK accepts older versions of its dependencies: `openai` from 2.26, `google-genai` from 1.67 and `pyyaml` from 6.0.3. It installs next to LangChain packages that do not allow the newest ones yet.

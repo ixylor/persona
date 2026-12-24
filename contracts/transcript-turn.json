@@ -39,7 +39,8 @@
         {
           "enum": [
             "server",
-            "browser"
+            "browser",
+            "provider"
           ],
           "type": "string"
         },

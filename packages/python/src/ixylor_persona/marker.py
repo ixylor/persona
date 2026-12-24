@@ -106,6 +106,14 @@ def strip_noise(text: str) -> str:
     return " ".join(_NOISE.sub(" ", text).split()) if _NOISE.search(text) else text
 
 
+_SILENCE_NOTICE = re.compile(r"\*\*User has been silent for \d+ seconds?\.?\*\*")
+
+
+def is_silence_notice(text: str) -> bool:
+    """True for the message Anam sends in the user's place when nobody speaks for a while."""
+    return _SILENCE_NOTICE.fullmatch(text.strip()) is not None
+
+
 def canonical_turn_text(text: str) -> str:
     """Canonical push-to-talk text: NFC, whitespace runs collapsed to one space, trimmed.
 
