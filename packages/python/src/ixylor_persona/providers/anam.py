@@ -12,13 +12,15 @@ from .._ownership import CLIENT_LABEL, _hosted_anam_label, owned_anam, owned_ana
 from ..config import Persona, VoiceDetection
 from ..marker import placeholder
 from ..models import InputMode, Session, TranscriptTurn
-from .base import StopUnconfirmedError, _read_resource
+from .base import StopUnconfirmedError, _IncompleteListingError, _read_resource
 
 ANAM_TOKEN_SECONDS = 120
 """Anam session-token lifetime (Anam's minimum); an unused token cannot start a session after it."""
 _STOP_DEADLINE_SECONDS = 8.0
 """Longest total wait between stop retries (502 backoff, 503 ``Retry-After``)."""
 _STOP_BACKOFF = (0.5, 1.0, 2.0)
+_MAX_STOP_RETRIES = 32
+_MIN_STOP_RETRY_SECONDS = 0.25
 _TRANSCRIPT_RETRY_DELAYS = (1.0, 2.0, 4.0)
 """Waits between transcript fetches while Anam answers ``transcript_in_progress``."""
 
@@ -187,15 +189,15 @@ class AnamAdapter:
         (no such session, or one still running without an engine host): the session is looked
         up and counts as stopped only if it has an ``endTime``, else
         :class:`StopUnconfirmedError`. 502 is retried with backoff, 503 after ``Retry-After``,
-        while the total wait stays within the stop deadline; anything else raises.
+        within a bounded retry window; anything else raises.
         """
-        waited = 0.0
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._stop_deadline_seconds
         backoff = iter(_STOP_BACKOFF)
-        while True:
-            response = await self._client.post(
-                f"https://api.anam.ai/v1/sessions/{provider_session_id}/stop",
-                headers={"Authorization": f"Bearer {self._key}"},
-            )
+        url = f"https://api.anam.ai/v1/sessions/{provider_session_id}/stop"
+        headers = {"Authorization": f"Bearer {self._key}"}
+        response = await self._client.post(url, headers=headers)
+        for _ in range(_MAX_STOP_RETRIES):
             if response.status_code == 404:
                 await self._confirm_ended(provider_session_id)
                 return
@@ -203,12 +205,16 @@ class AnamAdapter:
             if response.status_code == 502:
                 delay = next(backoff, None)
             elif response.status_code == 503:
-                delay = _retry_after(response)
-            if delay is None or waited + delay > self._stop_deadline_seconds:
-                response.raise_for_status()
-                return
-            await self._sleep(delay)
-            waited += delay
+                delay = max(_MIN_STOP_RETRY_SECONDS, _retry_after(response))
+            if delay is None or delay >= deadline - loop.time():
+                break
+            async with asyncio.timeout_at(deadline):
+                await self._sleep(delay)
+                response = await self._client.post(url, headers=headers)
+        if response.status_code == 404:
+            await self._confirm_ended(provider_session_id)
+        else:
+            response.raise_for_status()
 
     async def _confirm_ended(self, provider_session_id: str) -> None:
         """After an inconclusive stop, succeed only if Anam reports the session ended."""
@@ -343,8 +349,8 @@ class AnamAdapter:
             response.raise_for_status()
             data = response.json()
             entries = data.get("data") if isinstance(data, dict) else None
-            if not isinstance(entries, list) or not entries:
-                return owned
+            if not isinstance(entries, list):
+                break
             for entry in entries:
                 if not isinstance(entry, dict):
                     continue
@@ -364,9 +370,16 @@ class AnamAdapter:
                         }
                     )
             meta = data.get("meta")
-            if not (isinstance(meta, dict) and meta.get("next")):
-                return owned
-        return owned
+            if not isinstance(meta, dict) or "next" not in meta:
+                break
+            if meta["next"] is None:
+                last = meta.get("lastPage")
+                if type(last) is not int or last <= page:
+                    return owned
+                break
+            if not entries or type(meta["next"]) is not int or meta["next"] != page + 1:
+                break
+        raise _IncompleteListingError("Anam", owned)
 
 
 def _anam_meta(entry: dict[object, object]) -> dict[str, object]:

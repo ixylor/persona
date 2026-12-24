@@ -36,7 +36,7 @@ function make(mode: 'hands_free' | 'push_to_talk' = 'push_to_talk'): TurnControl
       deliver: (text) => {
         delivered.push(text);
       },
-      record: (text, turnId) => {
+      record: (text, turnId) => () => {
         recorded.push({ text, turnId });
       },
       emitTurn: (event) => {
@@ -77,6 +77,36 @@ afterEach(() => {
 });
 
 describe('push to talk turn buffer', () => {
+  it('delivers a held turn in the confirmed mode before changing to hands free', async () => {
+    controller.press();
+    controller.handleTranscript(piece('a', 'hello', true));
+    await controller.setMode('hands_free');
+    expect(posts.map((body) => body.action)).toEqual(['commit', 'mode']);
+    expect(delivered).toEqual(['hello']);
+  });
+  it('withdraws a commit whose response was lost before a fresh turn can send', async () => {
+    post.mockImplementationOnce((body) => {
+      posts.push(body);
+      return Promise.reject(new Error('lost response'));
+    });
+    controller.press();
+    controller.handleTranscript(piece('a', 'hello', true));
+    controller.release();
+    await settle();
+    expect(posts).toContainEqual({ action: 'cancel', turn_id: 't1' });
+    expect(delivered).toEqual([]);
+    controller.press();
+    controller.handleTranscript(piece('b', 'hello again', true));
+    controller.release();
+    await settle();
+    expect(posts).toContainEqual({
+      action: 'commit',
+      turn_id: 't2',
+      text_sha256: 'sha:hello again',
+    });
+    expect(delivered).toEqual(['hello again']);
+  });
+
   it('hashes with lowercase hex SHA-256 of the UTF-8 text', async () => {
     // Expected values computed independently with node:crypto.
     expect(await sha256Hex('hello')).toBe(
@@ -184,7 +214,7 @@ describe('push to talk turn buffer', () => {
         logger,
         post: (body, signal) => post(body, signal),
         deliver,
-        record: (text, turnId) => {
+        record: (text, turnId) => () => {
           order.push(`record:${text}:${turnId}`);
         },
         emitTurn: (event) => {
@@ -202,7 +232,7 @@ describe('push to talk turn buffer', () => {
     controller.handleTranscript(piece('a', 'hi  there', true));
     controller.release();
     await settle();
-    expect(order).toEqual(['post:commit', 'record:hi there:fixed', 'deliver']);
+    expect(order).toEqual(['post:commit', 'deliver', 'record:hi there:fixed']);
     expect(turns.map((event) => event.state)).toEqual([
       'listening',
       'listening',
@@ -235,7 +265,7 @@ describe('push to talk turn buffer', () => {
   });
   it('aborts a hanging commit post after two seconds', async () => {
     let signal: AbortSignal | undefined;
-    post.mockImplementation((_body, given) => {
+    post.mockImplementationOnce((_body, given) => {
       signal = given;
       return new Promise<void>(() => undefined);
     });
@@ -257,7 +287,7 @@ describe('push to talk turn buffer', () => {
         post: (body, signal) => post(body, signal),
         deliver: () => Promise.reject(new Error('data channel closed')),
         hash: (text) => Promise.resolve(sha(text)),
-        record: (text, turnId) => {
+        record: (text, turnId) => () => {
           recorded.push({ text, turnId });
         },
         emitTurn: (event) => {
@@ -275,6 +305,8 @@ describe('push to talk turn buffer', () => {
     await settle();
     expect(errors.map((error) => error.code)).toEqual(['turn_send_failed']);
     expect(last(turns)?.state).toBe('failed');
+    expect(recorded).toEqual([]);
+    expect(posts.map((body) => body.action)).toEqual(['commit', 'cancel']);
     expect(turns[0]?.turn_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
   });
   it('carries a turn not yet delivered into a new hold, so nothing answers mid-hold (N9)', async () => {
@@ -518,7 +550,7 @@ describe('push to talk shutdown races', () => {
         deliver: (text) => {
           delivered.push(text);
         },
-        record: () => {
+        record: () => () => {
           if (++calls === 1) throw new Error('listener crashed');
         },
         emitTurn: () => undefined,
@@ -533,7 +565,7 @@ describe('push to talk shutdown races', () => {
       controller.release();
       await settle();
     }
-    expect(delivered).toEqual(['second']);
+    expect(delivered).toEqual(['first', 'second']);
     expect(logger.error).toHaveBeenCalledWith(
       'turn.op_crashed',
       expect.objectContaining({ error_class: 'Error' }),

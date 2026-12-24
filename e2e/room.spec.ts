@@ -100,3 +100,74 @@ test('push to talk holds every word until release, then sends one turn and gets 
   await page.locator('.psdk-controls').getByRole('button', { name: 'End', exact: true }).click();
   await expect(page.locator('.psdk-room')).toHaveAttribute('data-state', 'ended');
 });
+
+for (const when of ['live', 'connecting', 'after End'] as const) {
+  test(
+    'closing the page ' + when + ' ends the server session and stops its provider',
+    async ({ page, request }) => {
+      await page.goto('/');
+      await expect(page.getByText('FAKE', { exact: true })).toBeVisible();
+      const created = page.waitForResponse(
+        (response) =>
+          response.url().endsWith('/persona/sessions') && response.request().method() === 'POST',
+      );
+      const start = page.getByRole('button', { name: 'Start', exact: true });
+      if (when === 'connecting') {
+        await page.clock.install();
+        await page.clock.pauseAt(new Date(Date.now() + 200));
+        await start.dispatchEvent('click');
+      } else await start.click();
+      const grant: unknown = await (await created).json();
+      if (
+        typeof grant !== 'object' ||
+        grant === null ||
+        !('session_id' in grant) ||
+        typeof grant.session_id !== 'string' ||
+        !('client_token' in grant) ||
+        typeof grant.client_token !== 'string'
+      )
+        throw new Error('Expected a session grant with a capability token');
+      const { session_id: id, client_token: token } = grant;
+      const state = when === 'connecting' ? 'connecting' : 'live';
+      await expect.poll(() => page.locator('.psdk-room').getAttribute('data-state')).toBe(state);
+      if (when === 'connecting')
+        await expect.poll(() => page.locator('.psdk-room video').count()).toBeGreaterThan(0);
+      if (when === 'after End') {
+        // Hold the normal request so only the page-close fallback can end the call.
+        let normalEndSeen = false;
+        await page.route('**/sessions/' + id + '/end', async (route) => {
+          if (!normalEndSeen && route.request().headers().authorization) {
+            normalEndSeen = true;
+            await page.waitForEvent('close').catch(() => undefined);
+            return;
+          }
+          await route.continue();
+        });
+        const endRequested = page.waitForRequest(
+          (outgoing) =>
+            outgoing.url().endsWith('/end') && Boolean(outgoing.headers().authorization),
+        );
+        await page
+          .locator('.psdk-controls')
+          .getByRole('button', { name: 'End', exact: true })
+          .dispatchEvent('click');
+        await endRequested;
+      }
+      await page.close({ runBeforeUnload: true });
+      await expect
+        .poll(async () => {
+          const response = await request.get('/persona/sessions/' + id, {
+            headers: { Authorization: 'Bearer ' + token },
+          });
+          return response.json() as Promise<unknown>;
+        })
+        .toEqual(
+          expect.objectContaining({
+            status: 'ended',
+            // Set only once the provider confirmed the stop.
+            attempts: [expect.objectContaining({ ended_at: expect.any(String) })],
+          }),
+        );
+    },
+  );
+}

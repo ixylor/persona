@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.2 — 2026-12-24
+
+Fixes only. Applications on 0.4.1 can upgrade without code changes, and 0.4.1 browsers and servers work with 0.4.2 ones.
+
+### Cost and cleanup
+
+- A Tavus stop counts as confirmed only when Tavus says the conversation has ended. Any other refusal stays pending and is retried.
+- A delayed failover request can no longer replace a newer provider attempt. The browser sends `expected_attempt`, and the server answers `409 stale_attempt`.
+- Closing the page straight after End still ends the session on the server. The browser also stops at the session limit, and when the server reports that the session is over.
+- Provider listings that are incomplete are reported instead of looking complete. `status`, `list` and `kill-all` exit with 2.
+- Slow provider listings no longer delay heartbeat and time-limit checks.
+
+### Conversation
+
+- No reply starts after a session ended or moved to another provider.
+- A push-to-talk turn committed for one provider can no longer trigger a reply on another.
+- A new hands-free turn cuts off an older answer. What the avatar already said stays in the history, marked as interrupted.
+- Turns that could not be sent no longer appear as delivered, and the room tells the user.
+- Browser transcripts can no longer push the conversation out of the stored history.
+
+### Privacy and security
+
+- Camera Off stops every camera track and cancels a pending camera request. Adapters never receive the camera through the microphone stream.
+- Request bodies are size-limited before they are parsed (`413 request_too_large`).
+- `GET /sessions/{sid}` returns only the documented attempt fields.
+- New startup warning when a mixed persona would send its SDK prompt to a provider-hosted Anam persona, and a warning when a per-user limit has no `user_id` to work with.
+- The FastAPI example uses paid models in fake mode only when you ask for it, and then requires an access key.
+
+### Browser and React
+
+- A manual switch that the server declines keeps the current call running.
+- Connecting twice starts one provider. A failed End no longer blocks the next call.
+- The room has Cancel while connecting, a device menu during the call, and shows whether the avatar receives the camera.
+- The dark theme meets AA contrast. New `--psdk-accent-fg` variable.
+- An error thrown by your callback no longer interrupts the session.
+
+### Python
+
+- Works with FastAPI 0.136.3 and later (was 0.168.3).
+- New `Persona.effective_camera`, and `ixylor-persona check --verify-brain-secret`.
+- The LLM circuit breaker sends one trial request after a pause instead of all of them.
+- Tavus webhooks that arrive early or fail halfway are retried without duplicating turns.
+
 ## 0.4.1 — 2026-12-21
 
 - Keep a healthy primary when a fallback's pre-flight is temporarily unavailable. Validation reports a warning and excludes the fallback for that session. Definite configuration errors still prevent startup.

@@ -1,71 +1,97 @@
 {
-  "properties": {
-    "details": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": {
+  "$defs": {
+    "_ErrorBody": {
+      "properties": {
+        "details": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Details"
+        },
+        "error": {
+          "title": "Error",
+          "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
               "type": "string"
             },
-            "type": "object"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Details"
-    },
-    "error": {
-      "title": "Error",
-      "type": "string"
-    },
-    "field": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Field"
-    },
-    "message": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Message"
-    },
-    "provider": {
-      "anyOf": [
-        {
-          "enum": [
-            "anam",
-            "tavus"
+            {
+              "type": "null"
+            }
           ],
-          "type": "string"
+          "default": null,
+          "title": "Field"
         },
-        {
-          "type": "null"
+        "message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "enum": [
+                "anam",
+                "tavus"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
         }
+      },
+      "required": [
+        "error"
       ],
-      "default": null,
-      "title": "Provider"
+      "title": "_ErrorBody",
+      "type": "object"
+    },
+    "_ErrorDetail": {
+      "properties": {
+        "detail": {
+          "$ref": "#/$defs/_ErrorBody"
+        }
+      },
+      "required": [
+        "detail"
+      ],
+      "title": "_ErrorDetail",
+      "type": "object"
     }
   },
-  "required": [
-    "error"
+  "anyOf": [
+    {
+      "$ref": "#/$defs/_ErrorBody"
+    },
+    {
+      "$ref": "#/$defs/_ErrorDetail"
+    }
   ],
-  "title": "_ErrorBody",
-  "type": "object"
+  "required": [],
+  "title": "_ErrorResponse"
 }

@@ -1,0 +1,69 @@
+[
+  {
+    "session_id": "ps_ad052e26e2c3402aa3a3119a53",
+    "persona": "coach",
+    "provider": "anam",
+    "attempt": 1,
+    "remaining": [],
+    "credentials": {
+      "type": "anam",
+      "session_token": "tok1"
+    },
+    "client_config": {
+      "start_timeout_ms": 15000,
+      "media_stall_ms": 8000,
+      "input_mode": "hands_free",
+      "camera_to_provider": false,
+      "camera": "off",
+      "brain_mode": "sdk",
+      "ptt": {
+        "anam": {
+          "push_to_talk": {
+            "endOfSpeechSensitivity": 0.5,
+            "silenceBeforeAutoEndTurnSeconds": 0.8,
+            "silenceBeforeSkipTurnSeconds": 0
+          },
+          "hands_free": {
+            "endOfSpeechSensitivity": 0.5,
+            "silenceBeforeAutoEndTurnSeconds": 5,
+            "silenceBeforeSkipTurnSeconds": 15
+          }
+        }
+      },
+      "greeting": true
+    },
+    "max_session_seconds": 900,
+    "deadline_at": "2026-12-19T12:15:00+00:00",
+    "client_token": "fixture-client-token-0123456789abcdef"
+  },
+  {
+    "session_id": "ps_345fccb8bd7e4249b0496d403e",
+    "persona": "coach",
+    "provider": "tavus",
+    "attempt": 1,
+    "remaining": [],
+    "credentials": {
+      "type": "tavus",
+      "conversation_id": "c1",
+      "room_url": "https://daily/c1",
+      "meeting_token": "mt"
+    },
+    "client_config": {
+      "start_timeout_ms": 15000,
+      "media_stall_ms": 8000,
+      "input_mode": "hands_free",
+      "camera_to_provider": false,
+      "camera": "off",
+      "brain_mode": "sdk",
+      "ptt": {
+        "tavus": {
+          "participant_pause_sensitivity": "high"
+        }
+      },
+      "greeting": true
+    },
+    "max_session_seconds": 900,
+    "deadline_at": "2026-12-19T12:15:00+00:00",
+    "client_token": "fixture-client-token-0123456789abcdef"
+  }
+]

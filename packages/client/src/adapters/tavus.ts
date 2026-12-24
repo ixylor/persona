@@ -5,6 +5,7 @@ import type { AdapterContext, AdapterEvents, ClientAdapter } from './types';
 import { createLogger } from '../logger';
 import type { Logger } from '../logger';
 import type Daily from '@daily-co/daily-js';
+import type { DailyParticipant } from '@daily-co/daily-js';
 
 type DailyModule = typeof import('@daily-co/daily-js');
 type Call = ReturnType<typeof Daily.createCallObject>;
@@ -47,6 +48,12 @@ const ownedCalls = new WeakMap<Call, TavusAdapter>();
 /** Daily based Tavus adapter. */
 export class TavusAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
+  /** Signal used to estimate when the avatar starts speaking. */
+  readonly speechOnsetSource = 'tavus_speech_event';
+  private readonly cameraEvents = new Emitter<{ sharing: boolean }>();
+  onCameraSharing(callback: (shared: boolean) => void): () => void {
+    return this.cameraEvents.on('sharing', callback);
+  }
   /** Tavus echoes `conversation.respond` text back as a user utterance. */
   readonly echoesUserMessages = true;
   /** Tavus finishes its greeting before it listens to the user. */
@@ -54,8 +61,8 @@ export class TavusAdapter implements ClientAdapter {
   private call?: Call;
   private context?: AdapterContext;
   private stopping = false;
-  private frameId?: number;
-  private timeupdate?: () => void;
+  private stopWatchingFrames?: () => void;
+  private finishStart?: () => void;
   private seen = new Set<string>();
   private streamed = new Map<string, string>();
   private inputMode: AdapterContext['inputMode'] = 'hands_free';
@@ -104,10 +111,12 @@ export class TavusAdapter implements ClientAdapter {
     }
     if (this.isStopping()) throw new Error('Adapter stopped before start');
     const call = Daily.createCallObject({
-      startVideoOff: !context.cameraToProvider || !context.cameraEnabled,
+      startVideoOff:
+        !context.cameraToProvider || !context.cameraEnabled || Boolean(context.devices.camera),
       // Muted or push-to-talk users must not send audio before the first controls apply.
       startAudioOff: context.micMuted,
       audioSource: context.micStream.getAudioTracks()[0],
+      videoSource: context.cameraToProvider ? context.devices.camera : undefined,
       inputSettings: { audio: { processor: { type: 'none' } } },
     });
     ownedCalls.set(call, this);
@@ -115,6 +124,7 @@ export class TavusAdapter implements ClientAdapter {
     let firstFrame: () => void = () => undefined;
     const ready = new Promise<void>((resolve) => {
       firstFrame = resolve;
+      this.finishStart = resolve;
     });
     call.on('error', (event) => {
       this.fail('daily_error', event.errorMsg);
@@ -125,8 +135,13 @@ export class TavusAdapter implements ClientAdapter {
     call.on('participant-left', (event) => {
       if (event.participant.user_id.includes('tavus-replica')) this.fail('replica_left');
     });
+    call.on('participant-updated', ({ participant }) => {
+      if (participant.local) this.reportCameraSharing(participant);
+    });
     call.on('track-started', (event) => {
+      if (this.stopping) return;
       const participant = event.participant;
+      if (event.type === 'video' && participant?.local) this.reportCameraSharing(participant);
       if (!participant?.user_id.includes('tavus-replica')) return;
       if (event.type === 'video') {
         context.videoEl.srcObject = new MediaStream([
@@ -145,13 +160,20 @@ export class TavusAdapter implements ClientAdapter {
         });
       }
     });
+    call.on('track-stopped', ({ participant, type }) => {
+      if (!this.stopping && type === 'video' && participant?.local)
+        this.cameraEvents.emit('sharing', false);
+    });
     call.on('app-message', (event) => {
+      if (this.stopping) return;
       this.inbound(call, event.data, event.fromId);
     });
     await call.join({ url: credentials.room_url, token: credentials.meeting_token });
     // stop() during join already left and destroyed this call; do not report success.
     if (this.isStopping()) throw new Error('Adapter stopped during start');
     await ready;
+    this.finishStart = undefined;
+    if (this.isStopping()) throw new Error('Adapter stopped during start');
   }
   /**
    * Classify a rejected play(). Only `NotAllowedError` is the autoplay policy (ask for a
@@ -159,6 +181,7 @@ export class TavusAdapter implements ClientAdapter {
    * must still arrive. Returns whether autoplay was blocked.
    */
   private playbackFailed(media: 'audio' | 'video', cause: unknown): boolean {
+    if (this.stopping) return false;
     if (cause instanceof DOMException && cause.name === 'NotAllowedError') {
       this.events.emit('autoplayBlocked', undefined);
       return true;
@@ -169,24 +192,39 @@ export class TavusAdapter implements ClientAdapter {
     });
     return false;
   }
+  private reportCameraSharing(participant: DailyParticipant): void {
+    if (this.stopping || !this.context?.cameraToProvider) return;
+    const video = participant.tracks.video;
+    const track = video.track ?? video.persistentTrack;
+    this.cameraEvents.emit(
+      'sharing',
+      video.state === 'playable' && track?.readyState === 'live' && track.enabled,
+    );
+  }
   private fail(kind: string, detail?: string): void {
     if (!this.stopping) this.events.emit('failure', { provider: 'tavus', kind, detail });
   }
   private watchFrames(video: HTMLVideoElement, first: () => void): void {
+    this.stopWatchingFrames?.();
+    let active = true;
+    let frameId: number | undefined;
     const beat = (): void => {
+      if (!active) return;
       this.events.emit('videoFrame', undefined);
       first();
     };
     if (typeof video.requestVideoFrameCallback === 'function') {
       const tick: VideoFrameRequestCallback = () => {
         beat();
-        this.frameId = video.requestVideoFrameCallback(tick);
+        if (active) frameId = video.requestVideoFrameCallback(tick);
       };
-      this.frameId = video.requestVideoFrameCallback(tick);
-    } else {
-      this.timeupdate = beat;
-      video.addEventListener('timeupdate', beat);
-    }
+      frameId = video.requestVideoFrameCallback(tick);
+    } else video.addEventListener('timeupdate', beat);
+    this.stopWatchingFrames = () => {
+      active = false;
+      if (frameId !== undefined) video.cancelVideoFrameCallback(frameId);
+      else video.removeEventListener('timeupdate', beat);
+    };
   }
   /**
    * Accept an app message only from another participant of this conversation: a message
@@ -280,9 +318,14 @@ export class TavusAdapter implements ClientAdapter {
   }
   async stop(): Promise<void> {
     this.stopping = true;
-    if (this.context) {
-      if (this.frameId !== undefined) this.context.videoEl.cancelVideoFrameCallback(this.frameId);
-      if (this.timeupdate) this.context.videoEl.removeEventListener('timeupdate', this.timeupdate);
+    this.stopWatchingFrames?.();
+    this.stopWatchingFrames = undefined;
+    this.finishStart?.();
+    this.finishStart = undefined;
+    try {
+      if (this.context?.cameraToProvider) this.call?.setLocalVideo(false, { discardTrack: true });
+    } catch {
+      this.logger.warn('tavus.camera_stop_failed');
     }
     try {
       if (this.call) {
@@ -303,6 +346,7 @@ export class TavusAdapter implements ClientAdapter {
       this.streamed.clear();
       this.speakingState.clear();
       this.events.clear();
+      this.cameraEvents.clear();
     }
   }
   setMicMuted(muted: boolean): void {
@@ -329,7 +373,8 @@ export class TavusAdapter implements ClientAdapter {
   }
   setCameraEnabled(enabled: boolean): { supported: boolean } {
     if (!this.context?.cameraToProvider) return { supported: false };
-    this.call?.setLocalVideo(enabled);
+    if (enabled) this.call?.setLocalVideo(true);
+    else this.call?.setLocalVideo(false, { discardTrack: true });
     return { supported: true };
   }
   async setCameraDevice(id: string): Promise<void> {

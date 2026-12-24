@@ -47,13 +47,18 @@ PERSONA_GOOGLE_MODEL=your-gemini-model
 GEMINI_API_KEY=your-gemini-key
 ```
 
-Then create the server without a `brain` argument. It builds the chain from the environment.
+Then create the server without a `brain` argument. It builds the chain from the environment. The authorization hook in this example uses the application's authentication and creation rate limiter, returning a stable user ID for admitted callers.
 
 ```python title="app.py · backend"
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from ixylor_persona import PersonaServer
+from myapp.auth import authenticate_and_rate_limit
 
-server = PersonaServer.from_env(personas="./personas")
+async def authorize(request: Request) -> dict[str, str] | None:
+    user_id = await authenticate_and_rate_limit(request)
+    return {"user_id": user_id} if user_id is not None else None
+
+server = PersonaServer.from_env(personas="./personas", authorize=authorize)
 app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
@@ -75,6 +80,7 @@ from ixylor_persona.brains import AnthropicBrain, AzureOpenAIBrain
 
 server = PersonaServer.from_env(
     personas="./personas",
+    authorize=authorize,
     brains={
         "claude": AnthropicBrain(effort="low"),
         "azure": AzureOpenAIBrain(
@@ -118,7 +124,7 @@ brain:
 The LLM that failed is not retried within the same turn. The next one is tried at once, because a voice user is waiting.
 
 - **Refusals stick for the call.** The refused topic stays in the conversation history, so the same LLM would likely refuse again. A new session starts on the first LLM.
-- **Errors trip a circuit breaker.** After three errors or timeouts in a row, an LLM is skipped for 30 seconds for every session on that server process. After the pause it gets one trial turn. If every LLM's circuit is open, they are all tried in order anyway.
+- **Errors trip a circuit breaker.** After three errors or timeouts in a row, an LLM is skipped for 30 seconds for every session on that server process. After the pause, at most one request can try it while it recovers. If every eligible circuit is open, the SDK tries the available models in order, with at most one trial in flight per open circuit.
 
 ## Before and during speech
 

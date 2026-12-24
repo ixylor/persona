@@ -30,7 +30,7 @@ from .config import (
     voice_parity_issues,
 )
 from .providers.anam import AnamAdapter
-from .providers.base import _read_resource, _write_resource
+from .providers.base import _IncompleteListingError, _read_resource, _write_resource
 from .providers.registry import _PROVIDERS
 from .providers.tavus import _PALS_URL, TavusAdapter, _pal_patch
 from .server import _validate_server_secrets
@@ -509,6 +509,24 @@ async def _check(
                 problems.append(
                     f"Could not verify the brain route at {base}/brain/v1/chat/completions."
                 )
+            if getattr(args, "verify_brain_secret", False) and not problems:
+                try:
+                    async with asyncio.timeout(10):
+                        response = await http.post(
+                            base + "/brain/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {env['brain_secret']}"},
+                            json={},
+                            follow_redirects=False,
+                        )
+                    if response.status_code != 400 or response.json() != {
+                        "error": "invalid_request"
+                    }:
+                        raise ValueError("Unexpected authenticated brain response")
+                    print("Brain route accepted the configured secret.")
+                except (OSError, httpx.HTTPError, ValueError):
+                    problems.append(
+                        "Could not verify the configured brain secret at the SDK route."
+                    )
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems or (args.brain and not await _check_brain(clock)):
@@ -537,12 +555,18 @@ async def _owned_sessions(
             errors.append(f"anam account count: {type(exc).__name__}")
         try:
             owned.extend((anam, item) for item in await anam.list_active())
+        except _IncompleteListingError as exc:
+            owned.extend((anam, item) for item in exc.items)
+            errors.append(str(exc))
         except Exception as exc:  # noqa: BLE001 - Tavus is still listed
             errors.append(f"anam listing: {type(exc).__name__}")
     if key := keys.get("tavus"):
         tavus = TavusAdapter(key, "", "", "https://localhost", client=http)
         try:
             owned.extend((tavus, item) for item in await tavus.list_active())
+        except _IncompleteListingError as exc:
+            owned.extend((tavus, item) for item in exc.items)
+            errors.append(str(exc))
         except Exception as exc:  # noqa: BLE001 - Anam results are still reported
             errors.append(f"tavus listing: {type(exc).__name__}")
     return owned, account_anam, errors
@@ -695,6 +719,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     check.add_argument("--public-base-url")
     check.add_argument("--prefix", default="/persona")
     check.add_argument("--brain", action="store_true")
+    check.add_argument(
+        "--verify-brain-secret",
+        action="store_true",
+        help="Also verify the configured secret against the specified HTTPS deployment.",
+    )
     list_help = "List this SDK's open sessions"
     kill_help = "End this SDK's open sessions (asks first; --yes to skip)"
     listing = commands.add_parser("list", help=list_help, description=list_help)

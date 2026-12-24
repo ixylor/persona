@@ -157,3 +157,33 @@ describe('TranscriptStore merge rules', () => {
     expect(store.all()[0]).toMatchObject({ text: 'short answer', interrupted: true });
   });
 });
+
+it('retains both final turns when a provider reuses its local id after switching back', () => {
+  const store = new TranscriptStore();
+  store.upsert(
+    {
+      id: 'same',
+      role: 'assistant',
+      text: 'first',
+      final: true,
+      interrupted: false,
+      provider: 'anam',
+    },
+    1,
+  );
+  store.upsert(
+    {
+      id: 'same',
+      role: 'assistant',
+      text: 'later',
+      final: true,
+      interrupted: false,
+      provider: 'anam',
+    },
+    3,
+  );
+  expect(store.all().map(({ id, text }) => [id, text])).toEqual([
+    ['same', 'first'],
+    ['same', 'later'],
+  ]);
+});

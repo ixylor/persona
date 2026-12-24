@@ -97,8 +97,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 /** Serve an Anam grant whose persona lets the user turn the camera on. */
-function serveCameraGrant(): void {
-  const optional = { ...anam, client_config: { ...anam.client_config, camera: 'optional' } };
+function serveCameraGrant(sent = false): void {
+  const optional = {
+    ...anam,
+    client_config: { ...anam.client_config, camera: 'optional', camera_to_provider: sent },
+  };
   fetcher.mockImplementation(async (url: string, init?: RequestInit) => ({
     ok: true,
     status: 200,
@@ -166,7 +169,10 @@ it('calls the customer endpoint on Start and connects with its grant', async () 
   await userEvent.click(end);
   expect(permissionText).toMatch(/^Allow microphone/);
   expect(createSession).toHaveBeenCalledTimes(1);
-  expect(createSession).toHaveBeenCalledWith({ inputMode: 'push_to_talk' });
+  expect(createSession).toHaveBeenCalledWith(
+    { inputMode: 'push_to_talk' },
+    expect.any(AbortSignal),
+  );
   expect(getUserMedia).toHaveBeenCalledTimes(1);
   expect(getUserMedia).toHaveBeenCalledBefore(createSession);
   expect(createSession).toHaveBeenCalledBefore(start);
@@ -1042,4 +1048,158 @@ it('documents supported hook connection fields', () => {
   const docs = readFileSync('../../website/app/docs/react/page.mdx', 'utf8');
   expect(docs).not.toMatch(/connect\([^\n]*\boptions\b/);
   expect(docs).toContain('connect({ createSession, inputMode, devices, container })');
+});
+
+it('can cancel while creation is pending', async () => {
+  mount({ createSession: () => new Promise(() => undefined) });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByText('Connecting…');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  await screen.findByRole('button', { name: 'Start again' });
+  expect(
+    client.devices
+      .getStream()
+      ?.getAudioTracks()
+      .every((track) => track.readyState === 'ended') ?? true,
+  ).toBe(true);
+});
+it('keeps a newly mounted room live when an older End finishes in Strict Mode', async () => {
+  const mountRoom = () =>
+    render(
+      <StrictMode>
+        <PersonaProvider client={client}>
+          <PersonaRoom persona="demo" />
+        </PersonaProvider>
+      </StrictMode>,
+    );
+  const view = mountRoom();
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  const oldTrack = client.devices.getStream()?.getAudioTracks()[0];
+  let finish: (response: Response) => void = () => undefined;
+  fetcher.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  view.unmount();
+  first = new FakeAdapter();
+  mountRoom();
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  const newTrack = client.devices.getStream()?.getAudioTracks()[0];
+  await act(async () => finish(new Response(null, { status: 204 })));
+  expect(oldTrack?.readyState).toBe('ended');
+  expect(newTrack?.readyState).toBe('live');
+});
+it('shows in-call device choices and distinguishes preview from sharing', async () => {
+  vi.stubGlobal('MediaStream', ConformanceStream);
+  serveCameraGrant();
+  mount({ camera: 'optional' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  fireEvent.click(screen.getByText('Devices', { exact: true }));
+  expect(screen.getByRole('combobox', { name: 'Camera' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn camera on' }));
+  expect(await screen.findByText('Camera preview only')).toBeVisible();
+});
+
+it('continues replacing a live connection when one state callback throws and the old End fails', async () => {
+  const nextState = vi.fn();
+  const observer = vi.fn((state: string) => {
+    if (state === 'requesting_permissions' && observer.mock.calls.length > 1)
+      throw new Error('observer');
+  });
+  function Replace() {
+    const room = usePersonaSession();
+    const { onStateChange } = room;
+    useEffect(() => onStateChange(nextState), [onStateChange]);
+    return <button onClick={() => void room.connect('demo')}>Replace call</button>;
+  }
+  render(
+    <PersonaProvider client={client}>
+      <Replace />
+      <PersonaRoom persona="demo" onStateChange={observer} />
+    </PersonaProvider>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  const old = first;
+  fetcher.mockRejectedValueOnce(new Error('end response lost'));
+  first = new FakeAdapter();
+  fireEvent.click(screen.getByRole('button', { name: 'Replace call' }));
+  await waitFor(() => expect(first.calls).toContain('start'));
+  expect(old.calls).toContain('stop');
+  expect(nextState).toHaveBeenCalledWith('live');
+});
+it('uses a primary accent with at least 4.5:1 white text contrast in both themes', () => {
+  const css = readFileSync('src/styles.css', 'utf8');
+  const accents = [...css.matchAll(/--psdk-accent: #([a-f0-9]{6});/gi)];
+  expect(accents).toHaveLength(2);
+  for (const [, color = ''] of accents) {
+    const [red = 0, green = 0, blue = 0] = (color.match(/../g) ?? []).map((hex) => {
+      const channel = Number.parseInt(hex, 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    const luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    expect(1.05 / (luminance + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+  expect(css).toContain('color: var(--psdk-accent-fg, white)');
+});
+it('replaces an active prejoin camera preview when the device selection changes', async () => {
+  vi.stubGlobal('MediaStream', ConformanceStream);
+  serveCameraGrant();
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([
+    { kind: 'videoinput', deviceId: 'external', label: 'External camera' } as MediaDeviceInfo,
+  ]);
+  const view = mount({ camera: 'optional' });
+  fireEvent.click(screen.getByRole('button', { name: 'Preview camera' }));
+  const preview = await screen.findByLabelText<HTMLVideoElement>('Camera preview');
+  await waitFor(() => expect(preview.srcObject).toBeInstanceOf(ConformanceStream));
+  const previous = (preview.srcObject as MediaStream).getVideoTracks()[0];
+  fireEvent.change(screen.getByRole('combobox', { name: 'Camera' }), {
+    target: { value: 'external' },
+  });
+  await waitFor(() =>
+    expect(vi.mocked(navigator.mediaDevices.getUserMedia)).toHaveBeenLastCalledWith({
+      audio: false,
+      video: { deviceId: { exact: 'external' } },
+    }),
+  );
+  await waitFor(() =>
+    expect((preview.srcObject as MediaStream).getVideoTracks()[0]).not.toBe(previous),
+  );
+  expect(previous?.readyState).toBe('ended');
+  view.unmount();
+});
+it('tells the user when the avatar receives the camera, and when it stops', async () => {
+  vi.stubGlobal('MediaStream', ConformanceStream);
+  serveCameraGrant(true);
+  let report: (shared: boolean) => void = () => undefined;
+  first = Object.assign(new FakeAdapter(), {
+    onCameraSharing: (callback: (shared: boolean) => void) => {
+      report = callback;
+      return () => undefined;
+    },
+  });
+  mount({ camera: 'optional' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Turn camera on' }));
+  await screen.findByText('Camera preview only');
+  act(() => report(true));
+  expect(screen.getByText('Camera shared with avatar')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Turn camera off' }));
+  expect(await screen.findByText('Camera off')).toBeVisible();
+});
+it('shows the camera as off again when it cannot be opened', async () => {
+  vi.stubGlobal('MediaStream', ConformanceStream);
+  serveCameraGrant();
+  mount({ camera: 'optional' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const toggle = await screen.findByRole('button', { name: 'Turn camera on' });
+  vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new Error('in use'));
+  fireEvent.click(toggle);
+  expect(await screen.findByText('Could not access camera')).toBeVisible();
+  expect(screen.getByText('Camera off')).toBeVisible();
 });

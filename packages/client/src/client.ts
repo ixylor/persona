@@ -18,6 +18,8 @@ import { createLogger } from './logger';
 import type { Logger } from './logger';
 import { defaultAdapterFactories, type ProviderName } from './providers';
 
+const CREATE_TIMEOUT_MS = 30_000;
+
 function aborted(): PersonaError {
   return new PersonaError('aborted', 'Connection was aborted');
 }
@@ -111,7 +113,7 @@ export interface ConnectOptions {
   /** Validated JSON from a customer endpoint. Call `prepareMicrophone` before fetching it. */
   grant?: unknown;
   /** Request a customer grant after microphone permission. Return a Response or its JSON. */
-  createSession?: (options: { inputMode?: InputMode }) => Promise<unknown>;
+  createSession?: (options: { inputMode?: InputMode }, signal?: AbortSignal) => Promise<unknown>;
   metadata?: Record<string, unknown>;
   container?: HTMLElement;
   signal?: AbortSignal;
@@ -363,7 +365,6 @@ export class PersonaClient {
   private async connectOnce(options: ConnectOptions): Promise<PersonaSession> {
     const { signal } = options;
     const claim = ++this.mediaClaim;
-    const disposeGrant = (unused: SessionGrant): Promise<void> => this.disposeGrant(unused);
     let grant: SessionGrant | undefined;
     let active: PersonaSession;
     try {
@@ -380,20 +381,7 @@ export class PersonaClient {
       if (!liveMicrophone(this.devices.getStream(), deviceId)) throw microphoneNotReady();
 
       if (!grant) {
-        const creating = options.createSession
-          ? this.createCustomerSession(options.createSession, options.inputMode)
-          : this.api.create(options.persona, options.metadata, options.inputMode);
-        try {
-          grant = await untilAborted(creating, signal);
-        } catch (cause) {
-          // The server may still create the session: end it as soon as its id is known.
-          if (signal?.aborted) {
-            void creating.then(disposeGrant).catch((cleanup: unknown) => {
-              this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
-            });
-          }
-          throw cause;
-        }
+        grant = await this.createGrant(options);
       }
       if (signal?.aborted) throw aborted();
       if (!liveMicrophone(this.devices.getStream(), deviceId)) throw microphoneNotReady();
@@ -416,7 +404,7 @@ export class PersonaClient {
       );
     } catch (cause) {
       this.releaseClaimed(claim);
-      if (grant) await disposeGrant(grant);
+      if (grant) await this.disposeGrant(grant);
       throw cause;
     }
     this.logger.info('session.created', { session_id: grant.session_id, provider: grant.provider });
@@ -457,11 +445,38 @@ export class PersonaClient {
     }
     return active;
   }
-  private async createCustomerSession(
-    createSession: NonNullable<ConnectOptions['createSession']>,
-    inputMode?: InputMode,
-  ): Promise<SessionGrant> {
-    return customerGrant(await createSession({ inputMode }));
+  private async createGrant(options: ConnectOptions): Promise<SessionGrant> {
+    const controller = new AbortController();
+    const cancel = (): void => {
+      controller.abort();
+    };
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    const timer = this.clock.setTimeout(cancel, CREATE_TIMEOUT_MS);
+    try {
+      const signal = controller.signal;
+      const creating = options.createSession
+        ? Promise.resolve(options.createSession({ inputMode: options.inputMode }, signal)).then(
+            customerGrant,
+          )
+        : this.api.create(options.persona, options.metadata, options.inputMode, signal);
+      try {
+        return await untilAborted(creating, signal);
+      } catch (cause) {
+        if (signal.aborted) {
+          void creating
+            .then((late) => this.disposeGrant(late))
+            .catch((cleanup: unknown) => {
+              this.logger.warn('session.abort_cleanup_failed', { code: errorCode(cleanup) });
+            });
+        }
+        if (signal.aborted && !options.signal?.aborted)
+          throw new PersonaError('connect_timeout', 'Session creation timed out');
+        throw cause;
+      }
+    } finally {
+      this.clock.clearTimeout(timer);
+      options.signal?.removeEventListener('abort', cancel);
+    }
   }
   /** Enumerate local devices. */
   listDevices(): Promise<MediaDeviceInfo[]> {

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel, SkipValidation
 
 from .config import ProviderName
 from .models import SessionGrant
@@ -21,10 +21,21 @@ class _ErrorBody(BaseModel):
     details: list[dict[str, str]] | None = None
 
 
+class _ErrorDetail(BaseModel):
+    detail: _ErrorBody
+
+
+class _ErrorResponse(RootModel[_ErrorBody | _ErrorDetail]):
+    # Preserve the required array for existing schema readers. Each branch has its own.
+    model_config = ConfigDict(json_schema_extra={"required": []})
+
+
 class _TranscriptTurn(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     role: Literal["user", "assistant"]
     text: str
-    provider: ProviderName
+    provider: SkipValidation[ProviderName]
     source: Literal["brain", "client", "provider"]
     interrupted: bool
     ts: datetime
@@ -39,7 +50,9 @@ class _TranscriptTurn(BaseModel):
 
 
 class _Attempt(BaseModel):
-    provider: ProviderName
+    model_config = ConfigDict(from_attributes=True)
+
+    provider: SkipValidation[ProviderName]
     provider_session_id: str | None
     started_at: datetime
     ended_at: datetime | None
@@ -51,8 +64,8 @@ class _SessionGet(BaseModel):
 
     id: str
     persona: str
-    status: Literal["active", "ended"]
-    provider: ProviderName
+    status: Literal["starting", "active", "ended"]
+    provider: SkipValidation[ProviderName]
     attempts: list[_Attempt]
     history: list[_TranscriptTurn]
     metadata: dict[str, object]
@@ -105,7 +118,7 @@ class _TurnResponse(BaseModel):
 
 SCHEMAS: dict[str, dict[str, object]] = {
     "session-grant": SessionGrant.model_json_schema(),
-    "error-body": _ErrorBody.model_json_schema(),
+    "error-body": _ErrorResponse.model_json_schema(),
     "transcript-turn": _TranscriptTurn.model_json_schema(),
     "session-get": _SessionGet.model_json_schema(),
     "turn-request": _TurnRequest.model_json_schema(),

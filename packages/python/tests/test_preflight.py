@@ -163,7 +163,8 @@ async def test_hosted_anam_cleanup_requires_exact_attempt_label(
                     "personaConfig": {"systemPrompt": make_marker(sid)} if key == "legacy" else {},
                 }
                 for key, label in records.items()
-            ]
+            ],
+            "meta": {"next": None, "lastPage": 1},
         }
     )
     respx.get(f"{ANAM}/sessions/concurrency").respond(json={"active": len(records)})
@@ -452,10 +453,10 @@ async def test_provider_default_honors_environment_brain_order(
 @pytest.mark.parametrize(
     ("suffix", "body"),
     [
-        ("", {"input_mode": "private" * 20_000}),
+        ("", {"input_mode": "private" * 5_000}),
         (
             "/ps_123/provider-session",
-            {"provider": "anam", "provider_session_id": "private" * 20_000},
+            {"provider": "anam", "provider_session_id": "private" * 2_000},
         ),
     ],
 )

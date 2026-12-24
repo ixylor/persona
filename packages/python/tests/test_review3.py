@@ -1126,7 +1126,9 @@ async def test_push_to_talk_turn_logs_commit_admission_and_completion_timing(
             key = (await stored(server, sid)).attempts[-1].key
             await c.post(BRAIN, json=keyed_body(sid, key), headers=BRAIN_AUTH)
             await server._runs.wait_idle()
-    assert getattr(records(caplog, "ptt.committed")[0], "turn_id", None) == "t1"
+    reference = getattr(records(caplog, "ptt.committed")[0], "turn_id", None)
+    assert reference and reference != "t1"
+    assert getattr(records(caplog, "brain.admitted")[0], "turn_id", None) == reference
     admitted = records(caplog, "brain.admitted")[0]
     assert isinstance(getattr(admitted, "commit_to_brain_ms", None), float)
     completed = records(caplog, "brain.completed")[0]

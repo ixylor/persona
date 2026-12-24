@@ -24,6 +24,8 @@ function voiceDetection(ptt: AdapterContext['ptt']): VoiceDetection {
 /** Browser Anam adapter. The SDK module is loaded only when selected. */
 export class AnamAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
+  /** Signal used to estimate when the avatar starts speaking. */
+  readonly speechOnsetSource = 'anam_message_stream';
   private client?: ReturnType<AnamModule['createClient']>;
   private context?: AdapterContext;
   private stopping = false;

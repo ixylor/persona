@@ -35,7 +35,8 @@ Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI,
 
 <Callout kind="cost">
   Provider sessions are billed by the minute. Every session the SDK starts has a hard length cap and
-  is stopped on every exit path. Read [Cost safety](/docs/cost-safety) before you go live.
+  is stopped on a best-effort basis. Pending cleanup is retried, and provider-side duration caps
+  still apply after a server crash. Read [Cost safety](/docs/cost-safety) before you go live.
 </Callout>
 
 ## Where to go next

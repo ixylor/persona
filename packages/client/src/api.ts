@@ -252,6 +252,7 @@ export class Api {
     body?: unknown,
     signal?: AbortSignal,
     token?: string,
+    keepalive?: boolean,
   ): Promise<T> {
     let response: Response;
     try {
@@ -260,6 +261,7 @@ export class Api {
         headers: requestHeaders(this.headers(), token),
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
+        ...(keepalive ? { keepalive } : {}),
       });
     } catch (cause) {
       throw new PersonaError('network_error', 'Server request failed', undefined, cause);
@@ -301,13 +303,18 @@ export class Api {
     persona?: string,
     metadata?: Record<string, unknown>,
     inputMode?: InputMode,
+    signal?: AbortSignal,
   ): Promise<SessionGrant> {
     return validateGrant(
-      await this.post('/sessions', {
-        persona,
-        metadata,
-        ...(inputMode ? { input_mode: inputMode } : {}),
-      }),
+      await this.post(
+        '/sessions',
+        {
+          persona,
+          metadata,
+          ...(inputMode ? { input_mode: inputMode } : {}),
+        },
+        signal,
+      ),
     );
   }
   async failover(
@@ -317,11 +324,12 @@ export class Api {
     target?: string,
     signal?: AbortSignal,
     token?: string,
+    expectedAttempt?: number,
   ): Promise<SessionGrant> {
     return validateGrant(
       await this.post(
         this.sessionPath(sid, 'failover'),
-        { from_provider, reason, target },
+        { from_provider, reason, target, expected_attempt: expectedAttempt },
         signal,
         token,
       ),
@@ -368,7 +376,7 @@ export class Api {
     try {
       return endResult(
         await Promise.race([
-          this.post(this.sessionPath(sid, 'end'), undefined, abort.signal, token),
+          this.post(this.sessionPath(sid, 'end'), undefined, abort.signal, token, true),
           deadline,
         ]),
       );

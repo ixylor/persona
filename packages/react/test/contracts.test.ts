@@ -1,28 +1,40 @@
 import { expect, it } from 'vitest';
-import { PersonaError, type SessionGrant, type TranscriptEvent } from '@ixylor/persona';
+import Ajv from 'ajv';
+import { validateCustomerGrant } from '../../client/src/api';
+import grants from './fixtures/session-grants.json';
+import { PersonaError, type TranscriptEvent } from '@ixylor/persona';
 import { usePersonaSession, useTranscript } from '../src';
 import grantSchema from '../../../contracts/session-grant.json';
 import turnSchema from '../../../contracts/transcript-turn.json';
 import errorSchema from '../../../contracts/error-body.json';
 
-it('accepts typed fixtures matching the server-generated contract schemas', () => {
-  const grant = {
-    session_id: 'ps_fixture',
-    persona: 'demo',
-    provider: 'anam',
-    attempt: 1,
-    remaining: ['tavus'],
-    client_token: 'fixture-token',
-    max_session_seconds: 300,
-    deadline_at: '2026-12-19T12:05:00+00:00',
-    credentials: { type: 'anam', session_token: 'fake' },
-    client_config: {
-      start_timeout_ms: 1000,
-      media_stall_ms: 8000,
-      input_mode: 'hands_free',
-      camera_to_provider: false,
-    },
-  } satisfies SessionGrant;
+const schema = new Ajv({ schemaId: 'auto' }).compile(grantSchema);
+
+it.each(grants)(
+  'accepts a captured $provider create response in the shared schema and browser decoder',
+  (grant) => {
+    expect(schema(grant), JSON.stringify(schema.errors)).toBe(true);
+    expect(validateCustomerGrant(grant)).toEqual(grant);
+  },
+);
+
+it.each(grants)('rejects invalid $provider customer grants at both boundaries', (grant) => {
+  const { ptt: _ptt, ...withoutPtt } = grant.client_config;
+  expect(_ptt).toBeDefined();
+  for (const bad of [
+    { ...grant, session_id: 'ps_fixture' },
+    { ...grant, client_token: 'short' },
+    { ...grant, client_config: withoutPtt },
+    { ...grant, credentials: { type: grant.provider } },
+  ]) {
+    expect(schema(bad)).toBe(false);
+    expect(() => validateCustomerGrant(bad)).toThrow(
+      expect.objectContaining({ code: 'invalid_grant' }),
+    );
+  }
+});
+
+it('matches the transcript and error contracts and exposes the corresponding hooks', () => {
   const turn = {
     id: 'turn1',
     role: 'assistant',
@@ -35,7 +47,6 @@ it('accepts typed fixtures matching the server-generated contract schemas', () =
   } as const;
   const clientTurn: TranscriptEvent = turn;
   const error = { error: 'mic_permission_denied' };
-  expect(grantSchema.required.every((key) => key in grant)).toBe(true);
   expect(turnSchema.required.every((key) => key in turn)).toBe(true);
   expect(clientTurn.text).toBe('Hello');
   expect(errorSchema.required.every((key) => key in error)).toBe(true);

@@ -241,7 +241,9 @@ function controller(options: { validate?: (text: string) => void } = {}) {
       deliver: (text) => {
         delivered.push(text);
       },
-      record: (text) => recorded.push(text),
+      record: (text) => () => {
+        recorded.push(text);
+      },
       emitTurn: (event) => turns.push(event),
       emitError: (error) => failures.push(error.code),
       validate: options.validate,
@@ -771,7 +773,11 @@ describe('R20: turn timing', () => {
     adapter.emit('speaking', { role: 'assistant', speaking: false });
     adapter.emit('speaking', { role: 'assistant', speaking: true });
     expect(metrics).toEqual([
-      { turn_id: committed?.turn_id, release_to_first_audio_ms: expect.any(Number) as number },
+      {
+        turn_id: committed?.turn_id,
+        release_to_first_audio_ms: expect.any(Number) as number,
+        source: 'adapter_speaking_event',
+      },
     ]);
     const first = metrics[0] as { release_to_first_audio_ms: number };
     expect(first.release_to_first_audio_ms).toBeGreaterThanOrEqual(420);

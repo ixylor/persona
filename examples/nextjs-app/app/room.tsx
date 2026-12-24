@@ -48,7 +48,9 @@ function Workspace({ mode, sessionId }: { mode: Mode; sessionId: string | null }
     });
     const offMetrics = session.on('metrics', (value) => {
       console.info('[persona-demo] turn metrics', value);
-      log(`Turn ${value.turn_id}: release→first audio ${value.release_to_first_audio_ms} ms`);
+      log(
+        `Turn ${value.turn_id}: release→speech signal ${value.release_to_first_audio_ms} ms (${value.source ?? 'unspecified'})`,
+      );
     });
     const offEnd = session.on('end', (value) => {
       log(`Provider stop ${value.stop}`);

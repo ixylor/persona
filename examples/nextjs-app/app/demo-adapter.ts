@@ -29,6 +29,8 @@ export class DemoAdapter extends FakeAdapter {
   private stream: MediaStream | null = null;
   private frameTimer: ReturnType<typeof setInterval> | null = null;
   private speechTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelStart?: () => void;
+  private demoStopped = false;
   private speechId = '';
   private provider: Provider;
   private inputMode: AdapterContext['inputMode'] = 'hands_free';
@@ -70,8 +72,17 @@ export class DemoAdapter extends FakeAdapter {
     credentials: SessionGrant['credentials'],
     context: AdapterContext,
   ): Promise<void> {
-    if (this.provider === 'tavus') await new Promise<void>((resolve) => setTimeout(resolve, 400));
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 400);
+      this.cancelStart = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+    this.cancelStart = undefined;
+    if (this.isStopped()) return;
     await super.start(credentials, context);
+    if (this.isStopped()) return;
     const id =
       credentials.type === 'anam' ? credentials.session_token : credentials.conversation_id;
     this.sessionId = /^fake-(ps_[0-9a-f]{26})/.exec(id)?.[1] ?? '';
@@ -214,7 +225,12 @@ export class DemoAdapter extends FakeAdapter {
   fail(): void {
     this.emit('failure', { provider: this.provider, kind: 'simulated_failure' });
   }
+  private isStopped(): boolean {
+    return this.demoStopped;
+  }
   override async stop(): Promise<void> {
+    this.demoStopped = true;
+    this.cancelStart?.();
     if (this.frameTimer) clearInterval(this.frameTimer);
     if (this.speechTimer) clearTimeout(this.speechTimer);
     this.stream?.getTracks().forEach((track) => track.stop());

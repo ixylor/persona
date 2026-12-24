@@ -120,11 +120,16 @@ class InMemoryStore:
             self._sessions[session.id] = session
 
     async def append_turn(self, session_id: str, turn: TranscriptTurn) -> None:
-        """Append one conversation turn, keeping the latest 500."""
+        """Append a turn, retaining 500 brain turns and 500 reconciliation turns."""
         async with self._lock:
             history = self._sessions[session_id].history
             history.append(turn)
-            del history[:-500]
+            trusted = turn.source == "brain"
+            matching = [
+                index for index, item in enumerate(history) if (item.source == "brain") == trusted
+            ]
+            if len(matching) > 500:
+                del history[matching[0]]
 
     async def find_by_provider_session(self, provider_session_id: str) -> Session | None:
         """Find a session by provider conversation id."""

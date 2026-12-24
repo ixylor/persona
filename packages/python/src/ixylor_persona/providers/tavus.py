@@ -30,7 +30,7 @@ from ..config import Persona, TavusConfig
 from ..marker import make_marker, placeholder
 from ..models import Session, TranscriptTurn, utcnow
 from ..store import InMemoryStore, _TavusPalStore
-from .base import AmbiguousStartError, _read_resource, _write_resource
+from .base import AmbiguousStartError, _IncompleteListingError, _read_resource, _write_resource
 
 _PALS_URL = "https://tavusapi.com/v2/pals"
 _CONVERSATIONS_URL = "https://tavusapi.com/v2/conversations"
@@ -516,10 +516,18 @@ class TavusAdapter:
             f"https://tavusapi.com/v2/conversations/{provider_session_id}/end",
             headers=self._headers,
         )
-        if response.status_code == 404 or (
-            response.status_code == 400 and "ended" in response.text.lower()
-        ):
+        if response.status_code == 404:
             return
+        if response.status_code == 400:
+            status = await _read_resource(
+                self._client, _CONVERSATIONS_URL, provider_session_id, self._headers
+            )
+            if status.status_code == 404:
+                return
+            if status.is_success:
+                data = status.json()
+                if isinstance(data, dict) and data.get("status") == "ended":
+                    return
         response.raise_for_status()
 
     async def verify_owner(self, provider_session_id: str, session_id: str) -> bool:
@@ -598,9 +606,11 @@ class TavusAdapter:
             )
             response.raise_for_status()
             data = response.json()
-            entries = data.get("data", data.get("conversations", []))
+            entries = (
+                data.get("data", data.get("conversations")) if isinstance(data, dict) else None
+            )
             if not isinstance(entries, list):
-                raise TypeError("invalid Tavus conversation list")
+                break
             seen += len(entries)
             for entry in entries:
                 if not isinstance(entry, dict):
@@ -617,9 +627,11 @@ class TavusAdapter:
                         }
                     )
             total = data.get("total_count")
-            if not entries or not isinstance(total, int) or seen >= total:
+            if type(total) is int and seen >= total >= 0:
                 return owned
-        return owned
+            if not entries or type(total) is not int:
+                break
+        raise _IncompleteListingError("Tavus", owned)
 
 
 def transcript_turns(items: object) -> list[TranscriptTurn]:

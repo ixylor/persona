@@ -132,7 +132,11 @@ describe('session state machine properties', () => {
               provider: session.getActiveProvider(),
               kind: 'transport_failure',
             });
-          if (step === 'switch') await session.switchProvider();
+          if (step === 'switch') {
+            await session.switchProvider().catch((cause: unknown) => {
+              expect(cause).toMatchObject({ code: 'no_provider_left' });
+            });
+          }
           if (step === 'press') session.pushToTalk(true);
           if (step === 'release') session.pushToTalk(false);
           if (step === 'tick') await vi.advanceTimersByTimeAsync(500);

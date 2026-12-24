@@ -80,6 +80,11 @@ class InputConfig(BaseModel):
     """Deprecated alias: ``True`` means ``camera: "optional"``."""
     perception_to_brain: bool = False
 
+    @field_validator("camera", mode="before")
+    @classmethod
+    def _yaml_camera_off(cls, value: object) -> object:
+        return "off" if value is False else value
+
     def _camera(self) -> CameraMode:
         if self.camera is not None:
             return self.camera
@@ -229,9 +234,15 @@ class Persona(BaseModel):
 
     @property
     def camera(self) -> CameraMode:
-        """Effective camera requirement: ``input.camera``, else derived from the deprecated
+        """Configured camera preference: ``input.camera``, else derived from the deprecated
         ``input.camera_to_provider`` ("optional" when true)."""
         return self.input._camera()
+
+    @property
+    def effective_camera(self) -> CameraMode:
+        """Camera requirement for a resolved order, or the preference before resolution."""
+        order = self.failover.order
+        return self.camera if order is None else self._camera_for(order)
 
     def _camera_for(self, order: Sequence[str]) -> CameraMode:
         # No camera-capable provider left in the order means no attempt can use the camera.

@@ -38,6 +38,7 @@ class _Session:
 class _Circuit:
     failures: int = 0
     until: float | None = None
+    trial: bool = False
 
 
 def _order(names: Sequence[str], llms: Mapping[str, object]) -> tuple[str, ...]:
@@ -156,8 +157,12 @@ class FallbackBrain:
         state = self._lookup(session_id)
         return state.reason if state else None
 
-    def _record(self, name: str, kind: str | None) -> None:
-        circuit = self._circuits[name]
+    def _record(
+        self, name: str, kind: str | None, ctx: BrainContext, circuit: _Circuit, trial: bool
+    ) -> None:
+        if self._circuits[name] is not circuit or (circuit.trial and not trial):
+            return
+        ids = {"session_id": ctx.session_id, "generation_id": ctx.generation_id}
         if kind in ("error", "timeout"):
             circuit.failures += 1
             if circuit.failures >= self._threshold or circuit.until is not None:
@@ -169,13 +174,14 @@ class FallbackBrain:
                         "llm": name,
                         "failures": circuit.failures,
                         "cooldown_s": self._cooldown,
+                        **ids,
                     },
                 )
         elif kind is None:
             if circuit.until is not None:
                 _log.info(
                     "brain.llm.circuit_closed",
-                    extra={"event": "brain.llm.circuit_closed", "llm": name},
+                    extra={"event": "brain.llm.circuit_closed", "llm": name, **ids},
                 )
             self._circuits[name] = _Circuit()
 
@@ -269,7 +275,8 @@ class FallbackBrain:
         ready = [
             (i, n)
             for i, n in candidates
-            if (until := self._circuits[n].until) is None or until <= now
+            if not self._circuits[n].trial
+            and ((until := self._circuits[n].until) is None or until <= now)
         ]
         ids = {"session_id": sid, "generation_id": ctx.generation_id}
         tried: list[str] = []
@@ -282,6 +289,14 @@ class FallbackBrain:
             # A concurrent turn may have advanced this session while we were streaming.
             if index < state.start:
                 continue
+            circuit = self._circuits[name]
+            trial = circuit.until is not None
+            if trial:
+                if circuit.trial or (
+                    ready and circuit.until is not None and circuit.until > self._clock()
+                ):
+                    continue
+                circuit.trial = True
             if tried:
                 state.reason = kind
                 _log.info(
@@ -310,30 +325,35 @@ class FallbackBrain:
             kind = "empty"
             spoken = False
             try:
-                stream = (
-                    llm.stream(request) if isinstance(llm, LLMAdapter) else _plain(llm, ctx, system)
-                )
-                async with aclosing(self._attempt(stream, ctx)) as events:
-                    async for item in events:
-                        if isinstance(item, str):
-                            released += item
-                            spoken = spoken or bool(item.strip())
-                            yield item
-                        elif item.reason in ("refusal", "content_filter"):
-                            kind = item.reason
-                        elif spoken or start:
-                            # A continuation may legitimately add nothing: the cut-off
-                            # answer was already complete, so a clean stop is success.
-                            self._record(name, None)
-                            return
-            except LLMError as exc:
-                kind, status, error_class = exc.kind, exc.status, exc.error_class
-            if ctx.cancelled.is_set():
-                return
-            sticky = kind in ("refusal", "content_filter")
-            if sticky:
-                state.start = max(state.start, index + 1)
-            self._record(name, kind)
+                try:
+                    stream = (
+                        llm.stream(request)
+                        if isinstance(llm, LLMAdapter)
+                        else _plain(llm, ctx, system)
+                    )
+                    async with aclosing(self._attempt(stream, ctx)) as events:
+                        async for item in events:
+                            if isinstance(item, str):
+                                released += item
+                                spoken = spoken or bool(item.strip())
+                                yield item
+                            elif item.reason in ("refusal", "content_filter"):
+                                kind = item.reason
+                            elif spoken or start:
+                                # A continuation may legitimately add nothing.
+                                self._record(name, None, ctx, circuit, trial)
+                                return
+                except LLMError as exc:
+                    kind, status, error_class = exc.kind, exc.status, exc.error_class
+                if ctx.cancelled.is_set():
+                    return
+                sticky = kind in ("refusal", "content_filter")
+                if sticky:
+                    state.start = max(state.start, index + 1)
+                self._record(name, kind, ctx, circuit, trial)
+            finally:
+                if trial:
+                    circuit.trial = False
             _log.warning(
                 "brain.llm.failed",
                 extra=dict(

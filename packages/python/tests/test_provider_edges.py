@@ -101,7 +101,7 @@ async def test_tavus_list_active_rejects_invalid_shape() -> None:
         respx.get("https://tavusapi.com/v2/conversations").mock(
             return_value=httpx.Response(200, json={"data": "bad"})
         )
-        with pytest.raises(TypeError, match="conversation list"):
+        with pytest.raises(ValueError, match="Incomplete Tavus listing"):
             await TavusAdapter("k", "s", "c", "https://host").list_active()
 
 

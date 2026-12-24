@@ -188,9 +188,13 @@ async def test_anam_list_active_follows_next_page() -> None:
 async def test_anam_list_active_is_bounded_by_max_pages() -> None:
     with respx.mock:
         route = respx.get(SESSIONS).mock(
-            return_value=httpx.Response(200, json={"data": [anam_entry()], "meta": {"next": 2}})
+            side_effect=[
+                httpx.Response(200, json={"data": [anam_entry()], "meta": {"next": page + 1}})
+                for page in range(1, 4)
+            ]
         )
-        await AnamAdapter("key", "llm").list_active(max_pages=3)
+        with pytest.raises(ValueError, match="Incomplete Anam listing"):
+            await AnamAdapter("key", "llm").list_active(max_pages=3)
     assert route.call_count == 3
 
 
@@ -198,12 +202,15 @@ async def test_anam_list_active_is_bounded_by_max_pages() -> None:
 async def test_anam_list_active_handles_empty_and_malformed_pages() -> None:
     with respx.mock:
         respx.get(SESSIONS).mock(
-            return_value=httpx.Response(200, json={"data": ["junk", anam_entry(id=7)], "meta": {}})
+            return_value=httpx.Response(
+                200, json={"data": ["junk", anam_entry(id=7)], "meta": {"next": None}}
+            )
         )
         assert await AnamAdapter("key", "llm").list_active() == []
     with respx.mock:
         respx.get(SESSIONS).mock(return_value=httpx.Response(200, json=[]))
-        assert await AnamAdapter("key", "llm").list_active() == []
+        with pytest.raises(ValueError, match="Incomplete Anam listing"):
+            await AnamAdapter("key", "llm").list_active()
 
 
 @pytest.mark.asyncio
@@ -274,7 +281,8 @@ async def test_tavus_list_active_is_bounded_by_max_pages() -> None:
         route = respx.get(CONVERSATIONS).mock(
             return_value=httpx.Response(200, json={"data": [tavus_entry()], "total_count": 999})
         )
-        await TavusAdapter("k", "s", "c", "https://host").list_active(max_pages=2)
+        with pytest.raises(ValueError, match="Incomplete Tavus listing"):
+            await TavusAdapter("k", "s", "c", "https://host").list_active(max_pages=2)
     assert route.call_count == 2
 
 

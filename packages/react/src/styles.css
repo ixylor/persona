@@ -19,7 +19,7 @@
   --psdk-bg: #101525;
   --psdk-fg: #f4f5fb;
   --psdk-surface: #1b2337;
-  --psdk-accent: #a18cff;
+  --psdk-accent: #6d50d8;
 }
 .psdk-stage,
 .psdk-transcript {
@@ -185,7 +185,7 @@
 }
 .psdk-room .psdk-primary {
   background: var(--psdk-accent);
-  color: white;
+  color: var(--psdk-accent-fg, white);
   border-color: var(--psdk-accent);
 }
 .psdk-transcript {

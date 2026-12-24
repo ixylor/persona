@@ -4,6 +4,7 @@
  * Anam session id must reach the session (and so the server) even when learned late.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DailyEventObject } from '@daily-co/daily-js';
 import { AnamEvent } from '@anam-ai/js-sdk';
 import { AnamAdapter } from '../src/adapters/anam';
 import { TavusAdapter } from '../src/adapters/tavus';
@@ -118,6 +119,64 @@ describe('Anam start cancellation', () => {
 });
 
 describe('Tavus start cancellation', () => {
+  function setupTavus() {
+    const sdk = createDailySdkMock();
+    const media = conformanceContext();
+    const adapter = new TavusAdapter(() =>
+      Promise.resolve({ default: sdk.factory } as unknown as typeof import('@daily-co/daily-js')),
+    );
+    return { sdk, media, adapter };
+  }
+  function replicaVideo(sdk: ReturnType<typeof createDailySdkMock>) {
+    sdk.emit('track-started', {
+      participant: { user_id: 'tavus-replica', tracks: { video: {} } },
+      type: 'video',
+      track: {},
+    } as DailyEventObject<'track-started'>);
+  }
+  it('sets the selected camera and effective mute before a pending Daily join', async () => {
+    const { sdk, media, adapter } = setupTavus();
+    const joining = deferred<undefined>();
+    sdk.call.join = () => joining.promise;
+    media.context.devices.camera = 'selected';
+    media.context.micMuted = true;
+    const starting = adapter.start(tavusCredentials, media.context);
+    await vi.advanceTimersByTimeAsync(0);
+    const initial = sdk.options;
+    await adapter.stop();
+    joining.resolve(undefined);
+    await expect(starting).rejects.toThrow('stopped during start');
+    media.context.videoEl.remove();
+    expect(initial).toMatchObject({
+      videoSource: 'selected',
+      startVideoOff: true,
+      startAudioOff: true,
+    });
+  });
+  it('keeps one video watcher and ignores replacement tracks during delayed leave', async () => {
+    const { sdk, media, adapter } = setupTavus();
+    const originalLeave = sdk.call.leave;
+    const leave = deferred<undefined>();
+    sdk.call.leave = () => leave.promise.then(originalLeave);
+    const started = adapter.start(tavusCredentials, media.context);
+    await vi.advanceTimersByTimeAsync(0);
+    replicaVideo(sdk);
+    replicaVideo(sdk);
+    const watchers = media.frameCallbackCount();
+    media.fireFrame();
+    await started;
+    const stopped = adapter.stop();
+    replicaVideo(sdk);
+    const duringLeave = media.frameCallbackCount();
+    leave.resolve(undefined);
+    await stopped;
+    media.context.videoEl.remove();
+    expect(watchers).toBe(1);
+    expect(duringLeave).toBe(0);
+    expect(sdk.listenerCount()).toBe(0);
+    expect(sdk.destroyed).toBe(true);
+  });
+
   it('joins nothing when stopped while the Daily module is loading', async () => {
     const sdk = createDailySdkMock();
     const join = vi.spyOn(sdk.call, 'join');

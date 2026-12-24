@@ -27,7 +27,7 @@ ixylor-persona setup --public-base-url https://persona.example.com --dry-run
 | `--replace`         | Update the registered Anam LLM and Tavus PALs in place. Refuses provider-hosted IDs. |
 | `--wait-seconds`    | Maximum wait for public DNS and HTTPS health before registration. Defaults to 60.    |
 
-Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It also refuses, before any provider request, to change an LLM or PAL that a persona in `--personas` marks as provider-hosted, because those belong to you and the SDK never modifies them. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values in the server environment. Rerun setup with `--replace` only if the public URL changes. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
+Live setup checks the required environment, resolves the public host and verifies `GET {prefix}/health` before making registration requests. Dry run can preview without provider keys or network requests. Setup keeps configured IDs by default. With `--replace`, setup reads and verifies SDK ownership before updating. It refuses unverifiable resources and conflicting PAL assignments. It also refuses, before any provider request, to change an LLM or PAL that a persona in `--personas` marks as provider-hosted, because those belong to you and the SDK never modifies them. It creates a resource when the ID is unset or missing. Save the printed `ANAM_LLM_ID` and `TAVUS_PAL_ID` values in the server environment. Rerun setup with `--replace` when the public URL, mount prefix or brain secret changes. A failed provider write reports the provider, operation, resource ID for updates, HTTP status and up to 1 KiB of the response body with nested credential fields and configured secrets masked.
 
 See [Provider setup](/docs/provider-setup) for the IDs to save and the replacement workflow.
 
@@ -35,10 +35,11 @@ See [Provider setup](/docs/provider-setup) for the IDs to save and the replaceme
 
 ```sh
 ixylor-persona check
+ixylor-persona check --verify-brain-secret
 ixylor-persona check --brain
 ```
 
-`check` validates the configured providers' environment, checks the public HTTPS `/health` response and verifies that the SDK brain endpoint returns `401` for an invalid bearer secret. It uses `PERSONA_PUBLIC_BASE_URL` unless `--public-base-url` is supplied, and `--prefix` defaults to `/persona`. It opens no avatar session. With `--brain`, it sends a short test message through the configured primary built-in brain in `PERSONA_BRAIN_ORDER` and prints the first tokens and latency. That flag makes one model request. Exit code `0` means the checks passed and `2` means a problem was found.
+`check` validates the configured providers' environment, checks the public HTTPS `/health` response and verifies that the SDK brain endpoint returns `401` for an invalid bearer secret. It uses `PERSONA_PUBLIC_BASE_URL` unless `--public-base-url` is supplied, and `--prefix` defaults to `/persona`. It opens no avatar session. Use `--verify-brain-secret` for a deployment you control. It sends the configured secret over HTTPS with an empty request, which verifies that the route accepts it without invoking an LLM. This tests the server credential. Use setup to update the provider registrations. With `--brain`, it sends a short test message through the configured primary built-in brain in `PERSONA_BRAIN_ORDER` and prints the first tokens and latency. That flag makes one model request. Exit code `0` means the checks passed and `2` means a problem was found.
 
 For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on `validate_persona` or session start.
 
@@ -49,7 +50,7 @@ ixylor-persona status
 ixylor-persona list
 ```
 
-`status` reports this SDK's active session counts per provider and separately shows the account-wide Anam count when available. `list` gives the provider session ID and SDK session ID for each owned open session. Both report incomplete results if a provider query fails.
+`status` reports this SDK's active session counts per provider and separately shows the account-wide Anam count when available. `list` gives the provider session ID and SDK session ID for each owned open session. Both report incomplete results and exit 2 when a provider query fails, a response cannot establish that the listing is complete, or a page limit is reached.
 
 ## End open sessions
 
@@ -58,7 +59,7 @@ ixylor-persona kill-all
 ixylor-persona kill-all --yes
 ```
 
-`kill-all` stops every SDK-owned session on the configured provider keys across all deployments. On a terminal, it lists owned sessions and, when there are sessions to end, asks `End N session(s)? [y/N]`. `--yes` skips the prompt. A non-interactive invocation without `--yes` currently lists sessions and prints a deprecation warning. Use `list` for inspection and `kill-all --yes` for scripted cleanup.
+`kill-all` attempts to stop the SDK-owned sessions it finds on the configured provider keys across all deployments. It exits 2 if listings or stops are incomplete. On a terminal, it lists owned sessions and, when there are sessions to end, asks `End N session(s)? [y/N]`. `--yes` skips the prompt. A non-interactive invocation without `--yes` currently lists sessions and prints a deprecation warning. Use `list` for inspection and `kill-all --yes` for scripted cleanup.
 
 ## Export contracts
 

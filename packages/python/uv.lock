@@ -859,7 +859,7 @@ wheels = [
 
 [[package]]
 name = "ixylor-persona"
-version = "0.4.1"
+version = "0.4.2"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -900,7 +900,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=2.23.0" },
-    { name = "fastapi", specifier = ">=0.168.3" },
+    { name = "fastapi", specifier = ">=0.136.3" },
     { name = "google-genai", marker = "extra == 'google'", specifier = ">=3.12.0" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "openai", marker = "extra == 'azure'", specifier = ">=3.74.1" },

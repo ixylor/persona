@@ -44,14 +44,29 @@ export interface SessionEvents {
   turn: TurnEvent;
   /** Push to talk became available or unavailable (e.g. while an opening greeting plays). */
   talk: { available: boolean };
-  /** Latency of a committed push-to-talk turn: release to the avatar starting to speak. */
-  metrics: { turn_id: string; release_to_first_audio_ms: number };
+  /** Estimated latency from push-to-talk release to a provider's speech-onset signal. */
+  metrics: {
+    turn_id: string;
+    release_to_first_audio_ms: number;
+    /** Signal used for the estimate. */
+    source?: ClientAdapter['speechOnsetSource'] | 'adapter_speaking_event';
+  };
   /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
   end: EndResult;
 }
+/**
+ * Refusals the server sends before it stops the current provider, so the call can go on. After
+ * any other failure the provider may already be stopped.
+ */
+const REJECTED_BEFORE_SWITCH = new Set([
+  'stale_attempt',
+  'provider_mismatch',
+  'switch_limit_reached',
+  'no_provider_left',
+]);
 /** One browser session, including provider failover and local controls. */
 export class PersonaSession {
-  private readonly events: Emitter<SessionEvents>;
+  private readonly events: Emitter<SessionEvents & { cameraSharing: boolean }>;
   private readonly transcript = new TranscriptStore();
   private readonly usedProviders = new Set<ProviderName>();
   private readonly videoEl: HTMLVideoElement;
@@ -61,6 +76,8 @@ export class PersonaSession {
   private attemptStream?: MediaStream;
   private queue: Promise<void> = Promise.resolve();
   private ended = false;
+  private connecting?: Promise<void>;
+  private sessionDeadline?: ReturnType<typeof setTimeout>;
   private serverEnded = false;
   private endReason = 'user';
   private pagehideListening = true;
@@ -79,6 +96,9 @@ export class PersonaSession {
   private micEnabled = true;
   private pttHeld = false;
   private cameraEnabled = false;
+  private cameraShared = false;
+  private removeCameraObserver?: () => void;
+  private cameraAction = 0;
   private speaking = false;
   private autoplayBlocked = false;
   private devices: { mic?: string; camera?: string; speaker?: string } = {};
@@ -109,9 +129,21 @@ export class PersonaSession {
    * server to end the session with a beacon (keepalive fetch if the beacon is refused).
    */
   private readonly pagehide = (): void => {
+    this.removePagehideListener();
+    if (!this.serverEnded) this.sendEndBeacon();
     if (this.ended) return;
+    this.beginLocalEnd();
+    this.setState('ended');
+    void this.enqueue(() => this.stopAdapter());
+  };
+  private sendEndBeacon(): void {
+    void this.api.beacon(this.grant.session_id, this.clientToken).catch((cause: unknown) => {
+      this.logger.warn('session.end_beacon_failed', { session_id: this.grant.session_id });
+      this.events.emit('error', this.toError(cause));
+    });
+  }
+  private beginLocalEnd(): void {
     this.ended = true;
-    this.endReason = 'pagehide';
     ++this.generation;
     this.stopHeartbeat();
     this.clearWatchdog();
@@ -119,19 +151,18 @@ export class PersonaSession {
     this.turns.dispose();
     this.failoverAbort?.abort();
     this.cancelWait?.();
-    this.removePagehideListener();
-    this.serverEnded = true;
-    this.api.beacon(this.grant.session_id, this.clientToken).catch((cause: unknown) => {
-      this.logger.warn('session.end_beacon_failed', { session_id: this.grant.session_id });
-      this.events.emit('error', this.toError(cause));
-    });
+    if (this.sessionDeadline !== undefined) this.clock.clearTimeout(this.sessionDeadline);
+    document.removeEventListener('visibilitychange', this.visibilityChanged);
+    this.cameraEnabled = false;
+    this.setCameraSharing(false);
     this.releaseLocalMedia();
-    this.setState('ended');
-    void this.enqueue(async () => {
-      await this.stopAdapter();
-      this.videoEl.remove();
-      this.audioEl.remove();
-    });
+    this.videoEl.srcObject = null;
+    this.audioEl.srcObject = null;
+    this.videoEl.remove();
+    this.audioEl.remove();
+  }
+  private readonly visibilityChanged = (): void => {
+    this.lastFrame = this.clock.now();
   };
   private releaseLocalMedia(): void {
     this.media.stop();
@@ -176,7 +207,7 @@ export class PersonaSession {
     /** A camera prepared before connecting is live: start with it on (unless the grant is `off`). */
     camera = false,
   ) {
-    this.events = new Emitter<SessionEvents>(logger);
+    this.events = new Emitter(logger);
     this.mode = inputMode ?? grant.client_config.input_mode;
     this.cameraEnabled = camera && cameraPolicy(grant) !== 'off';
     this.devices = { ...devices };
@@ -197,9 +228,7 @@ export class PersonaSession {
         post: (body, signal) =>
           this.api.turn(this.grant.session_id, body, signal, this.clientToken),
         deliver: (text) => this.deliver(text),
-        record: (text, turnId) => {
-          this.recordTurn(text, turnId);
-        },
+        record: (text, turnId) => this.prepareTranscriptTurn(text, turnId),
         emitTurn: (event) => {
           this.events.emit('turn', event);
         },
@@ -226,8 +255,10 @@ export class PersonaSession {
         },
       },
       this.mode,
+      grant.client_config.input_mode,
     );
     window.addEventListener('pagehide', this.pagehide);
+    document.addEventListener('visibilitychange', this.visibilityChanged);
     if (devices.speaker) void this.setSpeakerDevice(devices.speaker).catch(() => undefined);
   }
   /** Send a committed turn to the live provider (the turn controller waits for one). */
@@ -237,9 +268,11 @@ export class PersonaSession {
     await adapter.sendUserMessage(text);
   }
   /** The single user transcript entry of a committed push-to-talk turn. */
-  private recordTurn(text: string, turnId: string): void {
+  private prepareTranscriptTurn(text: string, turnId: string): () => void {
+    const attempt = this.grant.attempt;
     const turn: TranscriptEvent = {
       id: `ptt:${turnId}`,
+      attempt,
       role: 'user',
       text,
       final: true,
@@ -248,9 +281,10 @@ export class PersonaSession {
       // Between the last provider turn and the reply the provider will number next.
       seq: this.lastSeq === undefined ? undefined : this.lastSeq + 0.5,
     };
-    // A fresh id: always inserted.
-    this.transcript.upsert(turn, this.grant.attempt);
-    this.events.emit('transcript', turn);
+    const insert = this.transcript.reserve(turn, attempt);
+    return () => {
+      if (insert()) this.events.emit('transcript', turn);
+    };
   }
   /** Subscribe to a typed session event. */
   on<K extends keyof SessionEvents>(
@@ -271,7 +305,7 @@ export class PersonaSession {
     else if (value !== 'idle') this.scheduleHeartbeat();
   }
   private scheduleHeartbeat(): void {
-    if (this.ended || this.heartbeatTimer || this.heartbeatAbort) return;
+    if (this.ended || this.isErrorState() || this.heartbeatTimer || this.heartbeatAbort) return;
     this.heartbeatTimer = this.clock.setTimeout(() => {
       this.heartbeatTimer = undefined;
       void this.sendHeartbeat();
@@ -296,6 +330,12 @@ export class PersonaSession {
         deadline,
       ]);
     } catch (cause) {
+      if (cause instanceof PersonaError && [401, 404, 410].includes(cause.status ?? 0)) {
+        this.serverEnded = true;
+        this.removePagehideListener();
+        void this.end();
+        return;
+      }
       if (!this.isEnded() && !this.isErrorState())
         this.logger.warn('heartbeat.failed', {
           session_id: this.grant.session_id,
@@ -340,12 +380,27 @@ export class PersonaSession {
   }
   /** Begin the first provider attempt. */
   connect(): Promise<void> {
-    return this.enqueue(async () => {
+    if (this.connecting) return this.connecting;
+    this.connecting = this.enqueue(async () => {
       if (this.ended) return;
       if (!liveMicrophone(this.media.getStream())) throw microphoneNotReady();
+      this.scheduleSessionDeadline();
       this.setState('connecting');
       await this.attempt();
     });
+    return this.connecting;
+  }
+  private scheduleSessionDeadline(): void {
+    if (this.sessionDeadline !== undefined) this.clock.clearTimeout(this.sessionDeadline);
+    // Remaining seconds, never `deadline_at`: the visitor's clock may be wrong.
+    const seconds = this.grant.max_session_seconds;
+    if (seconds === undefined) return;
+    this.sessionDeadline = this.clock.setTimeout(() => {
+      this.endReason = 'max_session';
+      void this.end().catch((cause: unknown) => {
+        this.events.emit('error', this.toError(cause));
+      });
+    }, seconds * 1000);
   }
   private async attempt(): Promise<void> {
     if (this.ended) return;
@@ -411,9 +466,11 @@ export class PersonaSession {
       this.grant.client_config.greeting === true && adapter.greetsBeforeListening === true,
     );
     adapter.events.on('failure', (signal) => {
+      if (this.isAttemptCancelled(token)) return;
       this.failure(signal);
     });
     adapter.events.on('warning', (warning) => {
+      if (this.isAttemptCancelled(token)) return;
       // Non-fatal: logged and reported, the session continues.
       this.logger.warn('provider.warning', {
         session_id: this.grant.session_id,
@@ -428,20 +485,30 @@ export class PersonaSession {
         ),
       );
     });
-    adapter.events.on('transcript', (turn) => {
+    adapter.events.on('transcript', (event) => {
+      if (this.isAttemptCancelled(token)) return;
+      const turn = { ...event, attempt: attemptNumber };
       if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
         this.lastSeq = turn.seq;
       if (turn.role === 'assistant' && turn.final) this.awaitingReply = false;
-      if (!this.hosted() && this.turns.handleTranscript(turn)) return;
+      if (
+        !this.hosted() &&
+        this.turns.handleTranscript({
+          ...turn,
+          id: JSON.stringify([attemptNumber, turn.provider, turn.id]),
+        })
+      )
+        return;
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
     });
     adapter.events.on('speaking', (value) => {
+      if (this.isAttemptCancelled(token)) return;
       if (this.speakingRoles.get(value.role) === value.speaking) return;
       this.speakingRoles.set(value.role, value.speaking);
       if (value.role === 'assistant') {
         this.speaking = value.speaking;
         if (!value.speaking) this.setGreetingGate(false);
-        else this.reportFirstAudio();
+        else this.reportFirstAudio(adapter.speechOnsetSource);
       } else if (!this.hosted()) this.turns.handleSpeech(value.speaking);
       this.events.emit('speaking', value);
     });
@@ -450,10 +517,16 @@ export class PersonaSession {
       // the server, which verifies ownership and stops that provider session.
       this.reportProviderSession(provider, id);
     });
+    this.removeCameraObserver = adapter.onCameraSharing?.((shared) => {
+      if (!this.isAttemptCancelled(token))
+        this.setCameraSharing(shared && this.cameraEnabled && this.sendsCamera());
+    });
     adapter.events.on('videoFrame', () => {
+      if (this.isAttemptCancelled(token)) return;
       this.lastFrame = this.clock.now();
     });
     adapter.events.on('autoplayBlocked', () => {
+      if (this.isAttemptCancelled(token)) return;
       this.autoplayBlocked = true;
       if (this.state === 'live') this.setState('needs_user_gesture');
     });
@@ -517,7 +590,7 @@ export class PersonaSession {
       if (!this.isAutoplayBlocked()) this.scheduleStall(token);
       if (!this.hosted()) {
         // The server gate follows the session's mode; tell it again for every live provider.
-        void this.turns.syncMode();
+        void this.turns.syncMode(true);
         // Turns finished while no provider was live are committed and sent now.
         this.turns.resume();
       }
@@ -541,12 +614,15 @@ export class PersonaSession {
     }
   }
   /** First avatar speech after a delivered turn: report release-to-first-audio latency. */
-  private reportFirstAudio(): void {
+  private reportFirstAudio(
+    source: SessionEvents['metrics']['source'] = 'adapter_speaking_event',
+  ): void {
     const pending = this.awaitingAudio;
     if (!pending) return;
     this.awaitingAudio = undefined;
     const metrics = {
       turn_id: pending.turnId,
+      source,
       release_to_first_audio_ms: Math.max(0, this.clock.now() - pending.releasedAt),
     };
     this.logger.info('ptt.first_audio', { session_id: this.grant.session_id, ...metrics });
@@ -580,8 +656,9 @@ export class PersonaSession {
       this.pttHeld = false;
       this.turns.reset();
     }
+    this.turns.applyGrantMode(this.grant.client_config.input_mode);
     const camera = cameraPolicy(this.grant);
-    if (camera === 'off' && this.cameraEnabled) {
+    if (camera === 'off') {
       this.cameraEnabled = false;
       this.media.stopCamera();
     } else if (camera === 'required' && !this.cameraEnabled) {
@@ -634,6 +711,7 @@ export class PersonaSession {
           !this.ended &&
           token === this.generation &&
           this.state === 'live' &&
+          !document.hidden &&
           this.clock.now() - this.lastFrame >= this.grant.client_config.media_stall_ms
         ) {
           this.failure({ provider: this.grant.provider, kind: 'media_stall' });
@@ -716,6 +794,9 @@ export class PersonaSession {
     this.clearGreetingTimer();
     const adapter = this.adapter;
     this.adapter = undefined;
+    this.removeCameraObserver?.();
+    this.removeCameraObserver = undefined;
+    this.setCameraSharing(false);
     if (!adapter) return;
     this.logger.info('provider.stop.requested', {
       session_id: this.grant.session_id,
@@ -744,8 +825,17 @@ export class PersonaSession {
   /** Ask the server to end the session, bounded so a hung request cannot block cleanup. */
   private async endOnServer(reason: string): Promise<void> {
     if (this.serverEnded) return;
-    const result = await this.api.end(this.grant.session_id, this.clientToken, this.clock);
+    const result = await this.api
+      .end(this.grant.session_id, this.clientToken, this.clock)
+      .catch((cause: unknown) => {
+        if (this.pagehideListening) {
+          this.removePagehideListener();
+          this.sendEndBeacon();
+        }
+        throw cause;
+      });
     this.serverEnded = true;
+    this.removePagehideListener();
     this.stopState = result.stop;
     this.logger.info('session.ended', {
       session_id: this.grant.session_id,
@@ -758,11 +848,13 @@ export class PersonaSession {
   }
   private async closeFailedSession(): Promise<void> {
     if (this.isEnded()) return;
-    this.turns.dispose();
-    await this.stopAdapter();
-    this.removePagehideListener();
-    this.media.stop();
-    await this.endOnServer('error');
+    this.beginLocalEnd();
+    await Promise.all([
+      this.stopAdapter(),
+      this.endOnServer('error').catch((cause: unknown) => {
+        this.events.emit('error', this.toError(cause));
+      }),
+    ]);
   }
   private async failover(
     reason: string,
@@ -779,12 +871,15 @@ export class PersonaSession {
       reason,
       manual,
     });
-    this.setState('failing_over');
-    ++this.generation;
-    await this.stopAdapter();
-    if (this.isEnded()) return;
+    if (!manual) {
+      this.setState('failing_over');
+      ++this.generation;
+      await this.stopAdapter();
+      if (this.isEnded()) return;
+    }
+    let transitioned = false;
+    const abort = new AbortController();
     try {
-      const abort = new AbortController();
       this.failoverAbort = abort;
       const next = await this.withTimeout(
         this.api.failover(
@@ -794,14 +889,23 @@ export class PersonaSession {
           target,
           abort.signal,
           this.clientToken,
+          this.grant.attempt,
         ),
         30000,
         'server_timeout',
       );
       if (this.failoverAbort === abort) this.failoverAbort = undefined;
       if (this.isEnded()) return;
+      transitioned = true;
+      if (manual) {
+        this.setState('failing_over');
+        ++this.generation;
+        await this.stopAdapter();
+        if (this.isEnded()) return;
+      }
       const previous = this.grant;
       this.grant = next;
+      this.scheduleSessionDeadline();
       this.adoptAttempt(previous);
       this.clientToken = next.client_token ?? this.clientToken;
       this.usedProviders.add(next.provider);
@@ -815,6 +919,17 @@ export class PersonaSession {
           attempt: next.attempt,
         });
     } catch (error) {
+      if (
+        manual &&
+        !transitioned &&
+        !this.isEnded() &&
+        error instanceof PersonaError &&
+        REJECTED_BEFORE_SWITCH.has(error.code)
+      ) {
+        this.latched = false;
+        this.events.emit('error', error);
+        throw error;
+      }
       if (error instanceof PersonaError && error.code === 'deadline_reached' && !this.isEnded()) {
         // The session's time is used up: end normally instead of reporting a failure.
         this.endReason = 'max_session';
@@ -834,6 +949,7 @@ export class PersonaSession {
         }
       }
     } finally {
+      abort.abort();
       this.failoverAbort = undefined;
     }
   }
@@ -900,10 +1016,13 @@ export class PersonaSession {
     this.pttHeld = false;
     // Commits an active hold first, then tells the server (never rejects; failures are events).
     // A provider-hosted brain has no server turn gate: the mode applies locally.
-    const synced = this.turns.setMode(mode, !this.hosted());
+    const hosted = this.hosted();
+    const synced = this.turns.setMode(mode, !hosted);
+    if (!hosted) await this.adapter?.setMicMuted(this.muted());
+    await synced;
+    if (this.ended || this.mode !== mode) return;
     await this.adapter?.setInputMode(mode);
     await this.adapter?.setMicMuted(this.muted());
-    await synced;
   }
   /**
    * Press or release push to talk; repeated state is ignored. With the SDK brain, the
@@ -915,7 +1034,7 @@ export class PersonaSession {
    * greeting, or the server has not confirmed push to talk yet (the mic then stays muted).
    */
   pushToTalk(pressed: boolean): boolean {
-    if (this.mode !== 'push_to_talk') return false;
+    if (this.ended || this.mode !== 'push_to_talk') return false;
     if (this.pttHeld === pressed) return true;
     if (pressed && this.greetingGate) {
       // The provider is still greeting and not listening yet (see `canTalk`).
@@ -977,13 +1096,22 @@ export class PersonaSession {
    * `{ supported: false }`.
    */
   async setCameraEnabled(enabled: boolean): Promise<{ supported: boolean }> {
+    if (this.ended) return { supported: false };
     if (enabled && cameraPolicy(this.grant) === 'off') return { supported: false };
+    const action = ++this.cameraAction;
     if (enabled) await this.media.requestCamera(this.devices.camera);
     else this.media.stopCamera();
+    if (action !== this.cameraAction || this.isEnded()) return { supported: false };
     this.cameraEnabled = enabled;
+    if (!enabled) this.setCameraSharing(false);
     return (
       (await this.adapter?.setCameraEnabled(enabled && this.sendsCamera())) ?? { supported: false }
     );
+  }
+  private setCameraSharing(shared: boolean): void {
+    if (this.cameraShared === shared) return;
+    this.cameraShared = shared;
+    this.events.emit('cameraSharing', shared);
   }
   /** Select a microphone. */
   async setMicDevice(id: string): Promise<void> {
@@ -1009,9 +1137,14 @@ export class PersonaSession {
   }
   /** Resume playback after a browser gesture. */
   async resumeAudio(): Promise<void> {
+    const token = this.generation;
+    if (this.isAttemptCancelled(token)) return;
     try {
-      await this.videoEl.play();
-      if (this.audioEl.srcObject) await this.audioEl.play();
+      await Promise.all([
+        this.videoEl.play(),
+        this.audioEl.srcObject ? this.audioEl.play() : undefined,
+      ]);
+      if (this.isAttemptCancelled(token)) return;
       this.autoplayBlocked = false;
       if (this.state === 'needs_user_gesture') {
         this.setState('live');
@@ -1019,6 +1152,7 @@ export class PersonaSession {
         this.scheduleStall(this.generation);
       }
     } catch (cause) {
+      if (this.isAttemptCancelled(token)) return;
       this.setState('needs_user_gesture');
       this.events.emit(
         'error',
@@ -1040,27 +1174,16 @@ export class PersonaSession {
   end(): Promise<EndResult> {
     if (this.ending) return this.ending;
     if (this.ended) return this.queue.then(() => ({ stop: this.stopState }));
-    this.ended = true;
-    ++this.generation;
-    this.clearGreetingTimer();
-    this.turns.dispose();
-    this.failoverAbort?.abort();
-    this.cancelWait?.();
-    this.removePagehideListener();
-    this.stopHeartbeat();
-    this.clearWatchdog();
-    // Release the microphone now, not after queued work or a slow server.
-    this.releaseLocalMedia();
-    this.ending = this.enqueue(async () => {
-      try {
-        await this.stopAdapter();
-        this.videoEl.remove();
-        this.audioEl.remove();
-        await this.endOnServer(this.endReason);
-      } finally {
-        this.setState('ended');
-      }
-    }).then(() => ({ stop: this.stopState }));
+    this.beginLocalEnd();
+    const server = this.endOnServer(this.endReason);
+    const local = this.enqueue(async () => {
+      await this.stopAdapter();
+      this.setState('ended');
+    });
+    this.ending = Promise.allSettled([server, local]).then(([result]) => {
+      if (result.status === 'rejected') throw this.toError(result.reason);
+      return { stop: this.stopState };
+    });
     return this.ending;
   }
   /** Whether the server confirmed the provider stop (`unknown` until `/end` is answered). */
@@ -1090,6 +1213,14 @@ export class PersonaSession {
   /** Whether the local camera is on in this session. */
   isCameraEnabled(): boolean {
     return this.cameraEnabled;
+  }
+  /** Observe when the active adapter starts or stops sending the camera. */
+  onCameraSharing(callback: (shared: boolean) => void): () => void {
+    return this.events.on('cameraSharing', callback);
+  }
+  /** Whether the active adapter is sending the local camera track. */
+  isCameraShared(): boolean {
+    return this.cameraShared;
   }
   /** Current input mode (from the grant until `setInputMode` changes it). */
   getInputMode(): 'hands_free' | 'push_to_talk' {
