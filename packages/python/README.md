@@ -157,7 +157,7 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `tavus_pal_id` | `str \| None` | `None` | Deployment PAL ID for SDK mode when the persona has no explicit PAL. |
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
 | `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
-| `on_transcript` | `TranscriptHook \| None` | `None` | Receives final transcript turns with their source. |
+| `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
 | `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events. |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
 | `prefix` | `str` | `'/persona'` | Public mount path. Match the prefix passed to include_router. |

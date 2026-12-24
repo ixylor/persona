@@ -98,7 +98,7 @@ class _Generation:
         self.attempt = attempt
         self._attempt_key = attempt_key
         self.user_text = user_text
-        self.user_turn = user_turn
+        self._unsent_user_turn = user_turn
         self.chunks: list[str] = []
         self.committed = False
         """True when a PTT commit admitted this turn; only such runs may be joined in PTT."""
@@ -154,6 +154,7 @@ class _Generation:
         if not self._running:
             self.interrupted = True
             self.done = True
+            self._dispatch_transcript()
             self._notify()
         if self.task is not None and not self.task.done():
             self.task.cancel()
@@ -235,6 +236,8 @@ class _Generation:
                     ),
                 )
         finally:
+            # What the user said is final however the answer ended, so it always reaches the hook.
+            self._dispatch_transcript()
             # Every exit, including a cancellation during finalization, tells subscribers.
             self.done = True
             if self._on_done is not None:
@@ -246,6 +249,7 @@ class _Generation:
         self._drop_answer = discard_answer
         self.cancel()
         if discard_answer:
+            self._dispatch_transcript()
             self._notify()
 
     async def _finalize(self, generator: AsyncIterator[str] | None) -> None:
@@ -288,15 +292,7 @@ class _Generation:
                 await self._store.append_turn(self.sid, turn)
         # Persist first, then hooks, in the background: a failing or hanging hook never
         # prevents persistence nor delays the stream's end.
-        if not self.interrupted:
-            final = [t for t in (self.user_turn, turn) if t is not None and not t.interrupted]
-            if final and self._on_transcript is not None:
-                self._hooks.dispatch(
-                    "on_transcript",
-                    lambda: self._transcript_hooks(final),
-                    session_id=self.sid,
-                    failure_event="brain.hook.failed",
-                )
+        self._dispatch_transcript(turn)
         on_event = self._on_event
         if self.failed and on_event is not None:
             self._hooks.dispatch(
@@ -330,6 +326,18 @@ class _Generation:
             and _admitted_provider(current, self._attempt_key) == self.provider
             and not self.context.cancelled.is_set()
         )
+
+    def _dispatch_transcript(self, answer: TranscriptTurn | None = None) -> None:
+        """Send the user turn (once) and a complete answer to ``on_transcript``, in order."""
+        user, self._unsent_user_turn = self._unsent_user_turn, None
+        final = [t for t in (user, answer) if t is not None and not t.interrupted]
+        if final and self._on_transcript is not None:
+            self._hooks.dispatch(
+                "on_transcript",
+                lambda: self._transcript_hooks(final),
+                session_id=self.sid,
+                failure_event="brain.hook.failed",
+            )
 
     async def _transcript_hooks(self, turns: list[TranscriptTurn]) -> None:
         """Call ``on_transcript`` for each turn in order; one failure never skips the next."""

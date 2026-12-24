@@ -35,7 +35,7 @@ To choose a persona after authorization, see [Runtime personas](/docs/runtime-pe
 
 ## Receive final turns
 
-`on_transcript(session_id, turn)` is async and receives final, non-interrupted brain turns after persistence. A cancelled generation can leave an interrupted turn in storage. Browser echoes and provider reconciliation records go to the store independently of this hook.
+`on_transcript(session_id, turn)` is async and receives final brain turns after persistence. It receives every user turn, also when the user interrupts the answer to it. It does not receive a cut-off answer. That stays in storage with `interrupted=True`. Browser echoes and provider reconciliation records go to the store independently of this hook.
 
 Lifecycle and transcript callbacks run in tracked background tasks, with a 10-second timeout per dispatched job. A brain turn can dispatch its user and assistant callbacks together in order. Callback errors and timeouts are logged and isolated from the stream, session grants and cleanup.
 

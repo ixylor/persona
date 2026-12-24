@@ -17,11 +17,12 @@ from test_review_focused import signed
 from test_server import brain_body, client, create, fixture
 
 from ixylor_persona import BrainContext
-from ixylor_persona.brain import handle_brain, ptt_text_hash
+from ixylor_persona._hooks import _HookDispatcher
+from ixylor_persona.brain import BrainRuns, handle_brain, ptt_text_hash
 from ixylor_persona.brains import FallbackBrain, LLMError
 from ixylor_persona.config import load_personas
 from ixylor_persona.contracts import SCHEMAS
-from ixylor_persona.models import PendingCommit, utcnow
+from ixylor_persona.models import PendingCommit, TranscriptTurn, utcnow
 from ixylor_persona.providers.anam import AnamAdapter
 from ixylor_persona.providers.base import AmbiguousStartError
 from ixylor_persona.providers.tavus import TavusAdapter
@@ -654,3 +655,72 @@ async def test_token_only_anam_accounts_for_late_and_absent_registration(when: s
             ).status_code == 200
             assert identifier in anam.stopped
             assert session.attempts[0].stop_state == "confirmed"
+
+
+@pytest.mark.parametrize("mode", ["hands_free", "push_to_talk"])
+async def test_on_transcript_gets_the_user_turn_of_an_interrupted_answer(
+    mode: str, monkeypatch
+) -> None:
+    app, server, _, _, _, _ = fixture()
+    heard: list[tuple[str, str]] = []
+    speaking = asyncio.Event()
+
+    async def on_transcript(_sid: str, turn: TranscriptTurn) -> None:
+        heard.append((turn.role, turn.text))
+
+    async def brain(ctx: BrainContext) -> AsyncIterator[str]:
+        if ctx.messages[-1]["content"] == "first":
+            yield "Half"
+            speaking.set()
+            await asyncio.Event().wait()
+        yield "Whole"
+
+    monkeypatch.setattr(server, "_brain", brain)
+    monkeypatch.setattr(server, "_on_transcript", on_transcript)
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        session = await server.store.get(sid)
+        assert session
+        session.input_mode = mode  # type: ignore[assignment]
+
+        async def say(text: str) -> httpx.Response:
+            session.ptt_commits.append(
+                PendingCommit(text, ptt_text_hash(text), utcnow() + timedelta(seconds=30))
+            )
+            return await http.post(BRAIN, json=brain_body(sid, text), headers=BRAIN_AUTH)
+
+        first = asyncio.create_task(say("first"))
+        await speaking.wait()
+        await say("second")
+        await first
+        await server._hooks.idle()
+        assert heard == [("user", "first"), ("user", "second"), ("assistant", "Whole")]
+
+
+async def test_on_transcript_gets_the_user_turn_of_an_answer_that_never_started() -> None:
+    heard: list[str] = []
+
+    async def on_transcript(_sid: str, turn: TranscriptTurn) -> None:
+        heard.append(turn.text)
+
+    async def brain(_ctx: BrainContext) -> AsyncIterator[str]:
+        yield "never"
+
+    app, server, _, _, _, _ = fixture()
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        hooks = _HookDispatcher()
+        runs = BrainRuns()
+        response = await handle_brain(
+            request_for(json.dumps(brain_body(sid, "asked just before the end")).encode()),
+            server.store,
+            brain,
+            on_transcript=on_transcript,
+            runs=runs,
+            hooks=hooks,
+        )
+        assert isinstance(response, StreamingResponse)
+        await runs.cancel_session(sid)
+        await runs.cancel_session(sid)
+        await hooks.idle()
+    assert heard == ["asked just before the end"]
