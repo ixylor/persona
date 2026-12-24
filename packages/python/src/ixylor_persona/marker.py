@@ -62,6 +62,18 @@ def strip_perception(content: str) -> str:
     return _PERCEPTION.sub("", content).strip()
 
 
+_NOISE = re.compile(r"\*{1,2}\s*inaudible\s*\*{1,2}|[\[(]\s*inaudible\s*[\])]", re.IGNORECASE)
+
+
+def strip_noise(text: str) -> str:
+    """Remove the marks a provider's speech recognition leaves for sound that was not speech.
+
+    Anam writes ``**Inaudible**`` into the text, mostly at the start of a push-to-talk turn.
+    Text that holds nothing else is returned as it is.
+    """
+    return " ".join(_NOISE.sub(" ", text).split()) if _NOISE.search(text) else text
+
+
 def canonical_turn_text(text: str) -> str:
     """Canonical push-to-talk text: NFC, whitespace runs collapsed to one space, trimmed.
 

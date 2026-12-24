@@ -100,7 +100,14 @@ describe('AnamAdapter', () => {
     emit('MESSAGE_STREAM_EVENT_RECEIVED', {
       id: 'user::2',
       role: 'user',
-      content: 'Yes',
+      content: '**Inaudible** Yes',
+      endOfSpeech: true,
+      interrupted: false,
+    });
+    emit('MESSAGE_STREAM_EVENT_RECEIVED', {
+      id: 'user::3',
+      role: 'user',
+      content: '**Inaudible**',
       endOfSpeech: true,
       interrupted: false,
     });

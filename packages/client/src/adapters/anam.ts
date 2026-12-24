@@ -21,6 +21,12 @@ function voiceDetection(ptt: AdapterContext['ptt']): VoiceDetection {
   if (isRecord(anam.hands_free)) sets.hands_free = anam.hands_free;
   return sets;
 }
+const NOISE = /\*{1,2}\s*inaudible\s*\*{1,2}|[[(]\s*inaudible\s*[\])]/gi;
+/** Remove the marks Anam's speech recognition writes for sound that was not speech. */
+function withoutNoise(text: string): string {
+  const spoken = text.replace(NOISE, ' ');
+  return spoken === text ? text : spoken.replace(/\s+/g, ' ').trim();
+}
 /** Browser Anam adapter. The SDK module is loaded only when selected. */
 export class AnamAdapter implements ClientAdapter {
   readonly events = new Emitter<AdapterEvents>();
@@ -141,7 +147,10 @@ export class AnamAdapter implements ClientAdapter {
         const role = message.role.toLowerCase() === 'user' ? 'user' : 'assistant';
         const id = `anam:${message.id}`;
         const text =
-          role === 'assistant' ? (this.chunks.get(id) ?? '') + message.content : message.content;
+          role === 'assistant'
+            ? (this.chunks.get(id) ?? '') + message.content
+            : withoutNoise(message.content);
+        if (!text && message.content) return; // nothing but a noise mark
         if (role === 'assistant') {
           if (message.endOfSpeech) this.chunks.delete(id);
           else this.chunks.set(id, text);

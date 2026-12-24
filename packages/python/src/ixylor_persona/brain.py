@@ -24,7 +24,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ._hooks import _HookDispatcher
 from .config import ProviderName
-from .marker import _perception_blocks, canonical_turn_text, find_all_markers, strip_perception
+from .marker import (
+    _perception_blocks,
+    canonical_turn_text,
+    find_all_markers,
+    strip_noise,
+    strip_perception,
+)
 from .models import BrainContext, PerceptionItem, Session, SessionEvent, TranscriptTurn, utcnow
 from .store import SessionStore
 
@@ -605,7 +611,8 @@ async def handle_brain(
         if raw_text is None:
             return JSONResponse({"error": "missing_user_turn"}, status_code=400)
         # Only Tavus inserts perception blocks into user text.
-        user_text = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
+        heard = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
+        user_text = strip_noise(heard) or heard
         committed = False
         turn_id: str | None = None
         repeated: _Generation | None = None
@@ -616,7 +623,8 @@ async def handle_brain(
             # Without one, a provider retry may join a running committed turn; anything else is
             # suppressed. Nothing is replayed, so each commit answers exactly once.
             turn_id = (
-                await consume_commit(sid, ptt_text_hash(user_text)) if consume_commit else None
+                # The browser committed the exact text it sent, which may still hold noise marks.
+                await consume_commit(sid, ptt_text_hash(heard)) if consume_commit else None
             )
             # A provider may drop a committed request and ask again, e.g. when its own end-of-turn
             # detection and the SDK's message both start one. The user is still owed the answer.

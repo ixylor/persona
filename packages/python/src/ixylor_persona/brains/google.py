@@ -43,7 +43,12 @@ class GoogleBrain:
                 vertexai=vertexai,
                 project=project,
                 location=location,
-                http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1)),
+                http_options=types.HttpOptions(
+                    # With an API key the client defaults to "v1", which does not serve the
+                    # ``-latest`` model names; "v1beta" serves those and the versioned ones.
+                    api_version=None if vertexai else "v1beta",
+                    retry_options=types.HttpRetryOptions(attempts=1),
+                ),
             )
         )
         self.name = name
