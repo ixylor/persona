@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.5 — unreleased
+
+### Avatar
+
+- New `AnamSettings.director_notes` for Cara 4 avatars: a ready-made style, or your own description, and how expressive the avatar is. See [How the avatar acts](https://ixylor-persona.vercel.app/docs/personas#how-the-avatar-acts).
+
 ## 0.4.4 — 2026-12-24
 
 Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers and servers work with 0.4.4 ones.
