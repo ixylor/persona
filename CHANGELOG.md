@@ -2,6 +2,10 @@
 
 ## 0.4.5 — unreleased
 
+### Install
+
+- The SDK accepts older versions of its dependencies: `openai` from 2.26, `google-genai` from 1.67 and `pyyaml` from 6.0.3. It installs next to LangChain packages that do not allow the newest ones yet.
+
 ### Avatar
 
 - New `AnamSettings.director_notes` for Cara 4 avatars: a ready-made style, or your own description, and how expressive the avatar is. See [How the avatar acts](https://ixylor-persona.vercel.app/docs/personas#how-the-avatar-acts).
