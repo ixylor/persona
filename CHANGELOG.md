@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers work with a 0.5.0 server.
+
+### Language
+
+- New `language` on a persona, for example `language="es"`: the whole call is in that language. The LLM is told to speak it in every turn, also after a provider switch or LLM fallback. The greeting is translated by a built-in LLM, and Anam and Tavus listen for it. See [Language](https://ixylor-persona.vercel.app/docs/personas#language).
+- New `language_instruction` replaces the text added to the prompt, or turns it off with `""`.
+- The line spoken when every LLM fails is translated too.
+- A custom brain function reads `ctx.persona.language`. The instruction is already in `ctx.persona.prompt`.
+- `AnamSettings.language` works as before and wins for Anam's speech recognition.
+- Without `language` nothing changes. A persona file that already had an unused `language` key now uses it.
+
 ## 0.4.3 — 2026-12-24
 
 Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and servers work with 0.4.3 ones.

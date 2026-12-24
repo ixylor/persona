@@ -134,6 +134,8 @@ If an LLM fails after the avatar has started speaking, the spoken part stays. Th
 
 If every LLM fails, the avatar says the final line (default “Sorry, I can't answer that right now.”) and the turn is recorded as a brain error. Set `PERSONA_BRAIN_EXHAUSTED_LINE=` (empty) for silence.
 
+With a persona [`language`](/docs/personas#language), every LLM in the chain gets the same instruction to speak it, and the final line is translated when the call starts. If that fails, the line is spoken as written.
+
 ## Options
 
 Pass these in `brain_options`.

@@ -17,7 +17,7 @@ Your brain function receives one conversation turn and yields text chunks. The S
 
 | Field                  | Type                           | Contents                                                                                                                                                                                        |
 | ---------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `persona`              | `Persona`                      | The session's persona, including `prompt` and provider settings.                                                                                                                                |
+| `persona`              | `Persona`                      | The session's persona, including `prompt`, `language` and provider settings. With a `language`, `prompt` ends with the instruction to speak it.                                                 |
 | `session_id`           | `str`                          | The same ID throughout failover.                                                                                                                                                                |
 | `messages`             | `list[dict[str, str]]`         | Ordered brain history with `role` and `content`. The last item is the user turn to answer. The greeting is not included: add `ctx.persona.greeting` to your prompt if the model should know it. |
 | `metadata`             | `dict[str, object]`            | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped.                                                                                   |
@@ -72,7 +72,7 @@ inside the brain and yield only the text the avatar should speak.
 
 ## History ownership
 
-The SDK builds `ctx.messages` from its stored brain turns and passes the persona prompt separately. A custom brain function may use an empty `prompt`; the built-in model adapters require one. Add that prompt as the system message for your model. The provider supplies the current user message, and the SDK handles repeat deliveries and keeps history across provider attempts. Browser captions and transcripts retrieved from providers are available for reconciliation and are excluded from brain history.
+The SDK builds `ctx.messages` from its stored brain turns and passes the persona prompt separately. A custom brain function may use an empty `prompt`; the built-in model adapters require one. Add that prompt as the system message for your model. It already contains the instruction to speak the persona's [`language`](/docs/personas#language), if one is set. A brain that uses its own prompt should read `ctx.persona.language` and add the instruction itself. The provider supplies the current user message, and the SDK handles repeat deliveries and keeps history across provider attempts. Browser captions and transcripts retrieved from providers are available for reconciliation and are excluded from brain history.
 
 ## Provider endpoint and keepalive
 

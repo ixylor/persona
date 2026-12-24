@@ -244,8 +244,29 @@ Reads the provider API keys and deployment IDs, `PERSONA_PUBLIC_BASE_URL`, `PERS
 | `perception_to_brain` | `bool` | `False` | Allow current-turn Tavus perception in the SDK brain. |
 | `name` | `str \| None` | `None` | Lowercase letters, digits and hyphens. Defaults to a generated name. |
 | `camera` | `CameraMode \| None` | `None` | `"off"`, `"optional"` or `"required"`. None derives it from `camera_to_provider`. See [Camera](#camera). |
+| `language` | `str \| None` | `None` | Language of the whole call, such as `"es"` or `"pt-BR"`. See [Language](#language). |
+| `language_instruction` | `str \| None` | `None` | Replaces the text added to the prompt for `language`. `""` adds nothing and speaks the greeting exactly as written. |
 
 The returned `Persona` exposes the effective camera requirement as `persona.camera`.
+
+#### Language
+
+```python
+persona = build_persona(
+    prompt="You are a calm sales coach.",
+    greeting="Hi! What would you like to practise?",
+    language="es",
+    anam=AnamSettings(avatar_id="your-avatar", voice_id="a-voice-that-speaks-spanish"),
+)
+```
+
+The SDK tells the LLM to speak only that language, in every turn and with every provider. It also translates the greeting and the final line with a built-in LLM (once per server process, at most 4 seconds, and the call starts with the original text if that fails) and sets the provider's speech recognition. It does not change the voice.
+
+- A custom `brain` function gets the instruction at the end of `ctx.persona.prompt` and the code in `ctx.persona.language`. Without a built-in LLM the greeting is spoken as written.
+- A saved Anam persona keeps its own prompt and speech recognition language. Set them in Anam Lab.
+- An unknown code, or one a provider in the order does not offer, raises `PersonaConfigError` with `field="language"`.
+
+All rules are in the [documentation](https://ixylor-persona.vercel.app/docs/personas#language).
 
 #### Camera
 
@@ -268,7 +289,7 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `brain` | `Optional[Literal['sdk', 'provider']]` | `None` | Overrides the persona and server brain mode for Anam. |
 | `prompt_override` | `str \| None` | `None` | Provider mode only. Prompt sent to Anam in place of a saved persona's own prompt, or of the persona `prompt` for an ephemeral persona. |
 | `avatar_model` | `str \| None` | `None` | Optional model override for ephemeral personas. |
-| `language` | `str \| None` | `None` | Optional language code for ephemeral personas, such as en. |
+| `language` | `str \| None` | `None` | Speech recognition language for ephemeral Anam personas only, such as en. Wins over the persona's `language`. |
 | `voice_source` | `VoiceSource \| None` | `None` | Origin of an imported voice for failover parity. |
 | `voice_detection` | `VoiceDetection \| None` | `None` | Voice activity and silence settings. |
 | `data_retention` | `AnamDataRetention` | `AnamDataRetention()` | Anam recording and transcript settings. |
