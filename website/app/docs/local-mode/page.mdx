@@ -96,9 +96,48 @@ npm run dev
 
 Open `http://localhost:5173`, select **Start** and allow the microphone. The room still asks for one, as it does before a real call, but nothing listens to it. Type a sentence and press Enter. With push to talk, type first, then hold the talk button.
 
+## Test your server without keys
+
+Local mode also runs in automated tests. `POST /persona/local/say` takes `call`, the `session_token` from the start response, and `text`, what the user says. The answer is the reply as a stream. For a Tavus-only persona, `call` is the `conversation_id`.
+
+```sh title="Backend · install"
+pip install pytest httpx
+```
+
+```python title="test_app.py · backend"
+from app import app
+from fastapi.testclient import TestClient
+
+
+def test_the_avatar_answers():
+    # Local mode answers only this computer, so the client has to look like it.
+    client = TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000))
+    with client:
+        grant = client.post("/api/avatar/start").json()
+        reply = client.post(
+            "/persona/local/say",
+            json={"call": grant["credentials"]["session_token"], "text": "Hello"},
+        )
+        assert "You said: Hello" in reply.text
+```
+
 ## Move to a real avatar
 
 Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as `user_id`, as the [security page](/docs/security#authorise-paid-work) shows.
+
+### Keep both in one app
+
+Choose the server when the process starts, for example from an environment variable of your own:
+
+```python title="Backend · choose the mode"
+if os.environ.get("AVATAR_MODE") == "real":
+    load_dotenv(".env")  # provider keys
+    server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start)
+else:
+    server = local_persona_server(brain, authorize=disable_sdk_start)
+```
+
+Load the file with your provider keys only in real mode, because the local server refuses to start next to them. Tell the browser which mode it is, and pass `clientOptions` only in local mode.
 
 ## Limits
 

@@ -205,3 +205,16 @@ async def test_cut_off_answer_stays_in_the_store(
         ("second", False),
         ("Reply to second", False),
     ]
+
+
+def test_local_mode_test_example_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("ANAM_API_KEY", "TAVUS_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    app = ModuleType("app")
+    monkeypatch.setitem(sys.modules, "app", app)
+    exec(example("local-mode"), app.__dict__)  # noqa: S102 - our own docs example
+    page = (DOCS / "local-mode" / "page.mdx").read_text(encoding="utf-8")
+    code = page.split('```python title="test_app.py · backend"\n', 1)[1].split("\n```", 1)[0]
+    module: dict[str, Any] = {}
+    exec(code, module)  # noqa: S102 - our own docs example
+    module["test_the_avatar_answers"]()

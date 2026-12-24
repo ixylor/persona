@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.4.4 — 2026-12-24
 
-Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers work with a 0.5.0 server.
+Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers and servers work with 0.4.4 ones.
 
 ### Language
 
@@ -12,6 +12,12 @@ Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers work 
 - A custom brain function reads `ctx.persona.language`. The instruction is already in `ctx.persona.prompt`.
 - `AnamSettings.language` works as before and wins for Anam's speech recognition.
 - Without `language` nothing changes. A persona file that already had an unused `language` key now uses it.
+- With a language other than English, Anam waits 2 seconds instead of 5 for more speech in hands-free mode, close to its own defaults. `voice_detection` changes it.
+
+### Fixes
+
+- **Fixed:** the room no longer shows an empty "Avatar:" line, for example after switching to Tavus.
+- New docs: a second deployment on the same provider account, tests without keys, and local and real mode in one app.
 
 ## 0.4.3 — 2026-12-24
 

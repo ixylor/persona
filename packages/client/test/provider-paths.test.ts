@@ -243,6 +243,45 @@ describe('Daily event paths', () => {
     await adapter.stop();
     media.context.videoEl.remove();
   });
+  it('shows no line for an utterance without words', async () => {
+    const sdk = createDailySdkMock();
+    const media = conformanceContext();
+    const adapter = new TavusAdapter(() =>
+      Promise.resolve({ default: sdk.factory } as unknown as typeof import('@daily-co/daily-js')),
+    );
+    adapters.push(adapter);
+    const lines: string[] = [];
+    let noise = 0;
+    adapter.events.on('transcript', (turn) => lines.push(`${turn.role}: ${turn.text}`));
+    adapter.events.on('noise', () => noise++);
+    const starting = adapter.start(tavusCredentials, media.context);
+    await listenersReady(sdk.listenerCount);
+    sdk.emit('track-started', {
+      participant: { user_id: 'tavus-replica', tracks: { video: {} } },
+      type: 'video',
+      track: {},
+    } as DailyEventObject<'track-started'>);
+    media.fireFrame();
+    await starting;
+    const say = (type: string, id: string, properties: object) =>
+      sdk.emit('app-message', {
+        data: {
+          message_type: 'conversation',
+          conversation_id: 'c1',
+          event_type: type,
+          inference_id: id,
+          properties,
+        },
+      } as DailyEventObject<'app-message'>);
+    say('conversation.utterance', 'a', { role: 'pal', speech: ' ' });
+    say('conversation.utterance.streaming', 'b', { role: 'pal', speech: 'Hello' });
+    say('conversation.utterance', 'b', { role: 'pal', speech: '' });
+    say('conversation.utterance', 'c', { role: 'user', speech: '' });
+    expect(lines).toEqual(['assistant: Hello', 'assistant: Hello']);
+    expect(noise).toBe(1);
+    await adapter.stop();
+    media.context.videoEl.remove();
+  });
   it('filters unrelated tracks and messages, normalizes roles, and bounds transcript dedupe memory', async () => {
     const sdk = createDailySdkMock();
     const media = conformanceContext();

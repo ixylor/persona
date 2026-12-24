@@ -11,7 +11,7 @@ export const site = {
   npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
   npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
   author: 'Vikas Patel',
-  version: '0.4.3',
+  version: '0.4.4',
 } as const;
 
 /** One page in the docs sidebar. */
