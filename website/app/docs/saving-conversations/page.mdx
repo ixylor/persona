@@ -46,6 +46,8 @@ Suppose the user asks A, then talks over the answer with B:
 
 Your saved record then has two user turns in a row. To keep partial answers too, read `await server.store.get(session_id)` when `on_session_event` reports `ended`, and copy the `source="brain"` turns from its `history`.
 
+An answer counts as complete when your brain function returns, not at its last word. If it does slow work after its last `yield`, such as logging or scoring, and the user speaks meanwhile, the answer is recorded as cut off. Do that work in `on_transcript` or a background task. The same happens to the closing words of a brain that ends its own call with `end_session`: end it after the answer instead.
+
 The server knows what your brain generated, not what the user heard. An LLM often finishes before the avatar has spoken the whole answer. If the user interrupts after that point, the answer is still recorded as complete with `interrupted=False`. Provider records may carry the provider's own interruption details in `provider_meta`.
 
 ## Save turns and carry them into the next call

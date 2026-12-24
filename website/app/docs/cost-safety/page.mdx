@@ -38,6 +38,8 @@ Your application can list the calls in this server's store and end any of them. 
 
 These methods know only the calls in this server's store. For calls left by another deployment or a crashed process, use `kill-all`.
 
+If the browser never opens an Anam call, for example because the user cancels while connecting, its place in both budgets is kept until the unused Anam token has expired and a provider listing confirms there is no call: about three to four minutes. Allow for this when you set `max_sessions_per_user=1`.
+
 ## Ownership on shared accounts
 
 Cleanup requires matching ownership marks. Anam SDK-brain sessions use the SDK client label and a session marker in the system prompt. Hosted Anam sessions carry the SDK namespace and a session and attempt marker in the token's client label so the hosted prompt remains intact. Such a label counts as SDK-owned only when it is exactly that namespace plus a valid session ID and attempt key; a label without an attempt key proves nothing. Tavus uses the SDK session ID in the conversation name plus a marker in the conversational context. An attempt key lets the server reconcile a particular start. Provider listings leave unmarked sessions alone.

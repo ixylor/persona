@@ -12,6 +12,15 @@ Applications on 0.4.2 can upgrade without code changes.
 - What the avatar already said is kept, marked as interrupted, also when a brain ignores the cancellation.
 - Shutdown waits up to 5 seconds for callbacks and logs `hook.abandoned` with the number it had to drop.
 
+### Reliability
+
+- An Anam call the browser never opened frees its place in the budgets after three to four minutes instead of up to the full session limit.
+- A provider switch waits at most 5 seconds for an unreachable old provider, and a slow switch no longer counts as a lost browser.
+- Push to talk: a provider that drops a request and repeats it gets the answer, once, instead of silence.
+- Shutdown cancels all answers together, so slow ones do not keep provider calls from being stopped.
+- Ending a call stops the provider even when the session store fails.
+- "Switch provider" in the last 15 seconds is refused instead of ending the call.
+
 ### Control over running calls
 
 - New `await server.list_sessions()` and `await server.end_session(session_id)`: see which calls are open and end one from your own server code.

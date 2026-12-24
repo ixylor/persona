@@ -100,6 +100,10 @@ _CALLBACK_SECRET_MAX_BYTES = 256
 """Tavus accepts callback secrets of 1..256 UTF-8 bytes."""
 _INITIAL_SWEEP_SECONDS = 30
 _LISTING_TIMEOUT_SECONDS = 20
+_FAILOVER_STOP_SECONDS = 5.0
+"""Longest time a failover waits for the old provider to stop; the sweeper keeps trying after."""
+_UNOPENED_GRACE_SECONDS = 60
+"""Time after an unused provider token expired before its attempt may be given up."""
 _HOOKS_DRAIN_SECONDS = 5.0
 """Longest time shutdown waits for application callbacks, so the last turns are delivered."""
 _ANAM_LOOKUP_INTERVAL = timedelta(seconds=2)
@@ -500,6 +504,8 @@ class PersonaServer:
         # Always taken after a session lock, never before (lock order: session, then budget).
         self._budget_lock = asyncio.Lock()
         self._last_discovery: datetime | None = None
+        self._listed_at: dict[str, datetime] = {}
+        """Start of the newest provider listing that was complete and fully reconciled."""
         if authorize is None and adapters is None and self._available_providers:
             _log.warning(
                 "No authorize hook: anyone who can reach POST /sessions can start paid "
@@ -1619,9 +1625,11 @@ class PersonaServer:
             )
             result = SessionGrant(**grant.model_dump(), client_token=token)
             session.provider = provider
+            # The browser is waiting for this answer, so it is there: its heartbeats could not
+            # be recorded while the session was locked for a slow start or switch.
+            session.last_heartbeat_at = self._clock()
             if from_provider is None:
                 session.status = "active"
-                session.last_heartbeat_at = self._clock()
             else:
                 session.grants[from_provider] = grant
             await self.store.update(session)
@@ -1776,7 +1784,8 @@ class PersonaServer:
         """Request a confirmed stop of the current attempt; never blocks on provider outages."""
         attempt = session.attempts[-1] if session.attempts else None
         if attempt is not None:
-            await self._stop_attempt(session, attempt, reason)
+            deadline = asyncio.get_running_loop().time() + _FAILOVER_STOP_SECONDS
+            await self._stop_attempt(session, attempt, reason, deadline)
         self._refresh_cleanup(session)
         await self.store.update(session)
 
@@ -1850,7 +1859,13 @@ class PersonaServer:
         if session.status == "ended":
             return await self._settle_stops(session) if settle else "pending"
         await self._runs.cancel_session(session.id)
-        await self._mark_ended(session, reason)
+        try:
+            await self._mark_ended(session, reason)
+        except Exception:
+            # The store is failing, but the call must not keep running (and costing) for that.
+            for attempt in session.attempts:
+                await self._stop_attempt(session, attempt, reason)
+            raise
         self._log("session.ended", session, reason=reason)
         try:
             return await self._settle_stops(session) if settle else "pending"
@@ -1870,10 +1885,12 @@ class PersonaServer:
         An attempt is settled when its session ended, when it is not the current attempt, or
         when its stop was already requested. Without a provider id it stays ``pending`` (the
         browser may still register it, or a provider listing find it by its marks) until the
-        provider-side caps make it impossible to exist, then it is ``abandoned``.
+        provider-side caps make it impossible to exist, or a listing taken after its token
+        expired shows that it was never opened. Then it is ``abandoned``.
         """
         now = self._clock()
         deadline = asyncio.get_running_loop().time() + self._cleanup_deadline_seconds
+        unopened = timedelta(seconds=_ANAM_TOKEN_SECONDS + _UNOPENED_GRACE_SECONDS)
         horizon = timedelta(seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60)
         for attempt in session.attempts:
             if attempt.stop_state in ("confirmed", "abandoned"):
@@ -1884,7 +1901,15 @@ class PersonaServer:
                 or attempt.stop_state != "none"
             ):
                 expired = now - attempt.started_at > horizon
-                if attempt.provider_session_id is None and expired:
+                # Anam only issued a token. Once that expired and a complete listing taken
+                # afterwards does not show the call, the browser never opened it.
+                listed_at = self._listed_at.get(attempt.provider)
+                never_opened = (
+                    attempt.provider == "anam"
+                    and listed_at is not None
+                    and listed_at - attempt.started_at > unopened
+                )
+                if attempt.provider_session_id is None and (expired or never_opened):
                     attempt.stop_state = "abandoned"
                     attempt.ended_at = now
                     self._log("provider.stop.abandoned_unbound", session, stopping=attempt)
@@ -2056,7 +2081,7 @@ class PersonaServer:
         instance using the same keys, so it is only logged; provider-side caps end it anyway.
         Providers and sessions are isolated: one failure never stops the other cleanups.
         """
-        self._last_discovery = self._clock()
+        self._last_discovery = listed_at = self._clock()
         providers = list(self._adapters.items())
 
         async def listing(adapter: ProviderAdapter) -> list[dict[str, object]]:
@@ -2067,6 +2092,7 @@ class PersonaServer:
             *(listing(adapter) for _, adapter in providers), return_exceptions=True
         )
         for (provider, _), listed in zip(providers, listings, strict=True):
+            complete = not isinstance(listed, BaseException)
             if isinstance(listed, BaseException):
                 if not isinstance(listed, Exception):
                     raise listed
@@ -2078,9 +2104,11 @@ class PersonaServer:
             async def sweep_item(
                 item: dict[str, object], provider: ProviderName = provider
             ) -> None:
+                nonlocal complete
                 try:
                     await self._sweep_listed(provider, item)
                 except Exception as exc:  # noqa: BLE001 - keep reconciling the rest
+                    complete = False
                     self._log_failure(
                         "sweeper.reconcile_failed",
                         exc,
@@ -2089,6 +2117,8 @@ class PersonaServer:
                     )
 
             await self._bounded(listed, sweep_item)
+            if complete:
+                self._listed_at[provider] = listed_at
 
     async def _sweep_listed(self, provider: ProviderName, item: dict[str, object]) -> None:
         """Reconcile one owned provider session from a listing (see :meth:`_sweep_orphans`)."""

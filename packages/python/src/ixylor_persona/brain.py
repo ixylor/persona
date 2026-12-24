@@ -39,6 +39,8 @@ _RETRY_WINDOW_SECONDS = 2.0
 """A repeated identical user turn within this window is a provider retry, not a new turn."""
 _FINALIZE_TIMEOUT_SECONDS = 5.0
 _HANDS_FREE_CUTOFF_SECONDS = 0.5
+_DROPPED_TURN_SECONDS = 30.0
+"""How long a provider may repeat a committed turn whose request it dropped."""
 """Upper bound for closing the brain and persisting a turn after it finishes or is cancelled."""
 _UNSTARTED_TTL_SECONDS = 30.0
 """Generations whose response was never streamed are forgotten after this long."""
@@ -354,13 +356,35 @@ class BrainRuns:
         self._clock = clock
         self._active: dict[str, list[_Generation]] = {}
         self._recent: dict[str, _Generation] = {}
+        self._dropped: dict[str, _Generation] = {}
+        """Committed push-to-talk answer whose request the provider dropped, per session."""
 
     def in_flight(self, sid: str, user_text: str) -> _Generation | None:
         """Return the running generation for this exact user turn, if any."""
         return next(
-            (g for g in self._active.get(sid, []) if g.user_text == user_text and not g.done),
+            (
+                g
+                for g in self._active.get(sid, [])
+                if g.user_text == user_text and not g.done and not g.context.cancelled.is_set()
+            ),
             None,
         )
+
+    def dropped(self, generation: _Generation) -> None:
+        """Remember a committed turn whose provider request went away before it was answered."""
+        if generation.committed and not generation.context.cancelled.is_set():
+            self._dropped[generation.sid] = generation
+
+    def repeated(self, sid: str, user_text: str) -> _Generation | None:
+        """Take the dropped turn a provider now asks for again, once and only while fresh."""
+        dropped = self._dropped.get(sid)
+        if (
+            dropped is None
+            or dropped.user_text != user_text
+            or self._clock() - dropped.created > _DROPPED_TURN_SECONDS
+        ):
+            return None
+        return self._dropped.pop(sid)
 
     def replay(self, sid: str, user_text: str) -> _Generation | None:
         """Return a just-completed generation for this exact user turn, inside the window."""
@@ -414,6 +438,7 @@ class BrainRuns:
     async def cancel_session(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of a session and wait (bounded) until each is persisted."""
         self._recent.pop(sid, None)
+        self._dropped.pop(sid, None)
         generations = list(self._active.pop(sid, []))
         for generation in generations:
             generation.cancel()
@@ -428,6 +453,7 @@ class BrainRuns:
         as interrupted before the newer user turn. A brain that ignores the cancellation is cut
         off there: nothing it says later is stored.
         """
+        self._dropped.pop(sid, None)
         generations = list(self._active.pop(sid, []))
         for generation in generations:
             generation.cancel()
@@ -445,8 +471,7 @@ class BrainRuns:
 
     async def cancel_all(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of every session (shutdown)."""
-        for sid in list(self._active):
-            await self.cancel_session(sid, timeout)
+        await asyncio.gather(*(self.cancel_session(sid, timeout) for sid in list(self._active)))
 
     async def wait_idle(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Wait (bounded) until no started generation is running; used by tests and shutdown."""
@@ -583,6 +608,7 @@ async def handle_brain(
         user_text = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
         committed = False
         turn_id: str | None = None
+        repeated: _Generation | None = None
         generation = runs.in_flight(sid, user_text)
         if session.input_mode == "push_to_talk":
             # Commit-only gate. A fresh commit always wins: it is a new hold even when the same
@@ -592,6 +618,11 @@ async def handle_brain(
             turn_id = (
                 await consume_commit(sid, ptt_text_hash(user_text)) if consume_commit else None
             )
+            # A provider may drop a committed request and ask again, e.g. when its own end-of-turn
+            # detection and the SDK's message both start one. The user is still owed the answer.
+            repeated = runs.repeated(sid, user_text) if turn_id is None else None
+            if repeated is not None:
+                turn_id = repeated.turn_id
             if turn_id is not None:
                 committed = True
                 generation = None
@@ -616,10 +647,14 @@ async def handle_brain(
                 None,
             )
             # A freshly committed PTT turn is a new turn by definition, never a provider retry.
-            duplicate = not committed and bool(
-                previous
-                and previous.text == user_text
-                and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+            duplicate = (
+                repeated is not None
+                or not committed
+                and bool(
+                    previous
+                    and previous.text == user_text
+                    and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+                )
             )
             if not duplicate:
                 user_turn = TranscriptTurn("user", user_text, provider, "brain")
@@ -728,6 +763,7 @@ async def handle_brain(
         finally:
             shared.subscribers -= 1
             if left and shared.subscribers == 0:
+                runs.dropped(shared)
                 if shared.task is None:
                     runs.discard(shared)
                 else:
