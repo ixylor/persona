@@ -46,6 +46,7 @@ let session: PersonaSession;
 let adapter: FakeAdapter;
 let second: FakeAdapter;
 let beats: number[];
+let lastBeat: unknown;
 let reports: unknown[];
 let answerBeat: () => Answer;
 let answerTurn: (init?: RequestInit) => Answer;
@@ -59,6 +60,7 @@ const fetcher = async (url: string, init?: RequestInit): Promise<Response> => {
   const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
   let answer: Awaited<Answer> = {};
   if (url.endsWith('/heartbeat')) {
+    lastBeat = body;
     beats.push((body as { quiet_seconds: number }).quiet_seconds);
     answer = await answerBeat();
   } else if (url.endsWith('/say')) {
@@ -381,4 +383,123 @@ it('replaces a microphone that is lost during the call, and says so when it cann
   );
   await wait(11);
   expect(adapter.calls).toContain('mic:headset');
+});
+
+it.each([false, true])(
+  'rejoins when the provider connection closed, page hidden: %s',
+  async (hide) => {
+    await connect();
+    await wait(1);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(hide);
+    const failover = vi.fn(() => {
+      adapter = new FakeAdapter();
+      return { body: { ...grant, attempt: 2 } };
+    });
+    answerFailover = failover;
+    online.mockReturnValue(false);
+    window.dispatchEvent(new Event('offline'));
+    await wait(5);
+    adapter.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
+      transport: true,
+    });
+    await wait(1);
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    await wait(20);
+    const result = [session.getState(), failover.mock.calls.length];
+    hidden.mockRestore();
+    expect(result).toEqual(['live', 1]);
+  },
+);
+
+it('a microphone request that never settles does not block the rejoin and end()', async () => {
+  await connect();
+  await wait(1);
+  let release: (s: MediaStream) => void = () => undefined;
+  vi.spyOn(navigator.mediaDevices, 'getUserMedia').mockImplementation(
+    () => new Promise((resolve) => (release = resolve)),
+  );
+  const replacement = new FakeAdapter();
+  answerFailover = () => {
+    adapter = replacement;
+    return { body: { ...grant, attempt: 2 } };
+  };
+  for (const track of ConformanceTrack.all) track.stop();
+  adapter.emit('failure', { provider: 'anam', kind: 'transport_lost' });
+  await wait(120); // start_timeout_ms is 1000
+  const state = session.getState();
+  let ended = false;
+  void session.end().then(() => (ended = true));
+  await wait(60);
+  const result = { state, ended, after: session.getState() };
+  release(new ConformanceStream([new ConformanceTrack()]) as unknown as MediaStream);
+  await wait(5);
+  expect([result.state, result.ended]).toEqual(['error', true]);
+});
+
+it('after five rejoins the healthy second provider is tried', async () => {
+  await connect();
+  await wait(1);
+  const reasons: string[] = [];
+  answerFailover = (body) => {
+    reasons.push(reasonOf(body));
+    if (reasonOf(body) === 'network') return refuse(429, 'rejoin_limit_reached');
+    return { body: nextGrant };
+  };
+  adapter.emit('failure', { provider: 'anam', kind: 'transport_lost' });
+  await wait(10);
+  expect([session.getState(), reasons]).toEqual(['live', ['network', 'provider_down']]);
+});
+
+it('a manual switch whose answer is lost does not end the call', async () => {
+  await connect();
+  await wait(1);
+  let calls = 0;
+  answerFailover = () => (++calls === 1 ? Promise.reject(new Error('lost')) : { body: nextGrant });
+  const switched = session.switchProvider();
+  await wait(10);
+  await switched;
+  expect([session.getState(), session.getActiveProvider(), calls]).toEqual(['live', 'tavus', 2]);
+});
+
+it('names the attempt it knows when a rejoin failed and the next provider is asked', async () => {
+  await connect();
+  await wait(1);
+  const bodies: unknown[] = [];
+  answerFailover = (body) => {
+    bodies.push(body);
+    if (reasonOf(body) === 'network') return refuse(502, 'providers_failed');
+    return { body: { ...nextGrant, attempt: 3 } };
+  };
+  adapter.emit('failure', { provider: 'anam', kind: 'transport_lost' });
+  await wait(10);
+  expect(bodies[1]).toMatchObject({ reason: 'provider_down', expected_attempt: 1 });
+  expect(session.getState()).not.toMatch(/error|ended/);
+});
+
+it('a call with blocked audio reports its attempt, so idle detection can end it', async () => {
+  adapter = new FakeAdapter({ autoplayBlocked: true });
+  await connect();
+  await wait(35);
+  expect(session.getState()).toBe('needs_user_gesture');
+  expect(lastBeat).toMatchObject({ live_attempt: 1, blocked: true });
+});
+
+it('a lost failover answer and a longer drop do not end the call ', async () => {
+  await connect();
+  await wait(1);
+  let calls = 0;
+  answerFailover = () => {
+    if (++calls > 1) {
+      answerBeat = () => ({ body: { ok: true, rejoin: false } });
+      return { body: { ...nextGrant, attempt: 3 } };
+    }
+    answerBeat = () => ({ body: { ok: true, rejoin: true } });
+    return Promise.reject(new Error('answer lost'));
+  };
+  adapter.emit('failure', { provider: 'anam', kind: 'replica_left' });
+  await wait(10);
+  expect([calls, session.getState()]).toEqual([2, 'live']);
 });

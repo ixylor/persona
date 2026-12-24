@@ -1,6 +1,12 @@
 {
   "description": "Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none.",
   "properties": {
+    "blocked": {
+      "default": false,
+      "description": "The page waits for a tap to play sound.",
+      "title": "Blocked",
+      "type": "boolean"
+    },
     "can_rejoin": {
       "default": false,
       "title": "Can Rejoin",

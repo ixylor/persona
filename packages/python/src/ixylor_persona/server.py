@@ -27,7 +27,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 
 import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
@@ -1225,8 +1225,9 @@ class PersonaServer:
                     and bool(session.attempts)
                     and session.attempts[-1].stop_state == "none"
                 )
-                live_event = live and not session.live_reported
-                if live and session.live_since is None:
+                playing = live and payload is not None and not payload.blocked
+                live_event = playing and not session.live_reported
+                if playing and session.live_since is None:
                     session.live_since = now
                     session.live_reported = True
                 if capable:
@@ -1318,13 +1319,12 @@ class PersonaServer:
                     if now >= session.reconnect_until:
                         await self._end_session(session, "heartbeat_lost")
                         raise self._over(session)
-                    if payload.reason == "manual":
-                        raise HTTPException(409, detail={"error": "provider_mismatch"})
                     # The provider was stopped because the user was away, whatever the browser saw
                     # of it: that is no reason to change the provider.
-                    network = network or payload.reason != "provider_down"
+                    network = network or payload.reason not in ("provider_down", "manual")
                 cached = session.grants.get(payload.from_provider)
-                attempt = len(session.attempts)
+                # The last attempt the browser was given: it never hears of one that failed.
+                attempt = getattr(session, "_granted_attempt", 0) or len(session.attempts)
                 asked = attempt if payload.expected_attempt is None else payload.expected_attempt
                 requested = (asked, payload.from_provider, payload.reason, payload.target)
                 repeated = getattr(session, "_failover_request", None) == requested
@@ -1351,8 +1351,10 @@ class PersonaServer:
                         mode="json"
                     )
                 if session.provider != payload.from_provider:
-                    raise HTTPException(409, detail={"error": "provider_mismatch"})
-                manual = payload.reason == "manual"
+                    if not overtaken:
+                        raise HTTPException(409, detail={"error": "provider_mismatch"})
+                    network = True  # the switch was made already: return to its provider
+                manual = payload.reason == "manual" and not network
                 if network and session.rejoins >= 5:
                     raise HTTPException(429, detail={"error": "rejoin_limit_reached"})
                 if manual and session.manual_switches >= self._max_switches_per_session:
@@ -1407,7 +1409,10 @@ class PersonaServer:
                 for provider in remaining:
                     try:
                         grant = await self._start(
-                            session, provider, token, from_provider=payload.from_provider
+                            session,
+                            provider,
+                            token,
+                            from_provider=cast(ProviderName, payload.from_provider),
                         )
                     except _BudgetExceededError as exc:
                         self._log("failover.budget_exceeded", session, level=logging.WARNING)
@@ -2134,6 +2139,7 @@ class PersonaServer:
             )
             result = SessionGrant(**grant.model_dump(), client_token=token)
             session.provider = provider
+            session._granted_attempt = len(session.attempts)
             session.reconnect_until = None
             session.network_back = False
             # The browser is waiting for this answer, so it is there: its heartbeats could not

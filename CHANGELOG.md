@@ -29,6 +29,8 @@ Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and s
 ### Fixes
 
 - A call survives a closed laptop, a lost answer, requests that hang and a provider that answers with a server error.
+- After five rejoins in one call, the next drop moves to the next provider if there is one.
+- A manual switch whose answer is lost is asked for again instead of ending the call.
 - A microphone that ended, for example after sleep or when a headset was unplugged, is opened again. The browser reports `microphone_lost` when none is left.
 - **Fixed:** Anam's own message "User has been silent for 19 seconds" no longer reaches `on_transcript` as something the user said. The LLM still gets it, and the stored turn has `said_by="provider"`. Set `silence_before_skip_turn_seconds=0` to switch these messages off.
 - **Fixed:** a provider account without credit counts as down, so the call goes to the next provider. The log says why a provider start failed, with its HTTP status.

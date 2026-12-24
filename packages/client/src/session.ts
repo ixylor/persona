@@ -28,6 +28,13 @@ const REJOIN_FAILURE_MS = 30000;
 /** Without an answer of the server for this long, the browser was cut off or asleep. */
 const SILENT_SERVER_MS = 15000;
 const MAX_FAILOVER_TRIES = 10;
+/** A manual switch is asked for again this long: afterwards the server has given the call up. */
+const MANUAL_RETRY_MS = 90000;
+/** No answer of the SDK's server: a 5xx `server_error` comes from a proxy in front of it. */
+const isUnanswered = (error: unknown): boolean =>
+  error instanceof PersonaError &&
+  (['network_error', 'server_timeout'].includes(error.code) ||
+    (error.code === 'server_error' && (error.status ?? 0) >= 500));
 /** How long words of the application wait for the avatar to answer the user first. */
 const ANSWER_WAIT_MS = 10000;
 /** The same after a sound whose words, if any, have not arrived yet. */
@@ -138,6 +145,8 @@ export class PersonaSession {
   private lastOffline = -Infinity;
   /** Why the provider ended the call, until the server has said whether it was told to. */
   private providerClosed?: string;
+  /** The adapter reported that its connection is gone, not only that no frames arrive. */
+  private mediaClosed = false;
   /** An automatic failover whose answer was lost; the server recognises the repetition. */
   private lostFailover?: { reason: string; target?: string };
   private failoverTries = 0;
@@ -613,7 +622,7 @@ export class PersonaSession {
       // The server may answer before the existing media connection recovers.
       this.framesUntil ??= this.clock.now() + REJOIN_CHECK_MS;
       if (this.clock.now() < this.framesUntil) return false;
-      if (document.hidden || this.autoplayBlocked) {
+      if (!this.mediaClosed && (document.hidden || this.autoplayBlocked)) {
         // Such a page shows no frames, so their absence proves nothing.
         this.recovered(side);
         return false;
@@ -711,7 +720,7 @@ export class PersonaSession {
     const restarts = this.quiet.restarts;
     const sent = this.clock.now();
     const liveAttempt =
-      this.state === 'live' && this.waitingSince === undefined ? this.grant.attempt : undefined;
+      this.mediaLive() && this.waitingSince === undefined ? this.grant.attempt : undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       const expire = () => {
@@ -742,6 +751,7 @@ export class PersonaSession {
           this.quiet.seconds(),
           liveAttempt,
           this.quiet.isHeld(),
+          this.state === 'needs_user_gesture',
         ),
         deadline,
       ]);
@@ -840,6 +850,7 @@ export class PersonaSession {
     const attemptNumber = this.grant.attempt;
     this.attemptStarted = this.clock.now();
     this.latched = false;
+    this.mediaClosed = false;
     this.pendingFailure = undefined;
     this.autoplayBlocked = false;
     this.lastSeq = undefined;
@@ -887,7 +898,12 @@ export class PersonaSession {
     }
     this.adapter = adapter;
     // A device that slept, or an unplugged headset, ends the microphone of an earlier attempt.
-    if (!liveMicrophone(this.media.getStream()) && !(await this.reopenMicrophone())) {
+    if (
+      !liveMicrophone(this.media.getStream()) &&
+      !(await this.withTimeout(this.reopenMicrophone(), startLeft(), 'start_timeout').catch(
+        () => false,
+      ))
+    ) {
       if (this.isAttemptCancelled(token)) return;
       const error = microphoneNotReady();
       this.error(error.code, error.message);
@@ -1206,6 +1222,8 @@ export class PersonaSession {
     );
   }
   private failure(signal: FailureSignal): void {
+    if (signal.provider === this.grant.provider && signal.kind !== 'media_stall')
+      this.mediaClosed = true;
     if (this.ended || this.latched || signal.provider !== this.grant.provider) return;
     this.logger.warn('adapter.failure', {
       session_id: this.grant.session_id,
@@ -1411,19 +1429,21 @@ export class PersonaSession {
     const abort = new AbortController();
     try {
       this.failoverAbort = abort;
-      const next = await this.withTimeout(
-        this.api.failover(
-          this.grant.session_id,
-          from,
-          reason,
-          target,
-          abort.signal,
-          this.clientToken,
-          this.grant.attempt,
-        ),
-        30000,
-        'server_timeout',
-      );
+      const ask = (): Promise<SessionGrant> =>
+        this.withTimeout(
+          this.api.failover(
+            this.grant.session_id,
+            from,
+            reason,
+            target,
+            abort.signal,
+            this.clientToken,
+            this.grant.attempt,
+          ),
+          30000,
+          'server_timeout',
+        );
+      const next = manual ? await this.askUntilAnswered(ask) : await ask();
       if (this.failoverAbort === abort) this.failoverAbort = undefined;
       if (this.isEnded()) return;
       this.failoverTries = 0;
@@ -1437,7 +1457,12 @@ export class PersonaSession {
         if (this.isEnded()) return;
       }
       const previous = this.grant;
-      if (manual) this.userActive();
+      if (manual) {
+        this.userActive();
+        this.waitingSince = undefined; // whatever was wrong with the old provider
+        this.framesUntil = undefined;
+        this.providerClosed = undefined;
+      }
       this.grant = next;
       if (next.provider !== from) this.lastRejoin = -Infinity;
       this.rejoinStarting = network;
@@ -1455,12 +1480,7 @@ export class PersonaSession {
           attempt: next.attempt,
         });
     } catch (error) {
-      const unanswered =
-        error instanceof PersonaError &&
-        // `server_error` with a 5xx comes from a proxy in front of the server, not from the SDK.
-        (['network_error', 'server_timeout'].includes(error.code) ||
-          (error.code === 'server_error' && (error.status ?? 0) >= 500));
-      if (!manual && !transitioned && unanswered && !this.isEnded()) {
+      if (!manual && !transitioned && isUnanswered(error) && !this.isEnded()) {
         if (++this.failoverTries <= MAX_FAILOVER_TRIES) {
           if (!network) this.lostFailover = { reason, target };
           this.heartbeatFailed();
@@ -1469,7 +1489,7 @@ export class PersonaSession {
         }
       }
       if (network && !transitioned && !this.isEnded() && error instanceof PersonaError) {
-        if (error.code === 'providers_failed') {
+        if (error.code === 'providers_failed' || error.code === 'rejoin_limit_reached') {
           if (this.grant.remaining.length) {
             await this.providerDown('provider_down');
           } else {
@@ -1523,6 +1543,20 @@ export class PersonaSession {
     } finally {
       abort.abort();
       this.failoverAbort = undefined;
+    }
+  }
+  /** The server may have switched already and only its answer was lost: it knows the repetition. */
+  private async askUntilAnswered(ask: () => Promise<SessionGrant>): Promise<SessionGrant> {
+    const giveUp = this.clock.now() + MANUAL_RETRY_MS;
+    for (;;) {
+      try {
+        return await ask();
+      } catch (error) {
+        if (!isUnanswered(error) || this.clock.now() >= giveUp) throw error;
+        const pause = new Promise<never>(() => undefined);
+        await this.withTimeout(pause, REJOIN_CHECK_MS, 'retry').catch(() => undefined);
+        if (this.isEnded()) throw error;
+      }
     }
   }
   private toError(cause: unknown): PersonaError {

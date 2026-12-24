@@ -127,6 +127,7 @@ class Session:
     manual_switches: int = 0
     """Manual switch requests admitted after validation, including failed provider starts."""
     _failover_request: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
+    _granted_attempt: int = field(default=0, repr=False)
 
     can_rejoin: bool = False
     reconnect_until: datetime | None = None
