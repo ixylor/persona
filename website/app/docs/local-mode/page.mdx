@@ -1,0 +1,108 @@
+export const metadata = {
+  title: 'Try it without keys',
+  description: 'Run a call on your own computer with no provider account, no avatar and no cost.',
+};
+
+# Try it without keys
+
+<SideBadge side={['backend', 'frontend']} />
+
+Local mode runs your server, your brain function and the React room on your computer. A text box takes the place of the avatar: what you type is what the user says. You need no provider account, tunnel or keys, and nothing is billed.
+
+Everything else is the real SDK: sessions, push to talk, interruptions, limits, `on_transcript` and `on_session_event` behave as they do in a real call.
+
+## 1. The server
+
+```sh title="Backend · install"
+pip install ixylor-persona uvicorn
+```
+
+```python title="app.py · backend"
+from collections.abc import AsyncIterator
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from ixylor_persona import AnamSettings, BrainContext, TranscriptTurn, build_persona
+from ixylor_persona.local import local_persona_server
+
+
+async def brain(ctx: BrainContext) -> AsyncIterator[str]:
+    yield f"You said: {ctx.messages[-1]['content']}"
+
+
+async def on_transcript(session_id: str, turn: TranscriptTurn) -> None:
+    print(turn.role, turn.text)  # your app decides what to keep
+
+
+server = local_persona_server(brain, on_transcript=on_transcript)
+app = FastAPI(lifespan=server.lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.include_router(server.router, prefix="/persona")
+
+
+@app.post("/api/avatar/start")
+async def start():
+    persona = build_persona(
+        prompt="Keep replies short and friendly.",
+        providers=["anam"],
+        anam=AnamSettings(avatar_id="any", voice_id="any"),
+    )
+    grant = await server.create_session(persona)
+    return grant.model_dump(mode="json")
+```
+
+```sh title="Backend · run"
+uvicorn app:app --port 8000
+```
+
+## 2. The page
+
+```sh title="Frontend · create a React app"
+npm create vite@latest avatar-demo -- --template react-ts --no-interactive
+cd avatar-demo
+npm install
+npm install @ixylor/persona @ixylor/persona-react
+```
+
+Replace `src/App.tsx`:
+
+```tsx title="src/App.tsx · frontend"
+import { localAdapters } from '@ixylor/persona/local';
+import { PersonaProvider, PersonaRoom } from '@ixylor/persona-react';
+import '@ixylor/persona-react/styles.css';
+
+const baseUrl = 'http://localhost:8000/persona';
+const clientOptions = { adapterFactories: localAdapters({ baseUrl }) };
+
+export default function App() {
+  return (
+    <PersonaProvider baseUrl={baseUrl} clientOptions={clientOptions}>
+      <PersonaRoom
+        createSession={() => fetch('http://localhost:8000/api/avatar/start', { method: 'POST' })}
+      />
+    </PersonaProvider>
+  );
+}
+```
+
+```sh title="Frontend · run"
+npm run dev
+```
+
+Open `http://localhost:5173`, select **Start** and allow the microphone. The room still asks for one, as it does before a real call, but nothing listens to it. Type a sentence and press Enter. With push to talk, type first, then hold the talk button.
+
+## Move to a real avatar
+
+Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain, start endpoint and callbacks stay the same.
+
+## Limits
+
+- No video, sound, speech recognition or spoken greeting. Test those with a real provider.
+- `local_persona_server` refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
+- The route that carries your typed text, `POST /persona/local/say`, answers only requests from the same computer. Do not deploy a local mode server.
+- If your brain calls a paid LLM, that LLM still bills you.

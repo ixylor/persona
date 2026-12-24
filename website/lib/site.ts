@@ -11,7 +11,7 @@ export const site = {
   npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
   npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
   author: 'Vikas Patel',
-  version: '0.4.2',
+  version: '0.4.3',
 } as const;
 
 /** One page in the docs sidebar. */
@@ -36,6 +36,7 @@ export const docsNav: DocGroup[] = [
     title: 'Start here',
     items: [
       { href: '/docs', title: 'Introduction' },
+      { href: '/docs/local-mode', title: 'Try it without keys' },
       { href: '/docs/quick-start', title: 'Quick start' },
       { href: '/docs/how-it-works', title: 'How it works' },
     ],
@@ -50,6 +51,7 @@ export const docsNav: DocGroup[] = [
       { href: '/docs/llm-fallback', title: 'Built-in LLMs and fallback' },
       { href: '/docs/provider-setup', title: 'Provider setup' },
       { href: '/docs/hooks-and-transcripts', title: 'Hooks and transcripts' },
+      { href: '/docs/saving-conversations', title: 'Save and continue conversations' },
     ],
   },
   {

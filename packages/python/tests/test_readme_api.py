@@ -3,6 +3,7 @@
 import inspect
 import re
 from collections.abc import Callable
+from dataclasses import fields
 from pathlib import Path
 
 import httpx
@@ -14,6 +15,7 @@ from ixylor_persona import (
     AnamSettings,
     PersonaConfigError,
     PersonaServer,
+    RunningSession,
     SessionGrant,
     SessionStartError,
     TavusSettings,
@@ -64,6 +66,7 @@ _CALLABLES: tuple[tuple[str, Callable[..., object]], ...] = (
     ("`load_personas(...)`", load_personas),
     ("`build_persona(...) → Persona`", build_persona),
     ("`await server.create_session(...) → SessionGrant`", PersonaServer.create_session),
+    ("`await server.end_session(...)`", PersonaServer.end_session),
     ("`await server.validate_persona(...) → ValidationReport`", PersonaServer.validate_persona),
     ("`SessionStartError`", SessionStartError.__init__),
     ("`PersonaConfigError`", PersonaConfigError.__init__),
@@ -115,6 +118,10 @@ def test_readme_lists_public_model_fields_and_defaults(
         else:
             expected = _default(field.default)
         assert rows[name][2] == expected, (section, name)
+
+
+def test_readme_lists_running_session_fields() -> None:
+    assert _documented_names("`RunningSession`") == {f.name for f in fields(RunningSession)}
 
 
 def test_readme_lists_every_brain_option_with_its_default() -> None:

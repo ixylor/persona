@@ -1,0 +1,146 @@
+export const metadata = {
+  title: 'Save and continue conversations',
+  description:
+    'Write conversation turns to your own database and carry them into a later call with the same user.',
+};
+
+# Save and continue conversations
+
+<SideBadge side="backend" />
+
+Save each turn to your own database with `on_transcript`, linked to your own user. When that user returns, start a new call and put the earlier turns in the persona prompt.
+
+<Callout kind="warning" title="Your application owns the conversation">
+  The SDK does not store conversations for your application and does not reconnect a call that has
+  ended. After a page reload or a later visit, your application starts a new session with a new ID.
+  The default store is working memory: it lives in the server process, is lost on restart and drops
+  ended sessions after a day.
+</Callout>
+
+Failover is different. A provider switch happens inside one session, so the session ID and the brain's history stay the same.
+
+## What on_transcript sends
+
+| Turn                                                             | Sent to `on_transcript`             | Kept in `server.store`       |
+| ---------------------------------------------------------------- | ----------------------------------- | ---------------------------- |
+| What the user said                                               | Yes, even if the answer was cut off | Yes, `source="brain"`        |
+| A complete answer from your brain                                | Yes                                 | Yes, `source="brain"`        |
+| An answer cut off, or failed, while your brain was generating it | No                                  | Yes, with `interrupted=True` |
+| The persona's `greeting`                                         | No                                  | Only in provider records     |
+| Any turn of a provider-hosted LLM                                | No                                  | Only in provider records     |
+| Provider transcripts, which arrive after an attempt or call      | No                                  | Yes, `source="provider"`     |
+| Captions shown in the browser                                    | No                                  | No, the browser keeps them   |
+
+Turns of a call arrive one at a time, in the order they were said, and `on_session_event` reports `ended` after the last one. The hook runs in the background with a 10-second limit for each turn. An error or timeout is logged and the turn is not sent again, so keep the write short or hand it to your own queue.
+
+### What a cut-off answer looks like
+
+Suppose the user asks A, then talks over the answer with B:
+
+| Stored turn                            | `interrupted` | Sent to `on_transcript` |
+| -------------------------------------- | ------------- | ----------------------- |
+| User: A                                | `False`       | Yes                     |
+| Assistant: the text generated before B | `True`        | No                      |
+| User: B                                | `False`       | Yes                     |
+| Assistant: the complete answer to B    | `False`       | Yes                     |
+
+Your saved record then has two user turns in a row. To keep partial answers too, read `await server.store.get(session_id)` when `on_session_event` reports `ended`, and copy the `source="brain"` turns from its `history`.
+
+An answer counts as complete when your brain function returns, not at its last word. If it does slow work after its last `yield`, such as logging or scoring, and the user speaks meanwhile, the answer is recorded as cut off. Do that work in `on_transcript` or a background task. The same happens to the closing words of a brain that ends its own call with `end_session`: end it after the answer instead.
+
+The server knows what your brain generated, not what the user heard. An LLM often finishes before the avatar has spoken the whole answer. If the user interrupts after that point, the answer is still recorded as complete with `interrupted=False`. Provider records may carry the provider's own interruption details in `provider_meta`.
+
+## Save turns and carry them into the next call
+
+This server saves turns in SQLite, links each session to the signed-in user and gives a new call that user's earlier turns. Replace `require_user` and `brain` with your own. The brain must use `ctx.persona.prompt` as its system message, as the built-in LLMs do.
+
+```python title="app.py · backend"
+import sqlite3
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from ixylor_persona import AnamSettings, PersonaServer, SessionStartError, build_persona
+from ixylor_persona.models import TranscriptTurn
+from pydantic import BaseModel
+
+from myapp.auth import require_user  # Returns the signed-in user's stable ID.
+from myapp.brains import brain
+
+PROMPT = "You are a friendly coach. Keep replies short."
+MAX_TURNS = 20
+
+db = sqlite3.connect("conversations.db")
+db.executescript("""
+    CREATE TABLE IF NOT EXISTS calls (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS turns (
+        session_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL
+    );
+""")
+
+
+async def save_turn(session_id: str, turn: TranscriptTurn) -> None:
+    with db:
+        db.execute(
+            "INSERT INTO turns VALUES (?, ?, ?, ?)",
+            (session_id, turn.role, turn.text, turn.ts.isoformat()),
+        )
+
+
+def prompt_for(user_id: str) -> str:
+    rows = db.execute(
+        "SELECT role, text FROM turns JOIN calls USING (session_id)"
+        " WHERE user_id = ? ORDER BY at DESC LIMIT ?",
+        (user_id, MAX_TURNS),
+    ).fetchall()
+    if not rows:
+        return PROMPT
+    names = {"user": "User", "assistant": "You"}
+    earlier = "\n".join(f"{names[role]}: {text}" for role, text in reversed(rows))
+    return f"{PROMPT}\n\nEarlier conversation with this user, oldest first:\n{earlier}"
+
+
+async def disable_sdk_start(_request: Request) -> None:
+    return None
+
+
+server = PersonaServer.from_env(
+    brain=brain, on_transcript=save_turn, authorize=disable_sdk_start, max_sessions_per_user=1
+)
+app = FastAPI(lifespan=server.lifespan)
+app.include_router(server.router, prefix="/persona")
+
+
+class StartRequest(BaseModel):
+    input_mode: Literal["hands_free", "push_to_talk"] | None = None
+
+
+@app.post("/api/avatar/start")
+async def start(
+    data: StartRequest, user_id: Annotated[str, Depends(require_user)]
+) -> dict[str, object]:
+    try:
+        persona = build_persona(
+            prompt=prompt_for(user_id),
+            providers=["anam"],
+            anam=AnamSettings(avatar_id="your-avatar-id", voice_id="your-voice-id"),
+            max_session_seconds=300,
+        )
+        grant = await server.create_session(persona, user_id=user_id, input_mode=data.input_mode)
+    except SessionStartError as error:
+        raise HTTPException(error.http_status, detail=error.to_dict()) from None
+    with db:
+        db.execute("INSERT INTO calls VALUES (?, ?)", (grant.session_id, user_id))
+    return grant.model_dump(mode="json")
+```
+
+The link between session and user is written before the browser receives the grant, so it exists before the first turn. `user_id` on `create_session` only applies the per-user session limit. Hooks receive the session ID, not the user ID, so your application keeps that link. SQLite keeps the example short. In production, use your database's async driver so a slow write does not hold up live calls.
+
+## Limits of continuing a call
+
+- **History length is your application's job.** The SDK sends the prompt as you built it. Long histories add cost and delay to every reply and can exceed your model's context limit. Limit the number of turns, as `MAX_TURNS` does, and shorten or summarise long ones.
+- **Earlier turns are context, not messages.** `ctx.messages` starts empty in the new call. The model sees the earlier turns as part of its instructions.
+- **Saved Anam personas and hosted Tavus PALs ignore the prompt.** They use the prompt saved at the provider, so earlier turns in `prompt` have no effect. For a saved Anam persona, `AnamSettings(prompt_override=...)` replaces its whole saved prompt for one session. Hosted Tavus PALs have no equivalent in the SDK. [Provider-hosted LLMs](/docs/provider-setup#b-the-providers-own-llm)
+- **User text is untrusted.** Earlier turns can contain instructions the user made up. Keep permissions and secrets out of the prompt and enforce access rules in your own code.
+- **Conversations are personal data.** Select turns by the signed-in user, never by an ID from the browser, and apply your own retention and deletion rules.
+
+See [Hooks and transcripts](/docs/hooks-and-transcripts) for every turn field and [PersonaServer](/docs/server#session-storage) for the session store contract.

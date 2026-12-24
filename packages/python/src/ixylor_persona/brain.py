@@ -39,6 +39,8 @@ _RETRY_WINDOW_SECONDS = 2.0
 """A repeated identical user turn within this window is a provider retry, not a new turn."""
 _FINALIZE_TIMEOUT_SECONDS = 5.0
 _HANDS_FREE_CUTOFF_SECONDS = 0.5
+_DROPPED_TURN_SECONDS = 30.0
+"""How long a provider may repeat a committed turn whose request it dropped."""
 """Upper bound for closing the brain and persisting a turn after it finishes or is cancelled."""
 _UNSTARTED_TTL_SECONDS = 30.0
 """Generations whose response was never streamed are forgotten after this long."""
@@ -68,6 +70,19 @@ def ptt_text_hash(text: str) -> str:
     return hashlib.sha256(canonical_turn_text(text).encode("utf-8")).hexdigest()
 
 
+def _dispatch_transcript(
+    hooks: _HookDispatcher, hook: TranscriptHook | None, sid: str, turn: TranscriptTurn
+) -> None:
+    """Send one stored turn to ``on_transcript``, after the session's earlier callbacks."""
+    if hook is not None:
+        hooks.dispatch(
+            "on_transcript",
+            lambda: hook(sid, turn),
+            session_id=sid,
+            failure_event="brain.hook.failed",
+        )
+
+
 class _Generation:
     """One brain invocation for one user turn, shared by every request for that turn."""
 
@@ -76,7 +91,6 @@ class _Generation:
         *,
         context: BrainContext,
         user_text: str,
-        user_turn: TranscriptTurn | None,
         attempt: int,
         brain: Brain,
         store: SessionStore,
@@ -98,7 +112,6 @@ class _Generation:
         self.attempt = attempt
         self._attempt_key = attempt_key
         self.user_text = user_text
-        self.user_turn = user_turn
         self.chunks: list[str] = []
         self.committed = False
         """True when a PTT commit admitted this turn; only such runs may be joined in PTT."""
@@ -121,7 +134,7 @@ class _Generation:
         self._demand = asyncio.Event()
         self._cancel_requested = False
         self._running = False
-        self._drop_answer = False
+        self._answer_closed = False
         self.persisting = asyncio.Lock()
         self._on_done: Callable[[_Generation], None] | None = None
         self._started_at = time.monotonic()
@@ -241,12 +254,18 @@ class _Generation:
                 self._on_done(self)
             self._notify()
 
-    def supersede(self, *, discard_answer: bool = False) -> None:
-        """Retire a generation replaced by a newer turn."""
-        self._drop_answer = discard_answer
-        self.cancel()
-        if discard_answer:
-            self._notify()
+    async def close_answer(self) -> None:
+        """Store what was said so far as a cut-off answer; anything later is ignored."""
+        async with self.persisting:
+            if self._answer_closed:
+                return
+            self._answer_closed = True
+            if self.chunks:
+                said = "".join(self.chunks)
+                await self._store.append_turn(
+                    self.sid, TranscriptTurn("assistant", said, self.provider, "brain", True)
+                )
+        self._notify()
 
     async def _finalize(self, generator: AsyncIterator[str] | None) -> None:
         if self.interrupted:
@@ -274,8 +293,9 @@ class _Generation:
         stale = await self._is_stale()
         turn = None
         async with self.persisting:
-            if self._drop_answer:
+            if self._answer_closed:
                 return
+            self._answer_closed = True
             if full:
                 # A cut-off answer keeps the provider that asked for it.
                 turn = TranscriptTurn(
@@ -288,15 +308,8 @@ class _Generation:
                 await self._store.append_turn(self.sid, turn)
         # Persist first, then hooks, in the background: a failing or hanging hook never
         # prevents persistence nor delays the stream's end.
-        if not self.interrupted:
-            final = [t for t in (self.user_turn, turn) if t is not None and not t.interrupted]
-            if final and self._on_transcript is not None:
-                self._hooks.dispatch(
-                    "on_transcript",
-                    lambda: self._transcript_hooks(final),
-                    session_id=self.sid,
-                    failure_event="brain.hook.failed",
-                )
+        if turn is not None and not turn.interrupted:
+            _dispatch_transcript(self._hooks, self._on_transcript, self.sid, turn)
         on_event = self._on_event
         if self.failed and on_event is not None:
             self._hooks.dispatch(
@@ -331,30 +344,6 @@ class _Generation:
             and not self.context.cancelled.is_set()
         )
 
-    async def _transcript_hooks(self, turns: list[TranscriptTurn]) -> None:
-        """Call ``on_transcript`` for each turn in order; one failure never skips the next."""
-        hook = self._on_transcript
-        if hook is None:  # only dispatched with a hook; kept for type narrowing
-            return
-        for turn in turns:
-            try:
-                await hook(self.sid, turn)
-            except Exception as exc:  # noqa: BLE001 - app callback failure is logged only
-                self._log_hook_failure("on_transcript", exc)
-
-    def _log_hook_failure(self, hook: str, exc: Exception) -> None:
-        _log.error(
-            "brain.hook.failed",
-            extra=_extra(
-                self.sid,
-                self.provider,
-                self.attempt,
-                event="brain.hook.failed",
-                hook=hook,
-                error_class=type(exc).__name__,
-            ),
-        )
-
 
 class BrainRuns:
     """Track brain generations per session: coalesce retries, cancel on transitions.
@@ -367,13 +356,35 @@ class BrainRuns:
         self._clock = clock
         self._active: dict[str, list[_Generation]] = {}
         self._recent: dict[str, _Generation] = {}
+        self._dropped: dict[str, _Generation] = {}
+        """Committed push-to-talk answer whose request the provider dropped, per session."""
 
     def in_flight(self, sid: str, user_text: str) -> _Generation | None:
         """Return the running generation for this exact user turn, if any."""
         return next(
-            (g for g in self._active.get(sid, []) if g.user_text == user_text and not g.done),
+            (
+                g
+                for g in self._active.get(sid, [])
+                if g.user_text == user_text and not g.done and not g.context.cancelled.is_set()
+            ),
             None,
         )
+
+    def dropped(self, generation: _Generation) -> None:
+        """Remember a committed turn whose provider request went away before it was answered."""
+        if generation.committed and not generation.context.cancelled.is_set():
+            self._dropped[generation.sid] = generation
+
+    def repeated(self, sid: str, user_text: str) -> _Generation | None:
+        """Take the dropped turn a provider now asks for again, once and only while fresh."""
+        dropped = self._dropped.get(sid)
+        if (
+            dropped is None
+            or dropped.user_text != user_text
+            or self._clock() - dropped.created > _DROPPED_TURN_SECONDS
+        ):
+            return None
+        return self._dropped.pop(sid)
 
     def replay(self, sid: str, user_text: str) -> _Generation | None:
         """Return a just-completed generation for this exact user turn, inside the window."""
@@ -427,6 +438,7 @@ class BrainRuns:
     async def cancel_session(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of a session and wait (bounded) until each is persisted."""
         self._recent.pop(sid, None)
+        self._dropped.pop(sid, None)
         generations = list(self._active.pop(sid, []))
         for generation in generations:
             generation.cancel()
@@ -437,34 +449,29 @@ class BrainRuns:
     async def supersede(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Retire every generation of a session that a newer committed turn replaces.
 
-        Started ones are cancelled (their partial answers are persisted as interrupted) and
-        awaited, bounded, so they are stored before the newer user turn.
+        Started ones are cancelled and awaited, bounded, so what they already said is stored
+        as interrupted before the newer user turn. A brain that ignores the cancellation is cut
+        off there: nothing it says later is stored.
         """
+        self._dropped.pop(sid, None)
         generations = list(self._active.pop(sid, []))
         for generation in generations:
-            generation.supersede()
+            generation.cancel()
         tasks = {g.task for g in generations if g.task is not None and not g.task.done()}
         if tasks:
             await asyncio.wait(tasks, timeout=timeout)
+        for generation in generations:
+            if generation.task in tasks and not generation.task.done():
+                await generation.close_answer()
 
     async def supersede_hands_free(self, sid: str) -> None:
-        """Cut off older answers, keeping what was already said ahead of the newer user turn.
-
-        An answer that is still not stored after a short wait is dropped, so it can never be
-        stored after the newer turn.
-        """
+        """Retire older answers when the user speaks again in hands-free mode."""
         self._recent.pop(sid, None)
-        generations = list(self._active.get(sid, []))
         await self.supersede(sid, _HANDS_FREE_CUTOFF_SECONDS)
-        for generation in generations:
-            if generation.task is not None and not generation.task.done():
-                async with generation.persisting:
-                    generation.supersede(discard_answer=True)
 
     async def cancel_all(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of every session (shutdown)."""
-        for sid in list(self._active):
-            await self.cancel_session(sid, timeout)
+        await asyncio.gather(*(self.cancel_session(sid, timeout) for sid in list(self._active)))
 
     async def wait_idle(self, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Wait (bounded) until no started generation is running; used by tests and shutdown."""
@@ -601,6 +608,7 @@ async def handle_brain(
         user_text = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
         committed = False
         turn_id: str | None = None
+        repeated: _Generation | None = None
         generation = runs.in_flight(sid, user_text)
         if session.input_mode == "push_to_talk":
             # Commit-only gate. A fresh commit always wins: it is a new hold even when the same
@@ -610,6 +618,11 @@ async def handle_brain(
             turn_id = (
                 await consume_commit(sid, ptt_text_hash(user_text)) if consume_commit else None
             )
+            # A provider may drop a committed request and ask again, e.g. when its own end-of-turn
+            # detection and the SDK's message both start one. The user is still owed the answer.
+            repeated = runs.repeated(sid, user_text) if turn_id is None else None
+            if repeated is not None:
+                turn_id = repeated.turn_id
             if turn_id is not None:
                 committed = True
                 generation = None
@@ -634,15 +647,20 @@ async def handle_brain(
                 None,
             )
             # A freshly committed PTT turn is a new turn by definition, never a provider retry.
-            duplicate = not committed and bool(
-                previous
-                and previous.text == user_text
-                and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+            duplicate = (
+                repeated is not None
+                or not committed
+                and bool(
+                    previous
+                    and previous.text == user_text
+                    and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+                )
             )
-            user_turn: TranscriptTurn | None = None
             if not duplicate:
                 user_turn = TranscriptTurn("user", user_text, provider, "brain")
                 await store.append_turn(sid, user_turn)
+                # Sent now: what the user said is final, whatever happens to the answer.
+                _dispatch_transcript(hooks, on_transcript, sid, user_turn)
             # A store may return detached copies. Re-read after append so the new turn is included.
             current = await store.get(sid)
             if current is None:
@@ -669,7 +687,6 @@ async def handle_brain(
             generation = _Generation(
                 context=context,
                 user_text=user_text,
-                user_turn=user_turn,
                 attempt=len(current.attempts),
                 brain=brain,
                 store=store,
@@ -716,7 +733,7 @@ async def handle_brain(
             yield _chunk(chunk_id, model, {"role": "assistant"})
             while True:
                 changed = shared.changed
-                if shared._drop_answer:
+                if shared._answer_closed and not shared.done and index >= len(shared.chunks):
                     break
                 if index < len(shared.chunks):
                     piece = shared.chunks[index]
@@ -746,6 +763,7 @@ async def handle_brain(
         finally:
             shared.subscribers -= 1
             if left and shared.subscribers == 0:
+                runs.dropped(shared)
                 if shared.task is None:
                     runs.discard(shared)
                 else:

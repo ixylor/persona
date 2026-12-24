@@ -54,6 +54,8 @@ export interface SessionEvents {
   /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
   end: EndResult;
 }
+/** A provider start needs this much time left; the server refuses a later switch and ends the call. */
+const MIN_SWITCH_MS = 15_000;
 /**
  * Refusals the server sends before it stops the current provider, so the call can go on. After
  * any other failure the provider may already be stopped.
@@ -78,6 +80,8 @@ export class PersonaSession {
   private ended = false;
   private connecting?: Promise<void>;
   private sessionDeadline?: ReturnType<typeof setTimeout>;
+  /** When the session's time is used up, on this browser's clock. */
+  private endsAt?: number;
   private serverEnded = false;
   private endReason = 'user';
   private pagehideListening = true;
@@ -394,6 +398,7 @@ export class PersonaSession {
     if (this.sessionDeadline !== undefined) this.clock.clearTimeout(this.sessionDeadline);
     // Remaining seconds, never `deadline_at`: the visitor's clock may be wrong.
     const seconds = this.grant.max_session_seconds;
+    this.endsAt = seconds === undefined ? undefined : this.clock.now() + seconds * 1000;
     if (seconds === undefined) return;
     this.sessionDeadline = this.clock.setTimeout(() => {
       this.endReason = 'max_session';
@@ -1000,6 +1005,12 @@ export class PersonaSession {
           this.grant.provider,
         );
       }
+      if (this.endsAt !== undefined && this.endsAt - this.clock.now() < MIN_SWITCH_MS)
+        throw new PersonaError(
+          'deadline_reached',
+          'Too little time is left to switch provider',
+          this.grant.provider,
+        );
       await this.failover('manual', target, true);
     });
     this.switching = run;

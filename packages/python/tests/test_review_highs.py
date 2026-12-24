@@ -839,7 +839,7 @@ async def test_failing_transcript_hook_does_not_prevent_persistence(
         ("user", "Hi"),
         ("assistant", "Hello world"),
     ]
-    assert seen_at_hook == [2, 2]  # hooks run after both turns are persisted
+    assert seen_at_hook == [1, 2]  # each turn is persisted before its hook runs
     assert events(caplog).count("brain.hook.failed") == 2
 
 

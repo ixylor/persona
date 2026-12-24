@@ -292,7 +292,6 @@ async def test_idle_deadline_ignores_time_spent_waiting_for_the_subscriber():
     generation = _Generation(
         context=ctx,
         user_text="hi",
-        user_turn=None,
         attempt=1,
         brain=brain,
         store=store,

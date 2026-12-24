@@ -970,6 +970,12 @@ export function PersonaRoom({
     value ? value.charAt(0).toUpperCase() + value.slice(1) : 'provider';
   // Where a failover goes: the server's answer, else the first provider the grant has left.
   const to = failover?.to || session?.getRemainingProviders()[0] || null;
+  // The same choice `switchProvider()` has: providers left in the grant, or used before.
+  const canSwitchProvider =
+    session !== null &&
+    [...session.getRemainingProviders(), ...usedProviders].some(
+      (candidate) => candidate !== session.getActiveProvider(),
+    );
   return (
     <section
       className={`psdk-room ${className}`}
@@ -1178,7 +1184,7 @@ export function PersonaRoom({
                 Interrupt
               </button>
             )}
-            {showProviderSwitch && (
+            {showProviderSwitch && canSwitchProvider && (
               <button
                 type="button"
                 disabled={state === 'failing_over'}

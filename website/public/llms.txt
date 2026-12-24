@@ -23,15 +23,19 @@ Use provider keys and `PersonaServer.from_env(brain_mode="provider")`. Supply An
 - Browser Start order: prepare a working microphone with `await client.prepareMicrophone()` (and `await client.prepareCamera()` when the persona's camera is `required`); call the authenticated customer endpoint to create and return a grant; call `await client.connect({ grant })`. On cancellation before connect, call `client.releaseMicrophone()` and `client.releaseCamera()`. `connect({ createSession, camera })`, named personas and `<PersonaRoom createSession={...} camera="..." />` perform the same pre-flight automatically. A denied microphone or required camera never calls the endpoint. A grant without a prepared microphone fails with `microphone_not_ready`, one requiring an unprepared camera with `camera_not_ready`; both end the grant. A different grant passed while a connect is in flight fails with `connect_in_progress` and is ended.
 - Camera: `build_persona(camera="off" | "optional" | "required")` (`input.camera` in files; `camera_to_provider=True` is a deprecated alias for `optional`). It needs Tavus with perception (runtime `perception` or an explicit PAL with perception, checked in pre-flight). `required` is valid only when every provider in the order accepts the camera; Anam does not. `persona.camera`, `ValidationReport.camera` and `client_config.camera` expose the requirement. `PersonaRoom camera` defaults to `off`, which hides camera controls.
 - Pre-flight: a rejected API key or ID is a 422 configuration error on every provider (`anam_unauthorized`, `tavus_unauthorized`, `<provider>_<kind>_not_found`, `<provider>_<kind>_invalid`, `tavus_pal_camera_unavailable`). Only timeouts, network errors, 408, 429 and 5xx skip a fallback with a warning; on the primary they return `503 preflight_unavailable`.
+- Saving conversations: the SDK does not store conversations for the application or reconnect an ended call. `on_transcript(session_id, turn)` receives every user turn and every complete SDK-brain answer. It does not receive cut-off answers (kept in `server.store` with `interrupted=True`), greetings, provider-hosted replies or browser captions. Save turns in the application's own database and link `grant.session_id` to its own user. To continue later, start a new session with a limited number of earlier turns in the persona `prompt`. Saved Anam personas and hosted Tavus PALs ignore `prompt`.
 - Use HTTPS for production browser media, keep provider secrets on the server, cap session duration and concurrency, and use the SDK lifespan for shutdown cleanup. If browser and backend are on different origins, configure CORS explicitly.
 
 ## Docs
 
+- [Try it without keys](https://ixylor-persona.vercel.app/docs/local-mode)
 - [Quick start and complete integration](https://ixylor-persona.vercel.app/docs/quick-start)
 - [Provider setup](https://ixylor-persona.vercel.app/docs/provider-setup)
 - [Runtime personas](https://ixylor-persona.vercel.app/docs/runtime-personas)
-- [Python package reference](https://github.com/ixylor/persona/tree/main/packages/python#api-reference)
-- [Browser package reference](https://github.com/ixylor/persona/tree/main/packages/client#api-reference)
-- [React package reference](https://github.com/ixylor/persona/tree/main/packages/react#api-reference)
+- [Save and continue conversations](https://ixylor-persona.vercel.app/docs/saving-conversations)
+- [React room, button names and transcript](https://ixylor-persona.vercel.app/docs/react)
+- [Python package reference](https://pypi.org/project/ixylor-persona/)
+- [Browser package reference](https://www.npmjs.com/package/@ixylor/persona)
+- [React package reference](https://www.npmjs.com/package/@ixylor/persona-react)
 - [Deployment](https://ixylor-persona.vercel.app/docs/deployment)
 - [Cost safety](https://ixylor-persona.vercel.app/docs/cost-safety)

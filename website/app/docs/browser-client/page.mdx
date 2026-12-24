@@ -114,7 +114,7 @@ The read-only `session.id` is available whenever you have a `PersonaSession`, in
 | `metrics`    | `{ turn_id, release_to_first_audio_ms, source }`.                                                                                                                           |
 | `end`        | `EndResult` with the provider stop outcome.                                                                                                                                 |
 
-[Complete browser API reference](https://github.com/ixylor/persona/tree/main/packages/client#api-reference)
+The [package README on npm](https://www.npmjs.com/package/@ixylor/persona) has the complete browser API reference.
 
 In SDK-brain push to talk, `accepted` reports the server's commit response and `committed` reports completion of the local adapter send. Provider receipt is unconfirmed. The release-to-first-audio metric is an estimate. Its `source` identifies an Anam text message, a Tavus speaking event, or another adapter's speaking event.
 

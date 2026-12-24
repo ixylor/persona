@@ -132,6 +132,21 @@ describe('session recovery and cleanup paths', () => {
       expect(track.stopped).toBe(true);
     },
   );
+  it('keeps the call when a switch is asked for in its last seconds', async () => {
+    const normal = request.getMockImplementation();
+    request.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith('/sessions')
+        ? Promise.resolve(new Response(JSON.stringify({ ...grant, max_session_seconds: 60 })))
+        : (normal?.(url, init) ?? Promise.reject(new Error(url))),
+    );
+    const current = await connect();
+    await vi.advanceTimersByTimeAsync(50_000);
+    await expect(current.switchProvider('tavus')).rejects.toMatchObject({
+      code: 'deadline_reached',
+    });
+    expect(current.getState()).toBe('live');
+    expect(request.mock.calls.some(([url]) => url.endsWith('/failover'))).toBe(false);
+  });
   it('ignores a wrong visitor clock when enforcing the session limit', async () => {
     request.mockImplementation((url: string, init?: RequestInit) =>
       Promise.resolve(

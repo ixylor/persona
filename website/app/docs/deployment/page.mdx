@@ -18,7 +18,7 @@ Run FastAPI on a host that keeps a Python process alive for the lifespan and bac
 uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Use one server process per `SessionStore`, including deployments that set `--workers 1`. Shut down the old instance before starting its replacement. The concurrency budget, active brain runs, watchdog and push-to-talk state depend on process-local coordination, and shutdown drains all active records in the store. A persistent store preserves records for recovery across sequential restarts.
+Use one server process per `SessionStore`, including deployments that set `--workers 1`. If your application runs several instances, run the SDK as its own service with exactly one instance and call it from your application. On platforms that pause idle instances, such as Cloud Run, keep the CPU always allocated so the watchdog can stop abandoned calls. Deploy when no calls are open: check `await server.list_sessions()`. If your application has authentication middleware, exempt the SDK's routes, which check their own credentials, and keep your start endpoint behind it. Shut down the old instance before starting its replacement. The concurrency budget, active brain runs, watchdog and push-to-talk state depend on process-local coordination, and shutdown drains all active records in the store. A persistent store preserves records for recovery across sequential restarts.
 
 Mount `server.router` at the same prefix used for provider setup and supply `server.lifespan` to FastAPI. If your app has its own lifespan, enter both lifespans so the watchdog and sweeper start and provider cleanup runs on shutdown. Give the process time to drain before terminating it.
 

@@ -7,7 +7,7 @@ export const metadata = {
 
 <SideBadge side={['backend', 'frontend']} />
 
-Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM.
+Run a FastAPI server and connect a React room to an Anam avatar. This guide uses a short echo brain so you can check the complete conversation before connecting an LLM. It needs an Anam key and a billed session. To try the SDK free first, see [Try it without keys](/docs/local-mode).
 
 On Start, the React room first obtains a working microphone (and camera, when you set `camera="required"`), then calls your own FastAPI start endpoint, then connects with its grant. Permission denial leaves the endpoint untouched. The endpoint authenticates the request, builds a persona, validates it with the SDK, and returns the browser grant. [Persona files](/docs/personas) are an optional path for static apps.
 
@@ -17,10 +17,10 @@ The guide has two parts: the **backend**, a Python FastAPI server that holds you
 
 ## How configuration works
 
-| Step                          | Where it lives                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Step                          | Where it lives                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One-time setup per deployment | For the SDK brain, put provider keys, the public HTTPS URL and secrets in the server environment. Run `ixylor-persona setup` once. It creates the Anam LLM and Tavus PAL for the providers you use and prints `ANAM_LLM_ID` and `TAVUS_PAL_ID` to add to the environment. Run `ixylor-persona check` to verify readiness. Rerun setup with `--replace` when the public URL, mount prefix or brain secret changes. This is the only integration step that uses the CLI. Provider-hosted deployments skip setup. |
-| Everything else at runtime    | Pass deployment settings to `PersonaServer(...)` or read the same environment with `PersonaServer.from_env()`. Configure your own brain function or `brains=` and `brain_order` in code. Build each persona with `build_persona(...)` and start it with `create_session(...)`. Resolve prompt, provider order, avatar or face, voice, greeting and limits from your customer's request or database. Persona files and environment-based demo persona IDs are optional.              |
+| Everything else at runtime    | Pass deployment settings to `PersonaServer(...)` or read the same environment with `PersonaServer.from_env()`. Configure your own brain function or `brains=` and `brain_order` in code. Build each persona with `build_persona(...)` and start it with `create_session(...)`. Resolve prompt, provider order, avatar or face, voice, greeting and limits from your customer's request or database. Persona files and environment-based demo persona IDs are optional.                                         |
 
 **A. Your own LLM through the SDK brain.** The echo example below uses this path. You can replace it with Azure OpenAI, Anthropic, Google or your own brain function and configure model fallback.
 
@@ -46,10 +46,12 @@ Save this as `app.py`. The demo access key protects paid session creation, and t
 import os
 from collections.abc import AsyncIterator
 from hmac import compare_digest
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from ixylor_persona import AnamSettings, BrainContext, PersonaServer, SessionStartError, build_persona
+from pydantic import BaseModel
 
 
 async def brain(ctx: BrainContext) -> AsyncIterator[str]:
@@ -60,7 +62,7 @@ async def disable_sdk_start(request: Request) -> None:
     return None
 
 
-server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start)
+server = PersonaServer.from_env(brain=brain, authorize=disable_sdk_start, max_sessions_per_user=1)
 app = FastAPI(lifespan=server.lifespan)
 app.add_middleware(
     CORSMiddleware,
@@ -70,8 +72,13 @@ app.add_middleware(
 )
 app.include_router(server.router, prefix="/persona")
 
+
+class StartRequest(BaseModel):
+    input_mode: Literal["hands_free", "push_to_talk"] | None = None
+
+
 @app.post("/api/avatar/start")
-async def start(request: Request):
+async def start(request: Request, data: StartRequest):
     supplied = request.headers.get("X-Demo-Access-Key", "").encode()
     expected = os.environ["PERSONA_DEMO_ACCESS_KEY"].encode()
     if not compare_digest(supplied, expected):
@@ -88,11 +95,17 @@ async def start(request: Request):
             ),
             max_session_seconds=120,
         )
-        grant = await server.create_session(persona)
+        grant = await server.create_session(
+            persona,
+            user_id="demo-user",  # Use your signed-in user's stable ID here.
+            input_mode=data.input_mode,
+        )
     except SessionStartError as e:
         raise HTTPException(e.http_status, e.to_dict()) from e
     return grant.model_dump(mode="json")
 ```
+
+`user_id` applies `max_sessions_per_user`. Everyone who has the demo key shares one user here, so only one call can be open at a time. In your application, pass the ID from your own sign-in. `input_mode` starts the call in the mode the browser asked for, or in the persona's mode when it is `None`.
 
 <Callout title="Prefer a built-in SDK brain?">
   Swap the echo brain for Azure OpenAI, Claude or Gemini with automatic fallback, with no brain code
@@ -126,7 +139,7 @@ Copy the printed `ANAM_LLM_ID` into `.env`, restart FastAPI, then run `ixylor-pe
 
 ### Use a provider-hosted brain instead
 
-For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `PersonaServer.from_env(brain_mode="provider", authorize=disable_sdk_start)`. In the Start handler, use `build_persona(anam=AnamSettings(persona_id="your-saved-persona"), max_session_seconds=120)`. Use `uvicorn app:app --port 8000 --workers 1` with those variables exported. The saved persona supplies its own prompt and greeting; the persona `prompt` is never sent to it. Skip the tunnel, deployment registration and brain secret. With push to talk, a provider-hosted LLM may reply on pauses because the browser only mutes and unmutes the microphone.
+For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `PersonaServer.from_env(brain_mode="provider", authorize=disable_sdk_start, max_sessions_per_user=1)`. In the Start handler, use `build_persona(anam=AnamSettings(persona_id="your-saved-persona"), max_session_seconds=120)`. Use `uvicorn app:app --port 8000 --workers 1` with those variables exported. The saved persona supplies its own prompt and greeting; the persona `prompt` is never sent to it. Skip the tunnel, deployment registration and brain secret. With push to talk, a provider-hosted LLM may reply on pauses because the browser only mutes and unmutes the microphone.
 
 ## Part 2 · Frontend (React app)
 
@@ -134,7 +147,14 @@ For path B, set `ANAM_API_KEY` and the demo access key. Change the server to `Pe
 
 ### Install the browser packages
 
-Run this in an existing React app with a development server, such as a Next.js app running on port 3000.
+Use an existing React app, or create one. This creates a Next.js app in a new `avatar-demo` folder. Its development server uses port 3000.
+
+```sh title="Frontend · create an app (skip if you have one)"
+npx create-next-app@latest avatar-demo --typescript --app --no-src-dir --yes
+cd avatar-demo
+```
+
+Then install the packages in the app's folder.
 
 ```sh title="Frontend · install"
 npm install @ixylor/persona @ixylor/persona-react
@@ -142,7 +162,7 @@ npm install @ixylor/persona @ixylor/persona-react
 
 ### Add the room
 
-Render this component from your React app. The local browser calls FastAPI on port 8000, while Anam reaches the same server through the tunnel. If you use another development origin, update `allow_origins` to match.
+Save this component in your React app. In a new Next.js app, save it as `app/DemoRoom.tsx`. The local browser calls FastAPI on port 8000, while Anam reaches the same server through the tunnel. If you use another development origin, update `allow_origins` to match.
 
 ```tsx title="DemoRoom.tsx · frontend"
 'use client';
@@ -162,10 +182,11 @@ export function DemoRoom() {
       </label>
       <PersonaProvider baseUrl="http://localhost:8000/persona">
         <PersonaRoom
-          createSession={() =>
+          createSession={({ inputMode }) =>
             fetch('http://localhost:8000/api/avatar/start', {
               method: 'POST',
-              headers: { 'X-Demo-Access-Key': key },
+              headers: { 'Content-Type': 'application/json', 'X-Demo-Access-Key': key },
+              body: JSON.stringify({ input_mode: inputMode }),
             })
           }
         />
@@ -174,6 +195,18 @@ export function DemoRoom() {
   );
 }
 ```
+
+Render it from a page. In a new Next.js app, replace `app/page.tsx` with this:
+
+```tsx title="app/page.tsx · frontend"
+import { DemoRoom } from './DemoRoom';
+
+export default function Page() {
+  return <DemoRoom />;
+}
+```
+
+To start in push to talk, add `initialInputMode="push_to_talk"` to `PersonaRoom`.
 
 ## Part 3 · Run both and check cleanup
 

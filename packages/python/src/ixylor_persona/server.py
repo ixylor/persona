@@ -53,6 +53,7 @@ from .models import (
     Attempt,
     InputMode,
     PendingCommit,
+    RunningSession,
     Session,
     SessionEvent,
     SessionGrant,
@@ -87,6 +88,8 @@ _START_EXPIRY_SECONDS = 120
 """A session still ``starting`` this long after creation has no live creator: end it."""
 _DISCOVERY_INTERVAL_SECONDS = 30
 """Least time between provider listings run to find attempts whose provider id is unknown."""
+_END_REASON_MAX_CHARS = 200
+"""An application's end reason is cut to this length, never rejected: the call must end."""
 _LIVE_STOP_STATES = ("none", "pending", "failed")
 """Attempt stop states that may still cost money (and count against the budget)."""
 _CLEANUP_DEADLINE_SECONDS = 20.0
@@ -97,6 +100,12 @@ _CALLBACK_SECRET_MAX_BYTES = 256
 """Tavus accepts callback secrets of 1..256 UTF-8 bytes."""
 _INITIAL_SWEEP_SECONDS = 30
 _LISTING_TIMEOUT_SECONDS = 20
+_FAILOVER_STOP_SECONDS = 5.0
+"""Longest time a failover waits for the old provider to stop; the sweeper keeps trying after."""
+_UNOPENED_GRACE_SECONDS = 60
+"""Time after an unused provider token expired before its attempt may be given up."""
+_HOOKS_DRAIN_SECONDS = 5.0
+"""Longest time shutdown waits for application callbacks, so the last turns are delivered."""
 _ANAM_LOOKUP_INTERVAL = timedelta(seconds=2)
 _MAX_WEBHOOK_BYTES = 256 * 1024
 _WEBHOOK_HANDLE_SECONDS = 2
@@ -107,6 +116,7 @@ _BODY_LIMITS = {
     "/sessions/{sid}/end": 16 * 1024,
     "/sessions/{sid}/failover": 64 * 1024,
     "/sessions/{sid}/provider-session": 16 * 1024,
+    "/local/say": 32 * 1024,
 }
 _MAX_BRAIN_BYTES = 4 * 1024 * 1024
 _FAILOVER_LOG_REASONS = {
@@ -494,6 +504,8 @@ class PersonaServer:
         # Always taken after a session lock, never before (lock order: session, then budget).
         self._budget_lock = asyncio.Lock()
         self._last_discovery: datetime | None = None
+        self._listed_at: dict[str, datetime] = {}
+        """Start of the newest provider listing that was complete and fully reconciled."""
         if authorize is None and adapters is None and self._available_providers:
             _log.warning(
                 "No authorize hook: anyone who can reach POST /sessions can start paid "
@@ -541,7 +553,7 @@ class PersonaServer:
         self._seen_webhooks: OrderedDict[str, None] = OrderedDict()
         self._webhooks_in_progress: set[str] = set()
         self._webhook_progress: OrderedDict[str, int] = OrderedDict()
-        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
         self.router = APIRouter(route_class=_BoundedRoute)
 
@@ -760,6 +772,57 @@ class PersonaServer:
         return await self._create_session(
             self._session_config(persona, check), _metadata(metadata), auth, input_mode, check
         )
+
+    async def list_sessions(self) -> list[RunningSession]:
+        """Return the sessions in this server's store that may still cost money.
+
+        Includes sessions that are starting, and ended ones whose provider stop is unconfirmed.
+        The server does not check who asks: call this only from code your application protects.
+        """
+        return [
+            RunningSession(
+                session_id=session.id,
+                user_id=user_id if isinstance(user_id, str) else None,
+                persona=session.persona.name,
+                provider=session.provider,
+                status=session.status,
+                started_at=session.created_at,
+                deadline_at=session.deadline_at,
+                stop_pending=session.needs_cleanup,
+            )
+            for session in await self.store.list_active()
+            for user_id in [(session.auth or {}).get("user_id")]
+        ]
+
+    async def end_session(
+        self, session_id: str, *, reason: str = "ended"
+    ) -> Literal["confirmed", "pending"] | None:
+        """End one session exactly as the browser's end does, and stop its provider.
+
+        Returns ``"confirmed"`` once every provider attempt is stopped, ``"pending"`` while the
+        server keeps retrying, or ``None`` when this server's store has no such session. Safe to
+        repeat and to call at the same time as any other end. The end completes even if the
+        caller is cancelled. ``reason`` (cut to 200 characters) is recorded by the call that ends
+        the session, in the ``session.ended`` log and in the session state its browser can read.
+        The server does not check who asks: call this only from code your application protects.
+        """
+        if not _SID.fullmatch(session_id):
+            return None
+        # A task of its own: a caller that times out, or a brain ending its own session (which
+        # cancels the brain), must not interrupt a stop that is already under way.
+        task = asyncio.create_task(self._end_by_id(session_id, reason[:_END_REASON_MAX_CHARS]))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return await asyncio.shield(task)
+
+    async def _end_by_id(
+        self, sid: str, reason: str = ""
+    ) -> Literal["confirmed", "pending"] | None:
+        async with self._locks.hold(sid):
+            session = await self.store.get(sid)
+            if session is None:
+                return None
+            return await self._end_session(session, reason or "ended")
 
     async def _create_session(
         self,
@@ -1134,13 +1197,9 @@ class PersonaServer:
             # body ({"client_token": ...}), as JSON whatever the Content-Type says.
             token = _bearer(request) or await self._body_token(request)
             await self._authorized(sid, token)
-            async with self._locks.hold(sid):
-                session = await self.store.get(sid)
-                if session is None:
-                    raise HTTPException(404, detail={"error": "session_not_found"})
-                if session.status == "ended":
-                    return {"ok": True, "stop": await self._settle_stops(session)}
-                stop = await self._end_session(session, "ended")
+            stop = await self._end_by_id(sid)
+            if stop is None:
+                raise HTTPException(404, detail={"error": "session_not_found"})
             return {"ok": True, "stop": stop}
 
         @router.get("/sessions/{sid}")
@@ -1168,20 +1227,7 @@ class PersonaServer:
                 raise HTTPException(401, detail={"error": "unauthorized"})
             if self._brain is None:
                 raise HTTPException(403, detail={"error": "provider_brain"})
-            return await handle_brain(
-                request,
-                self.store,
-                self._brain,
-                self._on_transcript,
-                self._on_event,
-                self._brain_keepalive_seconds,
-                self._runs,
-                self._consume_commit,
-                self._hooks,
-                self._brain_first,
-                self._brain_idle,
-                admission_lock=self._locks.hold,
-            )
+            return await self._answer(request)
 
         for path in (
             "/brain/v1/chat/completions",
@@ -1235,6 +1281,24 @@ class PersonaServer:
             if len(self._seen_webhooks) > 10_000:
                 self._seen_webhooks.popitem(last=False)
             return {"ok": True}
+
+    async def _answer(self, request: Request) -> Response:
+        """Answer an already authenticated provider request with the application brain."""
+        assert self._brain is not None
+        return await handle_brain(
+            request,
+            self.store,
+            self._brain,
+            self._on_transcript,
+            self._on_event,
+            self._brain_keepalive_seconds,
+            self._runs,
+            self._consume_commit,
+            self._hooks,
+            self._brain_first,
+            self._brain_idle,
+            admission_lock=self._locks.hold,
+        )
 
     async def _handle_webhook(self, event: dict[str, object], key: str) -> None:
         kind = event.get("event_type")
@@ -1561,9 +1625,11 @@ class PersonaServer:
             )
             result = SessionGrant(**grant.model_dump(), client_token=token)
             session.provider = provider
+            # The browser is waiting for this answer, so it is there: its heartbeats could not
+            # be recorded while the session was locked for a slow start or switch.
+            session.last_heartbeat_at = self._clock()
             if from_provider is None:
                 session.status = "active"
-                session.last_heartbeat_at = self._clock()
             else:
                 session.grants[from_provider] = grant
             await self.store.update(session)
@@ -1718,7 +1784,8 @@ class PersonaServer:
         """Request a confirmed stop of the current attempt; never blocks on provider outages."""
         attempt = session.attempts[-1] if session.attempts else None
         if attempt is not None:
-            await self._stop_attempt(session, attempt, reason)
+            deadline = asyncio.get_running_loop().time() + _FAILOVER_STOP_SECONDS
+            await self._stop_attempt(session, attempt, reason, deadline)
         self._refresh_cleanup(session)
         await self.store.update(session)
 
@@ -1792,7 +1859,13 @@ class PersonaServer:
         if session.status == "ended":
             return await self._settle_stops(session) if settle else "pending"
         await self._runs.cancel_session(session.id)
-        await self._mark_ended(session, reason)
+        try:
+            await self._mark_ended(session, reason)
+        except Exception:
+            # The store is failing, but the call must not keep running (and costing) for that.
+            for attempt in session.attempts:
+                await self._stop_attempt(session, attempt, reason)
+            raise
         self._log("session.ended", session, reason=reason)
         try:
             return await self._settle_stops(session) if settle else "pending"
@@ -1812,10 +1885,12 @@ class PersonaServer:
         An attempt is settled when its session ended, when it is not the current attempt, or
         when its stop was already requested. Without a provider id it stays ``pending`` (the
         browser may still register it, or a provider listing find it by its marks) until the
-        provider-side caps make it impossible to exist, then it is ``abandoned``.
+        provider-side caps make it impossible to exist, or a listing taken after its token
+        expired shows that it was never opened. Then it is ``abandoned``.
         """
         now = self._clock()
         deadline = asyncio.get_running_loop().time() + self._cleanup_deadline_seconds
+        unopened = timedelta(seconds=_ANAM_TOKEN_SECONDS + _UNOPENED_GRACE_SECONDS)
         horizon = timedelta(seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60)
         for attempt in session.attempts:
             if attempt.stop_state in ("confirmed", "abandoned"):
@@ -1826,7 +1901,15 @@ class PersonaServer:
                 or attempt.stop_state != "none"
             ):
                 expired = now - attempt.started_at > horizon
-                if attempt.provider_session_id is None and expired:
+                # Anam only issued a token. Once that expired and a complete listing taken
+                # afterwards does not show the call, the browser never opened it.
+                listed_at = self._listed_at.get(attempt.provider)
+                never_opened = (
+                    attempt.provider == "anam"
+                    and listed_at is not None
+                    and listed_at - attempt.started_at > unopened
+                )
+                if attempt.provider_session_id is None and (expired or never_opened):
                     attempt.stop_state = "abandoned"
                     attempt.ended_at = now
                     self._log("provider.stop.abandoned_unbound", session, stopping=attempt)
@@ -1998,7 +2081,7 @@ class PersonaServer:
         instance using the same keys, so it is only logged; provider-side caps end it anyway.
         Providers and sessions are isolated: one failure never stops the other cleanups.
         """
-        self._last_discovery = self._clock()
+        self._last_discovery = listed_at = self._clock()
         providers = list(self._adapters.items())
 
         async def listing(adapter: ProviderAdapter) -> list[dict[str, object]]:
@@ -2009,6 +2092,7 @@ class PersonaServer:
             *(listing(adapter) for _, adapter in providers), return_exceptions=True
         )
         for (provider, _), listed in zip(providers, listings, strict=True):
+            complete = not isinstance(listed, BaseException)
             if isinstance(listed, BaseException):
                 if not isinstance(listed, Exception):
                     raise listed
@@ -2020,9 +2104,11 @@ class PersonaServer:
             async def sweep_item(
                 item: dict[str, object], provider: ProviderName = provider
             ) -> None:
+                nonlocal complete
                 try:
                     await self._sweep_listed(provider, item)
                 except Exception as exc:  # noqa: BLE001 - keep reconciling the rest
+                    complete = False
                     self._log_failure(
                         "sweeper.reconcile_failed",
                         exc,
@@ -2031,6 +2117,8 @@ class PersonaServer:
                     )
 
             await self._bounded(listed, sweep_item)
+            if complete:
+                self._listed_at[provider] = listed_at
 
     async def _sweep_listed(self, provider: ProviderName, item: dict[str, object]) -> None:
         """Reconcile one owned provider session from a listing (see :meth:`_sweep_orphans`)."""
@@ -2155,7 +2243,7 @@ class PersonaServer:
             self._log_failure("shutdown.drain.failed", exc)
             left = []
         # Hooks queued by the drain get what is left of a short grace period, then stop.
-        await self._hooks.close(1.0)
+        await self._hooks.close(_HOOKS_DRAIN_SECONDS)
         if left:
             _log.error(
                 "shutdown.drain.incomplete",

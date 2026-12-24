@@ -157,7 +157,7 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `tavus_pal_id` | `str \| None` | `None` | Deployment PAL ID for SDK mode when the persona has no explicit PAL. |
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
 | `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
-| `on_transcript` | `TranscriptHook \| None` | `None` | Receives final transcript turns with their source. |
+| `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
 | `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events. |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
 | `prefix` | `str` | `'/persona'` | Public mount path. Match the prefix passed to include_router. |
@@ -197,6 +197,8 @@ There is no retry option: a failed model is replaced by the next model in `brain
 | `router` | Attribute | FastAPI router with the SDK routes. Mount it with `app.include_router(server.router, prefix=...)`. |
 | `lifespan` | Method | Async context manager. Pass `lifespan=server.lifespan` to FastAPI or enter it from your own lifespan. It runs the cost-safety loops and ends sessions on shutdown. |
 | `create_session` | Method | Start a session for a validated persona from your own endpoint. See below. |
+| `list_sessions` | Method | `await server.list_sessions()` returns a `RunningSession` for every session that may still cost money. It does not check who asks. See below. |
+| `end_session` | Method | End one session from your own server code, exactly as the browser's end does. It does not check who asks. See below. |
 | `validate_persona` | Method | Run pre-flight checks without starting a paid session. See below. |
 | `set_persona` | Method | Validate and register a persona for the SDK start route, replacing one with the same name. Returns a validated copy. Raises `ValueError` for an invalid persona. |
 | `remove_persona` | Method | Remove a registered persona by name. Returns whether it existed. Running sessions keep their own copy. |
@@ -324,6 +326,28 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `user_id` | `str \| None` | `None` | Trusted app user ID for per-user limits. |
 | `input_mode` | `InputMode \| None` | `None` | Overrides the persona's initial input mode. |
 | `check` | `_Check` | `'ids'` | IDs by default. Strict adds provider/SDK brain probes. None skips remote pre-flight for trusted presets. |
+
+### `RunningSession`
+
+| Name | Type | Purpose |
+| --- | --- | --- |
+| `session_id` | `str` | Session ID, as in the grant. |
+| `user_id` | `str \| None` | User ID given to `create_session` or returned by `authorize`, when it is a string. |
+| `persona` | `str` | Persona name. |
+| `provider` | `ProviderName` | Provider of the newest attempt. |
+| `status` | `Literal['starting', 'active', 'ended']` | `ended` sessions are listed only while a provider stop is unconfirmed. |
+| `started_at` | `datetime` | When the session was created. |
+| `deadline_at` | `datetime \| None` | Latest end of the session. `None` until pre-flight has passed. |
+| `stop_pending` | `bool` | True while the server still has to confirm a provider stop. |
+
+### `await server.end_session(...)`
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `session_id` | `str` | Required | Session to end. |
+| `reason` | `str` | `'ended'` | Recorded by the call that ends the session, up to 200 characters. The session's own browser can read it. |
+
+Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while the server keeps retrying, or `None` when this server has no such session. It is safe to repeat. The browser ends on its next heartbeat, up to 10 seconds later. Call both methods only from code your application protects.
 
 ### `await server.validate_persona(...) → ValidationReport`
 
