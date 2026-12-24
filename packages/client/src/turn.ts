@@ -181,6 +181,8 @@ export class TurnController {
   private modeRetry?: ReturnType<typeof setTimeout>;
   private readonly hash: (text: string) => Promise<string>;
   private readonly newId: () => string;
+  /** Holds begun so far. */
+  private holds = 0;
   constructor(
     private readonly deps: TurnDeps,
     mode: InputMode,
@@ -303,6 +305,7 @@ export class TurnController {
     };
     for (const pending of this.queue.splice(0)) this.carry(turn, pending);
     this.turn = turn;
+    this.holds++;
     this.deps.holdStarted?.(turn.id);
     this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text: this.text(turn) });
     return true;
@@ -551,6 +554,7 @@ export class TurnController {
     // made right before delivery, so it never waits behind a failover and never expires.
     const commit = this.serverMode === 'push_to_talk';
     const resets = this.resets;
+    const holds = this.holds;
     try {
       // Before anything is committed or recorded: a turn the provider cannot take as one
       // message is refused whole, never split into several responses.
@@ -596,7 +600,10 @@ export class TurnController {
       return;
     }
     const hold = this.turn;
-    if (hold || !(this.deps.isReady?.() ?? true)) {
+    // Also when that hold was cancelled again: the server no longer answers the older turn, so
+    // it has to be committed anew.
+    const overtaken = commit && holds !== this.holds;
+    if (hold || overtaken || !(this.deps.isReady?.() ?? true)) {
       // A new hold began, or the provider went away, while committing: do not send now.
       if (commit) this.withdraw(item.id);
       if (hold) this.carry(hold, item);

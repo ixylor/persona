@@ -1463,7 +1463,8 @@ class PersonaServer:
         session = await self.store.get(sid)
         if session is None:
             raise HTTPException(404, detail={"error": "session_not_found"})
-        if session.status == "ended":
+        # An end that could not be stored counts too: its provider is already being stopped.
+        if session.status == "ended" or sid in self._unreported_ends:
             raise HTTPException(410, detail={"error": "session_ended"})
         return session
 

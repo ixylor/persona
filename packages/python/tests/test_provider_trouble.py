@@ -797,3 +797,18 @@ async def test_a_switch_that_runs_out_of_time_midway_says_so() -> None:
         session = await server.store.get(grant.session_id)
         assert session
         assert session.status == "ended"
+
+
+async def test_a_call_whose_end_was_not_stored_cannot_start_a_provider_again(monkeypatch) -> None:
+    server, *_ = _two_providers()
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http:
+        grant = await server.create_session(_persona())
+        server._unreported_ends.add(grant.session_id)  # the store still says "active"
+        answer = await http.post(
+            f"/persona/sessions/{grant.session_id}/failover",
+            headers={"Authorization": f"Bearer {grant.client_token}"},
+            json={"from_provider": "anam", "reason": "manual"},
+        )
+    assert answer.status_code == 410
