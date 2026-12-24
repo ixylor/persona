@@ -91,6 +91,7 @@ def build_persona(
     language: str | None = None,
     language_instruction: str | None = None,
     idle: bool | IdleConfig = False,
+    ending_soon_seconds: int | None = None,
 ) -> Persona:
     """Build a validated persona for a customer-owned session endpoint.
 
@@ -130,6 +131,7 @@ def build_persona(
         language_instruction (str | None): Replaces the text the SDK adds to the prompt for
             language. "" adds nothing and speaks the greeting exactly as written. Defaults to
             None (the SDK's own text). Example: "Speak informal Mexican Spanish."
+        ending_soon_seconds (int | None): Warn this many seconds before the time limit.
         idle (bool | IdleSettings): Report a call nobody speaks in, and end it if the silence
             goes on. True means after 180 seconds, and 120 seconds more. Defaults to False.
             Example: IdleSettings(after_seconds=60, end_after_seconds=None) only reports.
@@ -150,6 +152,7 @@ def build_persona(
                 "language": language,
                 "language_instruction": language_instruction,
                 "max_session_seconds": max_session_seconds,
+                "ending_soon_seconds": ending_soon_seconds,
                 "idle": idle.model_dump() if isinstance(idle, IdleConfig) else idle,
                 "failover": {"order": providers},
                 "input": {

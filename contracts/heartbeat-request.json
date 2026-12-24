@@ -1,6 +1,25 @@
 {
   "description": "Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none.",
   "properties": {
+    "can_rejoin": {
+      "default": false,
+      "title": "Can Rejoin",
+      "type": "boolean"
+    },
+    "live_attempt": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Attempt playing now.",
+      "title": "Live Attempt"
+    },
     "quiet_seconds": {
       "anyOf": [
         {

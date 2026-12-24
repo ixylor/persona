@@ -5,7 +5,13 @@ export type {
   PrepareMicrophoneOptions,
 } from './client';
 export { PersonaSession } from './session';
-export type { IdleEvent, SessionEvents, SessionState } from './session';
+export type {
+  EndingSoonEvent,
+  IdleEvent,
+  NetworkEvent,
+  SessionEvents,
+  SessionState,
+} from './session';
 export { PersonaError } from './errors';
 export { DeviceManager } from './media';
 export type { MediaPermissions } from './media';

@@ -2,7 +2,14 @@
 
 ## 0.4.5 — unreleased
 
-Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Both new features need 0.4.5 on both sides.
+Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Rejoining and the new server-driven features use 0.4.5 on both sides.
+
+### Network and session events
+
+- A user connection drop waits and rejoins the current provider. An unclear media failure gets one same-provider restart before switching. A server outage can leave the avatar playing.
+- The watchdog requests a stop, then holds the call and its budget place for `reconnect_seconds` (60 by default) for browsers that can rejoin. Each call keeps its original deadline.
+- Server hooks add `live`, `network_lost`, `network_back` and `ending_soon`, plus details on `failover` and `ended`. Set a persona's `ending_soon_seconds` to enable the warning.
+- The browser adds `network` and `ending_soon`. React adds `onNetwork`, `onEndingSoon` and labels for the notices.
 
 ### Idle detection
 

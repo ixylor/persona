@@ -143,6 +143,8 @@ class _TurnResponse(BaseModel):
 class _Heartbeat(BaseModel):
     """Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none."""
 
+    can_rejoin: bool = False
+    live_attempt: int | None = Field(default=None, ge=1, description="Attempt playing now.")
     quiet_seconds: float | None = Field(
         default=None,
         ge=0,
@@ -160,6 +162,10 @@ class _Idle(BaseModel):
     )
 
 
+class _EndingSoon(BaseModel):
+    ends_in_seconds: float = Field(ge=0)
+
+
 class _Line(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9]{1,64}$")
     text: str
@@ -168,6 +174,10 @@ class _Line(BaseModel):
 class _HeartbeatAnswer(BaseModel):
     ok: Literal[True]
     idle: _Idle | None = Field(default=None, description="Present while the call is idle.")
+    rejoin: bool | None = Field(
+        default=None, description="Whether the provider was stopped and must be rejoined."
+    )
+    ending_soon: _EndingSoon | None = None
     say: list[_Line] | None = Field(
         default=None,
         description="Words the avatar must say, in order, repeated until reported to /say.",

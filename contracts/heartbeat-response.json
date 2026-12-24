@@ -1,5 +1,19 @@
 {
   "$defs": {
+    "_EndingSoon": {
+      "properties": {
+        "ends_in_seconds": {
+          "minimum": 0,
+          "title": "Ends In Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ends_in_seconds"
+      ],
+      "title": "_EndingSoon",
+      "type": "object"
+    },
     "_Idle": {
       "properties": {
         "ends_in_seconds": {
@@ -42,6 +56,17 @@
     }
   },
   "properties": {
+    "ending_soon": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_EndingSoon"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "idle": {
       "anyOf": [
         {
@@ -71,6 +96,19 @@
       "const": true,
       "title": "Ok",
       "type": "boolean"
+    },
+    "rejoin": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether the provider was stopped and must be rejoined.",
+      "title": "Rejoin"
     },
     "say": {
       "anyOf": [

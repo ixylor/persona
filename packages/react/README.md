@@ -121,7 +121,9 @@ Mount these hooks inside `PersonaProvider`. `Provider` is `"anam" | "tavus"`; `F
 | `onFailover`         | `(event: Failover) => void`         | undefined | Receives provider switch events.                                                                                                                                  |
 | `onStateChange`      | `(state: SessionState) => void`     | undefined | Receives session state changes.                                                                                                                                   |
 | `onSpeaking`         | `(event: Speaking) => void`         | undefined | Receives speech activity by role.                                                                                                                                 |
-| `onIdle`             | `(event: IdleEvent) => void`        | undefined | Receives idle detection: `idle`, `active` or `ended`.                                                                                                             |
+| `onIdle`             | `(event: IdleEvent) => void`        | undefined | Receives idle detection events.                                                                                                                                   |
+| `onNetwork`          | `(event: NetworkEvent) => void`     | undefined | Receives weak, lost, rejoining and back events.                                                                                                                   |
+| `onEndingSoon`       | `(event: EndingSoonEvent) => void`  | undefined | Receives the call's time warning when enabled.                                                                                                                    |
 | `onInterrupt`        | `() => void`                        | undefined | Called when the user presses Interrupt.                                                                                                                           |
 | `className`          | `string`                            | `''`      | Additional CSS classes.                                                                                                                                           |
 | `labels`             | `Record<string, string>`            | `{}`      | Overrides named room labels for localization.                                                                                                                     |
@@ -130,6 +132,8 @@ Mount these hooks inside `PersonaProvider`. `Provider` is `"anam" | "tavus"`; `F
 | `showInterrupt`      | `boolean`                           | `true`    | Shows the interrupt control.                                                                                                                                      |
 | `initialInputMode`   | `InputMode`                         | undefined | Starts in the given mode, or follows the session configuration when omitted.                                                                                      |
 | `camera`             | `'off' \| 'optional' \| 'required'` | `'off'`   | Camera use. `off` hides camera controls. `optional` lets the user turn it on. `required` asks for it with the microphone on Start, before any session is created. |
+
+The room shows short notices for weak, lost and rejoining connections, and for an upcoming time limit. Override them with `labels.networkWeak`, `labels.networkLost`, `labels.networkRejoining` and `labels.endingSoon`. The hook also exposes the `onNetwork` and `onEndingSoon` subscriptions.
 
 ### `usePersonaSession()`
 

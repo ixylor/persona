@@ -273,6 +273,7 @@ class Persona(BaseModel):
     input: InputConfig = Field(default_factory=InputConfig)
     providers: Providers
     max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)
+    ending_soon_seconds: int | None = Field(default=None, ge=1, le=_MAX_SESSION_SECONDS)
     idle: IdleConfig | None = None
     """Idle detection. ``None`` (default) is off, ``True`` switches it on with its defaults."""
     metadata: dict[str, object] = Field(default_factory=dict)

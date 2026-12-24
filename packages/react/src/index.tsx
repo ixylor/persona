@@ -27,6 +27,8 @@ import {
   type SessionEvents,
   type MediaPermissions,
   type IdleEvent,
+  type EndingSoonEvent,
+  type NetworkEvent,
   type InputMode,
   type ProviderName,
   type TurnEvent,
@@ -103,6 +105,8 @@ interface ContextValue {
   onFailover: (listener: Listener<Failover>) => () => void;
   onSpeaking: (listener: Listener<Speaking>) => () => void;
   onIdle: (listener: Listener<IdleEvent>) => () => void;
+  onNetwork: (listener: Listener<NetworkEvent>) => () => void;
+  onEndingSoon: (listener: Listener<EndingSoonEvent>) => () => void;
   onError: (listener: Listener<PersonaError>) => () => void;
 }
 const Context = createContext<ContextValue | null>(null);
@@ -185,6 +189,8 @@ export function PersonaProvider({
     failover: new Set<Listener<Failover>>(),
     speaking: new Set<Listener<Speaking>>(),
     idle: new Set<Listener<IdleEvent>>(),
+    network: new Set<Listener<NetworkEvent>>(),
+    endingSoon: new Set<Listener<EndingSoonEvent>>(),
     error: new Set<Listener<PersonaError>>(),
   });
   /** Last state reported to `onStateChange` listeners: each change is reported once. */
@@ -269,6 +275,14 @@ export function PersonaProvider({
         next.on('idle', (value) => {
           if (!isCurrent(next)) return;
           listeners.current.idle.forEach((fn) => callObserver(fn, value));
+        });
+        next.on('network', (value) => {
+          if (!isCurrent(next)) return;
+          listeners.current.network.forEach((fn) => callObserver(fn, value));
+        });
+        next.on('ending_soon', (value) => {
+          if (!isCurrent(next)) return;
+          listeners.current.endingSoon.forEach((fn) => callObserver(fn, value));
         });
         next.on('failover', (value) => {
           if (!isCurrent(next)) return;
@@ -395,6 +409,8 @@ export function PersonaProvider({
     onFailover: (fn) => subscribe(listeners.current.failover, fn),
     onSpeaking: (fn) => subscribe(listeners.current.speaking, fn),
     onIdle: (fn) => subscribe(listeners.current.idle, fn),
+    onNetwork: (fn) => subscribe(listeners.current.network, fn),
+    onEndingSoon: (fn) => subscribe(listeners.current.endingSoon, fn),
     onError: (fn) => subscribe(listeners.current.error, fn),
   };
   return <Context.Provider value={value}>{children}</Context.Provider>;
@@ -423,6 +439,8 @@ export function usePersonaSession() {
     onFailover,
     onSpeaking,
     onIdle,
+    onNetwork,
+    onEndingSoon,
     onError,
   } = useValue();
   /** Prepare the microphone before fetching a grant in a custom UI. */
@@ -467,6 +485,8 @@ export function usePersonaSession() {
     onSpeaking,
     /** Nobody has spoken for a while, somebody did again, or the call was ended for it. */
     onIdle,
+    onNetwork,
+    onEndingSoon,
     onError,
   };
 }
@@ -763,6 +783,8 @@ export function PersonaRoom({
   onStateChange,
   onSpeaking,
   onIdle,
+  onNetwork,
+  onEndingSoon,
   onInterrupt,
   className = '',
   labels = {},
@@ -784,6 +806,8 @@ export function PersonaRoom({
   onSpeaking?: (event: Speaking) => void;
   /** Idle detection, when the persona has it switched on; use it with the hook's `say`. */
   onIdle?: (event: IdleEvent) => void;
+  onNetwork?: (event: NetworkEvent) => void;
+  onEndingSoon?: (event: EndingSoonEvent) => void;
   onInterrupt?: () => void;
   className?: string;
   labels?: Record<string, string>;
@@ -862,6 +886,25 @@ export function PersonaRoom({
   useEffect(() => room.onStateChange((value) => onStateChange?.(value)), [room, onStateChange]);
   useEffect(() => room.onSpeaking((value) => onSpeaking?.(value)), [room, onSpeaking]);
   useEffect(() => room.onIdle((value) => onIdle?.(value)), [room, onIdle]);
+  useEffect(() => room.onNetwork((value) => onNetwork?.(value)), [room, onNetwork]);
+  useEffect(() => room.onEndingSoon((value) => onEndingSoon?.(value)), [room, onEndingSoon]);
+  const [connection, setConnection] = useState<{
+    from: PersonaSession;
+    event: NetworkEvent;
+  } | null>(null);
+  const [endingSoon, setEndingSoon] = useState<PersonaSession | null>(null);
+  const network = connection?.from === session ? connection.event : undefined;
+  const networkNotice = {
+    weak: labels.networkWeak ?? 'Weak connection.',
+    lost: labels.networkLost ?? 'Connection lost.',
+    rejoining: labels.networkRejoining ?? 'Rejoining…',
+    back: '',
+  };
+  useEffect(
+    () => session?.on('network', (event) => setConnection({ from: session, event })),
+    [session],
+  );
+  useEffect(() => session?.on('ending_soon', () => setEndingSoon(session)), [session]);
   /** Latest idle event, tagged with its session so a new session starts with none. */
   const [quiet, setQuiet] = useState<{ from: PersonaSession; event: IdleEvent } | null>(null);
   const idle = quiet && quiet.from === session ? quiet.event : undefined;
@@ -878,12 +921,12 @@ export function PersonaRoom({
     const active = document.activeElement;
     const lost = !active || active === document.body;
     // With push to talk, Space talks. On a focused button it would press that button instead,
-    // and End would hang up on the first word: focus the room itself. The mode can arrive just
-    // after End got the focus here.
+    // and End would hang up on the first word. Read the mode from the session before the
+    // room has copied it into its own state.
     if (state === 'live' || state === 'needs_user_gesture') wasLive.current = true;
     else if (state !== 'connecting' && state !== 'failing_over') wasLive.current = false;
     if (
-      mode === 'push_to_talk' &&
+      (chosenMode.current ?? session?.getInputMode() ?? mode) === 'push_to_talk' &&
       (endButton.current || (cancelButton.current && wasLive.current))
     ) {
       if (hadFocus.current && (lost || active === endButton.current)) root.current?.focus();
@@ -891,7 +934,7 @@ export function PersonaRoom({
     }
     if (!hadFocus.current || !lost) return;
     (endButton.current ?? cancelButton.current ?? primaryButton.current)?.focus();
-  }, [state, mode]);
+  }, [state, mode, session]);
   useEffect(() => {
     if (!collapsed && typeof endOfTranscript.current?.scrollIntoView === 'function')
       endOfTranscript.current.scrollIntoView({ block: 'nearest' });
@@ -1051,7 +1094,11 @@ export function PersonaRoom({
           {['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
             <span className="psdk-badge">{name(provider)}</span>
           )}
-          {(state === 'failing_over' || (state === 'connecting' && failover)) && (
+          {((state === 'failing_over' &&
+            (!network ||
+              network.state === 'back' ||
+              (network.state === 'lost' && network.side === 'provider'))) ||
+            (state === 'connecting' && failover && failover.from !== failover.to)) && (
             <div className="psdk-overlay" role="status">
               <span className="psdk-spinner" />
               {to ? `Switching to ${name(to)}…` : 'Switching provider…'}
@@ -1192,6 +1239,16 @@ export function PersonaRoom({
           </div>
         )}
         {localError && <p role="alert">{localError}</p>}
+        {!prejoin && network && networkNotice[network.state] && (
+          <p className="psdk-caption" role="status">
+            {networkNotice[network.state]}
+          </p>
+        )}
+        {!prejoin && session && endingSoon === session && (
+          <p className="psdk-caption" role="status">
+            {labels.endingSoon ?? 'The call ends soon.'}
+          </p>
+        )}
         {idle?.state === 'idle' && idle.ends_in_seconds !== null && !prejoin && (
           <p className="psdk-caption" role="status">
             {labels.idle ?? 'Are you still there? The call ends soon if nobody speaks.'}

@@ -118,6 +118,19 @@ describe('local mode', () => {
     });
   });
 
+  it('reports a lost local request as a connection failure', async () => {
+    request.mockRejectedValue(new TypeError('Failed to fetch'));
+    await start('hands_free');
+    const failures = vi.fn();
+    adapter.events.on('failure', failures);
+    void adapter.sendUserMessage('Hi');
+    await vi.waitFor(() => {
+      expect(failures).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'local_answer_failed', transport: true }),
+      );
+    });
+  });
+
   it('says the words of the application without asking the server', async () => {
     await start('hands_free');
     const speaking: boolean[] = [];

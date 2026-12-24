@@ -52,6 +52,10 @@ export interface TurnDeps {
   emitError(error: PersonaError): void;
   /** True while a provider is live and can take a user message now. */
   isReady?: () => boolean;
+  /** Changes when an attempt is replaced while a turn is being committed. */
+  attempt?: () => number;
+  /** Pause an unsent turn when the request could not reach the server. */
+  waitForNetwork?: (cause: unknown) => boolean;
   /** True when the active provider echoes delivered text back as a user transcript. */
   echoes?: () => boolean;
   /** The confirmed mode or the transition state changed: re-apply the mic mute state. */
@@ -556,6 +560,7 @@ export class TurnController {
     const commit = this.serverMode === 'push_to_talk';
     const resets = this.resets;
     const holds = this.holds;
+    const attempt = this.deps.attempt?.();
     try {
       // Before anything is committed or recorded: a turn the provider cannot take as one
       // message is refused whole, never split into several responses.
@@ -583,6 +588,15 @@ export class TurnController {
           throw new PersonaError('turn_mode_mismatch', `Server applied ${applied}`);
       } catch (cause) {
         if (requested && !this.isDisposed()) this.withdraw(item.id);
+        if (
+          resets === this.resets &&
+          (attempt !== this.deps.attempt?.() || this.deps.waitForNetwork?.(cause))
+        ) {
+          const retry = requested ? { ...item, id: this.newId() } : item;
+          if (this.turn) this.carry(this.turn, retry);
+          else this.queue.unshift(retry);
+          return;
+        }
         this.fail(item, 'turn_commit_failed', 'Could not commit the turn', cause);
         return;
       }
@@ -604,7 +618,12 @@ export class TurnController {
     // Also when that hold was cancelled again: the server no longer answers the older turn, so
     // it has to be committed anew.
     const overtaken = commit && holds !== this.holds;
-    if (hold || overtaken || !(this.deps.isReady?.() ?? true)) {
+    if (
+      hold ||
+      overtaken ||
+      attempt !== this.deps.attempt?.() ||
+      !(this.deps.isReady?.() ?? true)
+    ) {
       // A new hold began, or the provider went away, while committing: do not send now.
       if (commit) this.withdraw(item.id);
       if (hold) this.carry(hold, item);

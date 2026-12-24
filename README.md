@@ -11,3 +11,5 @@ Browser Start prepares a working microphone, calls your authenticated endpoint t
 | `@ixylor/persona-react` | React            | [React room and hooks](packages/react/README.md) |
 
 [Quick start](https://ixylor-persona.vercel.app/docs/quick-start) · [Documentation](https://ixylor-persona.vercel.app/docs) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+
+Connection drops can rejoin the same provider. Apps can subscribe to connection and time-limit events, and the React room has notices for both. See [Failover and recovery](https://ixylor-persona.vercel.app/docs/failover#when-the-connection-drops).

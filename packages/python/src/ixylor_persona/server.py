@@ -158,6 +158,10 @@ _FAILOVER_LOG_REASONS = {
     "adapter_error",
     "start_failed",
     "transport_lost",
+    "network",
+    "provider_down",
+    "daily_error",
+    "replica_left",
     "auth_failed",
     "quota",
 }
@@ -461,6 +465,7 @@ class PersonaServer:
         adapters: dict[ProviderName, ProviderAdapter] | None = None,
         brain_keepalive_seconds: float = 10,
         heartbeat_timeout_seconds: float = 30,
+        reconnect_seconds: float = 60,
         max_concurrent_sessions: int = 3,
         max_switches_per_session: int = 3,
         max_sessions_per_user: int | None = None,
@@ -554,6 +559,8 @@ class PersonaServer:
             raise ValueError("brain_keepalive_seconds must be positive")
         if heartbeat_timeout_seconds <= 0:
             raise ValueError("heartbeat_timeout_seconds must be positive")
+        if not math.isfinite(reconnect_seconds) or reconnect_seconds < 0:
+            raise ValueError("reconnect_seconds must be nonnegative and finite")
         if max_concurrent_sessions < 1:
             raise ValueError("max_concurrent_sessions must be at least 1")
         if max_switches_per_session < 1:
@@ -568,6 +575,7 @@ class PersonaServer:
         self._authorize = authorize
         self._clock = clock
         self._heartbeat_timeout_seconds = heartbeat_timeout_seconds
+        self._reconnect_seconds = reconnect_seconds
         self._max_concurrent_sessions = max_concurrent_sessions
         self._max_switches_per_session = max_switches_per_session
         self._max_sessions_per_user = max_sessions_per_user
@@ -667,7 +675,11 @@ class PersonaServer:
             raise ValueError("PERSONA_PUBLIC_BASE_URL and PERSONA_BRAIN_SECRET are required")
         if "provider_order" not in kwargs and (order := env["provider_order"]) is not None:
             settings["provider_order"] = _parse_provider_order(order)
-        for setting in ("brain_first_token_timeout_seconds", "brain_idle_timeout_seconds"):
+        for setting in (
+            "brain_first_token_timeout_seconds",
+            "brain_idle_timeout_seconds",
+            "reconnect_seconds",
+        ):
             key = "PERSONA_" + setting.upper()
             if setting not in kwargs and key in os.environ:
                 settings[setting] = float(os.environ[key])
@@ -1172,18 +1184,73 @@ class PersonaServer:
             async with self._locks.hold(sid):
                 # Re-read under the lock: a heartbeat that waited never revives an ended record.
                 session = await self._live(sid)
-                session.last_heartbeat_at = self._clock()
+                now = self._clock()
+                capable = payload is not None and payload.can_rejoin
+                session.can_rejoin = capable
+                if capable and session.deadline_at is not None and now >= session.deadline_at:
+                    await self._end_session(session, "deadline")
+                    raise self._over(session)
+                answer: dict[str, object] = {"ok": True}
+                ending = self._ending_soon(session)
+                ending_event = ending is not None and not session.ending_soon_reported
+                if ending is not None:
+                    answer["ending_soon"] = {"ends_in_seconds": ending}
+                    session.ending_soon_reported = True
+                if session.reconnect_until is not None:
+                    if now >= session.reconnect_until or not capable:
+                        await self._end_session(session, "heartbeat_lost")
+                        raise self._over(session)
+                    back = not session.network_back
+                    session.network_back = True
+                    session.last_heartbeat_at = now
+                    await self.store.update(session)
+                    if back:
+                        self._notify(sid, SessionEvent("network_back"))
+                    if ending_event:
+                        self._notify(sid, SessionEvent("ending_soon", ends_in_seconds=ending))
+                    return {**answer, "rejoin": True}
+                session.last_heartbeat_at = now
+                live = (
+                    payload is not None
+                    and payload.live_attempt == len(session.attempts)
+                    and bool(session.attempts)
+                    and session.attempts[-1].stop_state == "none"
+                )
+                live_event = live and not session.live_reported
+                if live and session.live_since is None:
+                    session.live_since = now
+                    session.live_reported = True
+                if capable:
+                    answer["rejoin"] = False
+                warning = session.persona.ending_soon_seconds
+                seconds_left = self._seconds_left(session)
+                if live_event:
+                    await self.store.update(session)
+                    self._notify(sid, SessionEvent("live", provider=session.provider))
                 if quiet is None:
                     if session.persona.idle and sid not in self._old_browsers:
                         self._log("idle.browser_too_old", session, level=logging.WARNING)
                     self._old_browsers.add(sid)
-                    await self.store.update(session)
-                    return {"ok": True}
-                self._old_browsers.discard(sid)
-                left = self._idle_left(session, quiet)
+                else:
+                    self._old_browsers.discard(sid)
+                # A new browser reports silence only for the current live attempt.
+                left = (
+                    self._idle_left(session, quiet)
+                    if quiet is not None and (not capable or live)
+                    else None
+                )
                 await self.store.update(session)
+                if ending_event:
+                    self._notify(sid, SessionEvent("ending_soon", ends_in_seconds=ending))
                 if left is None or left > 0:
-                    return self._heartbeat_answer(session, left)
+                    if quiet is not None:
+                        answer.update(self._heartbeat_answer(session, left))
+                    if warning is not None and seconds_left > warning:
+                        answer["next_seconds"] = min(
+                            _QUICK_HEARTBEAT_SECONDS if "next_seconds" in answer else 10,
+                            seconds_left - warning,
+                        )
+                    return answer
                 await self._end_session(session, "idle_timeout", settle=False)
                 # The provider is stopped in the background: the browser must not wait for it.
                 task = asyncio.create_task(self._end_by_id(sid))
@@ -1227,6 +1294,21 @@ class PersonaServer:
             await self._authorized(sid, token)
             async with self._locks.hold(sid):
                 session = await self._live(sid)
+                network = payload.reason == "network"
+                if network and (
+                    payload.target != payload.from_provider or payload.expected_attempt is None
+                ):
+                    raise HTTPException(409, detail={"error": "no_provider_left"})
+                if session.reconnect_until is not None:
+                    now = self._clock()
+                    if session.deadline_at is not None and now >= session.deadline_at:
+                        await self._end_session(session, "deadline")
+                        raise self._over(session)
+                    if now >= session.reconnect_until:
+                        await self._end_session(session, "heartbeat_lost")
+                        raise self._over(session)
+                    if not network:
+                        raise HTTPException(409, detail={"error": "provider_mismatch"})
                 cached = session.grants.get(payload.from_provider)
                 attempt = len(session.attempts)
                 requested = (attempt, payload.from_provider, payload.reason, payload.target)
@@ -1254,6 +1336,8 @@ class PersonaServer:
                 if session.provider != payload.from_provider:
                     raise HTTPException(409, detail={"error": "provider_mismatch"})
                 manual = payload.reason == "manual"
+                if network and session.rejoins >= 5:
+                    raise HTTPException(429, detail={"error": "rejoin_limit_reached"})
                 if manual and session.manual_switches >= self._max_switches_per_session:
                     raise HTTPException(429, detail={"error": "switch_limit_reached"})
                 # A refused manual switch leaves the call running, so refuse it before anything is
@@ -1267,7 +1351,9 @@ class PersonaServer:
                 remaining = order[index + 1 :]
                 if manual and not remaining:
                     remaining = list(reversed(order[:index]))
-                if payload.target:
+                if network:
+                    remaining = [session.provider]
+                elif payload.target:
                     allowed = (
                         [name for name in order if name != session.provider]
                         if manual
@@ -1278,10 +1364,17 @@ class PersonaServer:
                         raise HTTPException(409, detail={"error": "no_provider_left"})
                     remaining = [target]
                 if not remaining:
+                    if not manual:
+                        self._log("network.provider_down", session, level=logging.WARNING)
                     raise HTTPException(409, detail={"error": "no_provider_left"})
                 if manual:
                     session.manual_switches += 1
+                if network:
+                    session.rejoins += 1
+                if manual or network:
                     await self.store.update(session)
+                if not manual and not network:
+                    self._log("network.provider_down", session, level=logging.WARNING)
                 self._log(
                     "failover.triggered",
                     session,
@@ -1291,6 +1384,7 @@ class PersonaServer:
                 # Brain work belongs to the old attempt: cut it off before switching.
                 await self._runs.cancel_session(sid)
                 session.ptt_commits = []
+                self._close_live_interval(session)
                 session._failover_request = requested
                 await self._stop_current(session, payload.reason)
                 for provider in remaining:
@@ -1321,9 +1415,28 @@ class PersonaServer:
                             self._adapters[provider].classify_error(exc),
                         )
                         continue
+                    if network:
+                        self._log("network.rejoined", session, level=logging.WARNING)
                     self._log("failover.completed", session)
-                    self._notify(sid, SessionEvent("failover"))
+                    self._notify(
+                        sid,
+                        SessionEvent(
+                            "failover",
+                            provider=provider,
+                            from_provider=order[index],
+                            reason=payload.reason,
+                        ),
+                    )
                     return grant.model_dump(mode="json")
+                if network:
+                    self._log("network.provider_down", session, level=logging.WARNING)
+                    if index == len(order) - 1:
+                        await self._end_session(session, "start_failed")
+                    elif session.reconnect_until is not None:
+                        # A definite refusal can fall through to the next provider.
+                        session.reconnect_until = None
+                        session.network_back = False
+                        await self.store.update(session)
                 raise HTTPException(502, detail={"error": "providers_failed"})
 
         @router.post("/sessions/{sid}/provider-session")
@@ -1544,6 +1657,8 @@ class PersonaServer:
             if session is None or attempt is None:
                 raise HTTPException(503, detail={"error": "webhook_pending"})
             if kind == "system.shutdown":
+                if attempt is session.attempts[-1]:
+                    self._close_live_interval(session)
                 attempt.ended_at = attempt.ended_at or self._clock()
                 attempt.stop_state = "confirmed"
                 attempt.end_reason = attempt.end_reason or str(
@@ -1709,7 +1824,9 @@ class PersonaServer:
     def _over(session: Session) -> HTTPException:
         """The answer to a browser whose call is over."""
         detail = {"error": "session_ended"}
-        if session.attempts and session.attempts[-1].end_reason == "idle_timeout":
+        if session.end_reason == "idle_timeout" or (
+            session.attempts and session.attempts[-1].end_reason == "idle_timeout"
+        ):
             detail["reason"] = "idle_timeout"
         return HTTPException(410, detail=detail)
 
@@ -1867,6 +1984,11 @@ class PersonaServer:
             return session.persona.max_session_seconds
         return int((session.deadline_at - self._clock()).total_seconds())
 
+    def _ending_soon(self, session: Session) -> int | None:
+        warning = session.persona.ending_soon_seconds
+        left = self._seconds_left(session)
+        return left if warning is not None and 0 < left <= warning else None
+
     @staticmethod
     def _outstanding(active: list[Session], *, starting_sid: str | None = None) -> int:
         """Provider attempts that may still cost money, across every tracked session.
@@ -1878,7 +2000,10 @@ class PersonaServer:
         count = 0
         for session in active:
             attempts = sum(attempt.stop_state in _LIVE_STOP_STATES for attempt in session.attempts)
-            reserved = session.status == "starting" and session.id != starting_sid
+            reserved = session.id != starting_sid and (
+                session.status == "starting"
+                or (session.status == "active" and session.reconnect_until is not None)
+            )
             count += max(attempts, int(reserved))
         return count
 
@@ -1991,6 +2116,8 @@ class PersonaServer:
             )
             result = SessionGrant(**grant.model_dump(), client_token=token)
             session.provider = provider
+            session.reconnect_until = None
+            session.network_back = False
             # The browser is waiting for this answer, so it is there: its heartbeats could not
             # be recorded while the session was locked for a slow start or switch.
             session.last_heartbeat_at = self._clock()
@@ -2212,6 +2339,8 @@ class PersonaServer:
         """Persist "ended, still needs cleanup" before any provider call, so an interrupted
         stop (e.g. a bounded shutdown) leaves the session tracked for the sweeper."""
         session.status = "ended"
+        session.end_reason = reason
+        self._close_live_interval(session)
         if session.attempts:
             last = session.attempts[-1]
             last.end_reason = last.end_reason or reason
@@ -2242,7 +2371,24 @@ class PersonaServer:
         try:
             return await self._settle_stops(session) if settle else "pending"
         finally:
-            self._notify(session.id, SessionEvent("ended", reason=reason))
+            self._notify_ended(session)
+
+    def _close_live_interval(self, session: Session) -> None:
+        if session.live_since is not None:
+            until = min(self._clock(), session.deadline_at or self._clock())
+            session.live_seconds += max(0, (until - session.live_since).total_seconds())
+            session.live_since = None
+
+    def _notify_ended(self, session: Session) -> None:
+        self._notify(
+            session.id,
+            SessionEvent(
+                "ended",
+                reason=session.end_reason,
+                seconds=session.live_seconds,
+                providers=tuple(dict.fromkeys(a.provider for a in session.attempts if a.created)),
+            ),
+        )
 
     def _refresh_cleanup(self, session: Session) -> None:
         session.needs_cleanup = any(
@@ -2308,8 +2454,7 @@ class PersonaServer:
         await self.store.update(session)
         if session.status == "ended" and session.id in self._unreported_ends:  # stored at last
             self._unreported_ends.discard(session.id)
-            why = session.attempts[-1].end_reason if session.attempts else None
-            self._notify(session.id, SessionEvent("ended", reason=why))
+            self._notify_ended(session)
         return "pending" if session.needs_cleanup else "confirmed"
 
     def _schedule_anam_transcript(self, session_id: str, provider_session_id: str) -> None:
@@ -2441,13 +2586,44 @@ class PersonaServer:
             elif current.status == "active":
                 if current.deadline_at is not None and now >= current.deadline_at:
                     reason = "deadline"
+                elif current.reconnect_until is not None:
+                    if now >= current.reconnect_until:
+                        reason = "heartbeat_lost"
+                    elif current.attempts[-1].stop_state == "none":
+                        await self._stop_current(current, "heartbeat_lost")
                 elif (
                     now - current.last_heartbeat_at
                 ).total_seconds() > self._heartbeat_timeout_seconds:
+                    if current.can_rejoin and self._reconnect_seconds and current.attempts:
+                        until = now + timedelta(
+                            seconds=min(self._reconnect_seconds, self._seconds_left(current))
+                        )
+                        current.reconnect_until = until
+                        self._close_live_interval(current)
+                        await self.store.update(current)
+                        await self._runs.cancel_session(sid)
+                        await self._stop_current(current, "heartbeat_lost")
+                        self._log("network.lost", current, level=logging.WARNING)
+                        self._notify(
+                            sid,
+                            SessionEvent(
+                                "network_lost",
+                                ends_in_seconds=max(0, (until - self._clock()).total_seconds()),
+                            ),
+                        )
+                        return
                     reason = "heartbeat_lost"
+                if reason is None and not current.ending_soon_reported:
+                    ending = self._ending_soon(current)
+                    if ending is not None:
+                        current.ending_soon_reported = True
+                        await self.store.update(current)
+                        self._notify(sid, SessionEvent("ending_soon", ends_in_seconds=ending))
             if reason is not None:
                 if reason == "heartbeat_lost":
                     self._log("watchdog.heartbeat_lost", current, level=logging.WARNING)
+                    if current.reconnect_until is None:
+                        self._log("network.lost", current, level=logging.WARNING)
                 await self._end_session(current, reason)
             elif current.status == "ended" or current.needs_cleanup:
                 await self._settle_stops(current)
@@ -2585,6 +2761,7 @@ class PersonaServer:
                 return
             live = (
                 session.status != "ended"
+                and session.reconnect_until is None
                 and attempt is session.attempts[-1]
                 and attempt.stop_state == "none"
             )

@@ -40,6 +40,12 @@ The API uses either `{"error":"code"}` or FastAPI's `{"detail":{"error":"code"}}
 | 503  | `persona_unavailable`                                      | The loader failed, timed out or returned invalid configuration. Check the server log and the backing service.                                                   |
 | 503  | `ownership_unverifiable`                                   | The server could not check the provider session yet. Check provider availability. The browser retries transient reporting errors.                               |
 
+## Weak or lost connection
+
+Use the `network` event to tell whether the device, the provider or the SDK server appears to be affected. A call can keep playing during a server outage. If the device goes offline, leave the call open to let it rejoin the same provider. End closes the call and ends the wait.
+
+Look for `network.lost`, `network.rejoined` and `network.provider_down` in the browser and server logs. If the watchdog ended the call with `heartbeat_lost`, start a new call. A 0.4.4 server or browser cannot rejoin.
+
 ## Microphone, camera or speaker problems
 
 For `mic_permission_denied`, allow microphone access in the browser's site settings and retry the room. Check that the page runs on HTTPS or localhost and the operating system allows browser microphone access. The browser must prepare a working microphone before your Start endpoint issues a grant. For a direct grant, call `client.prepareMicrophone()` before fetching it. `mic_not_found` means the selected microphone is absent, `mic_in_use` means it could not be opened, and `microphone_not_ready` means the prepared track was lost. A supplied grant with no ready microphone is ended through the SDK route.

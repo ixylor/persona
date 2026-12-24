@@ -7,6 +7,8 @@ import { Emitter } from '../events';
 export interface FailureSignal {
   provider: ProviderName;
   kind: string;
+  /** The adapter could not establish who broke the connection. */
+  transport?: boolean;
   detail?: string;
 }
 /** A non-fatal provider warning (the session continues), e.g. a rejected config update. */
@@ -18,6 +20,7 @@ export interface ProviderWarning {
 /** Events emitted by a provider adapter. */
 export interface AdapterEvents {
   failure: FailureSignal;
+  networkQuality: 'good' | 'weak';
   warning: ProviderWarning;
   transcript: TranscriptEvent;
   speaking: { role: 'user' | 'assistant'; speaking: boolean };

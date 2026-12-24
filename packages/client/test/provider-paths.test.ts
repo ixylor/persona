@@ -596,6 +596,45 @@ describe('Daily event paths', () => {
     expect(failures).toHaveLength(2);
     media.context.videoEl.remove();
   });
+
+  it('distinguishes a Daily refusal from transport loss and reports network quality', async () => {
+    const sdk = createDailySdkMock();
+    const media = conformanceContext();
+    const adapter = new TavusAdapter(() =>
+      Promise.resolve({ default: sdk.factory } as unknown as typeof import('@daily-co/daily-js')),
+    );
+    adapters.push(adapter);
+    const quality = vi.fn();
+    const failure = vi.fn();
+    adapter.events.on('networkQuality', quality);
+    adapter.events.on('failure', failure);
+    const starting = adapter.start(tavusCredentials, media.context);
+    await listenersReady(sdk.listenerCount);
+    sdk.emit('track-started', {
+      participant: { user_id: 'tavus-replica', tracks: { video: {} } },
+      type: 'video',
+      track: {},
+    } as DailyEventObject<'track-started'>);
+    media.fireFrame();
+    await starting;
+    for (const networkState of ['unknown', 'warning', 'bad', 'good'] as const) {
+      sdk.emit('network-quality-change', {
+        networkState,
+      } as DailyEventObject<'network-quality-change'>);
+    }
+    expect(quality.mock.calls).toEqual([['weak'], ['weak'], ['good']]);
+    for (const type of ['connection-error', 'meeting-full']) {
+      sdk.emit('error', { errorMsg: type, error: { type } } as DailyEventObject<'error'>);
+    }
+    expect(failure).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ kind: 'daily_error', transport: true }),
+    );
+    expect(failure).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ kind: 'daily_error', transport: false }),
+    );
+  });
   it('destroys the call when leave fails during stop', async () => {
     const sdk = createDailySdkMock();
     const media = conformanceContext();

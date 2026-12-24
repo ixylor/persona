@@ -158,13 +158,14 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
 | `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
 | `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
-| `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events: a `SessionEvent`, which is a plain string with `reason` (for `ended`) and `ends_in_seconds` (for `idle`). |
+| `on_session_event` | `SessionHook \| None` | `None` | Receives lifecycle events as strings with details. |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
 | `prefix` | `str` | `'/persona'` | Public mount path. Match the prefix passed to include_router. |
 | `http_client` | `httpx.AsyncClient \| None` | `None` | Inject a caller-owned async HTTP client for provider requests. |
 | `adapters` | `dict[ProviderName, ProviderAdapter] \| None` | `None` | Inject provider adapters in place of the built-ins. |
 | `brain_keepalive_seconds` | `float` | `10` | Interval between SSE keepalives. |
-| `heartbeat_timeout_seconds` | `float` | `30` | Seconds without client contact before watchdog cleanup. |
+| `heartbeat_timeout_seconds` | `float` | `30` | Seconds without a heartbeat before the watchdog requests a provider stop. |
+| `reconnect_seconds` | `float` | `60` | Time to hold the session for a browser that can rejoin. Zero ends the call at the watchdog stop. |
 | `max_concurrent_sessions` | `int` | `3` | Maximum active or unresolved provider attempts across the deployment. |
 | `max_switches_per_session` | `int` | `3` | Maximum manual provider switches in one session. |
 | `max_sessions_per_user` | `int \| None` | `None` | Optional concurrent session cap per authenticated user ID. |
@@ -240,6 +241,7 @@ Reads the provider API keys and deployment IDs, `PERSONA_PUBLIC_BASE_URL`, `PERS
 | `anam` | `AnamConfig \| None` | `None` | AnamSettings or the underlying Anam configuration model. |
 | `tavus` | `TavusConfig \| None` | `None` | TavusSettings or the underlying Tavus configuration model. |
 | `max_session_seconds` | `int` | `900` | Hard session cap from 30 to 3600 seconds. |
+| `ending_soon_seconds` | `int \| None` | `None` | Seconds before the time limit to warn once, or None to leave it off. |
 | `input_mode` | `InputMode` | `'hands_free'` | Initial microphone interaction mode. |
 | `camera_to_provider` | `bool` | `False` | Deprecated alias. `True` means `camera="optional"`. |
 | `perception_to_brain` | `bool` | `False` | Allow current-turn Tavus perception in the SDK brain. |
@@ -391,6 +393,10 @@ Passed as `idle` to `build_persona`. See [End quiet calls](https://ixylor-person
 
 Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while the server keeps retrying, or `None` when this server has no such session. It is safe to repeat. The browser ends on its next heartbeat, up to 10 seconds later. Call both methods only from code your application protects.
 
+### Session events
+
+`on_session_event(session_id, event)` receives a `SessionEvent` that compares as a string. Use `event.provider` for `live`. On `failover`, read `event.from_provider`, `event.provider` and `event.reason`. A heartbeat loss while the call is held reports `network_lost`, then a returning heartbeat reports `network_back`. `idle`, `network_lost` and `ending_soon` carry `event.ends_in_seconds`. `ended` carries `event.reason`, `event.seconds` and `event.providers`.
+
 ### `await server.say(...)`
 
 | Name | Type | Default | Purpose |
@@ -454,7 +460,7 @@ Returns `True` once the words wait for the call's browser, and `False` when the 
 | Name | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `start_timeout_ms` | `int` | Required | Startup timeout before failover. |
-| `media_stall_ms` | `int` | Required | Media stall interval before failover. |
+| `media_stall_ms` | `int` | Required | Time without frames before checking the call's connection. |
 | `input_mode` | `Literal['hands_free', 'push_to_talk']` | Required | Initial browser input mode. |
 | `camera_to_provider` | `bool` | Required | For older browser SDKs: true unless `camera` is `"off"`. |
 | `camera` | `Literal['off', 'optional', 'required']` | `'off'` | Effective camera requirement for this session; `"off"` when no provider in the session order accepts the camera. |
