@@ -67,19 +67,72 @@ server.set_persona(Persona.model_validate(config))
 
 `set_persona(config)` accepts the mapping directly. `load_personas(source)` returns a list of validated models. For database-backed personas, pass `persona_loader` to [PersonaServer](/docs/server). It accepts the same model or mapping as its result.
 
+## Language
+
+Set `language` once and the whole call is in that language. Without it nothing is added or changed.
+
+```yaml title="personas/coach.yaml"
+name: coach
+prompt: You are a calm sales coach.
+greeting: Hi! What would you like to practise?
+language: es
+# failover and providers as usual
+```
+
+| Part of the call   | What `language` does                                                                                                                                                                         |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Replies            | The SDK adds an instruction to the prompt: speak only this language for the whole conversation. It goes with every turn, also after a provider switch or LLM fallback.                       |
+| Greeting           | A built-in LLM translates `greeting` before the call starts. A greeting already in that language is repeated as it is.                                                                       |
+| Final line         | The line spoken when every LLM fails is translated in the same way.                                                                                                                          |
+| Speech recognition | Anam gets it as `languageCode`, Tavus as `languages`. In hands-free mode Anam waits 2 seconds for more speech instead of 5 when the language is not English. `voice_detection` overrides it. |
+
+**Choose a voice that speaks the language.** The SDK does not change the voice. Use a multilingual voice or one made for the language, for both providers.
+
+### Values
+
+Use a language code, optionally with a region: `es`, `pt-BR`, `zh-Hant`. The region is only for the LLM, because the providers accept the code without it. An unknown code, or one that a provider in the order does not offer, raises an error for the field `language` before the call starts. See the lists of [Anam](https://anam.ai/docs/personas/voices/multilingual) and [Tavus](https://docs.tavus.io/sections/conversational-video-interface/language-support).
+
+`providers.anam.language` still sets speech recognition for Anam alone and wins over `language` there. Use it for a code Anam accepts that the SDK does not know.
+
+### Your own wording
+
+`language_instruction` replaces the text the SDK adds to the prompt:
+
+```yaml
+language: es
+language_instruction: Speak informal Mexican Spanish. Switch to English only for product names.
+```
+
+Set `language_instruction: ""` to turn it off. The SDK then adds nothing to the prompt, translates nothing and speaks the greeting exactly as you wrote it. The providers still listen for `language`.
+
+### The greeting
+
+- Each greeting is translated once per server process and language, then remembered. The first call waits for it, at most 4 seconds. A greeting that is different in every call, for example with the user's name, is translated every time.
+- If the LLM fails or takes too long, the call starts with the greeting as written and the server logs `language.translation_failed`.
+- Only the built-in LLMs in `brains` (Azure OpenAI, Claude, Gemini or your own LLM adapter) translate. With only a custom brain function or a provider's own LLM, the greeting is spoken as written and the server logs `language.not_translated`. Write it in the language yourself.
+- To avoid the extra LLM request, write the greeting in the language, set `language_instruction: ""` and put the instruction in your `prompt`.
+
+### Custom brains and hosted LLMs
+
+- A custom brain function finds the instruction at the end of `ctx.persona.prompt` and the code in `ctx.persona.language`. If your brain does not use `ctx.persona.prompt`, use the code yourself.
+- An Anam `llm_id` gets the instruction with its prompt. A hosted Tavus PAL gets it as conversation context.
+- A saved Anam persona keeps its own prompt and speech recognition language. Set both in Anam Lab. If you use `prompt_override`, the instruction is added to it.
+
 ## Persona fields
 
-| Field                 | Type                      | Default             | Rules                                                                                                                                                                                                  |
-| --------------------- | ------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`                | String                    | Required            | One or more lowercase ASCII letters, digits or hyphens (`^[a-z0-9-]+$`).                                                                                                                               |
-| `prompt`              | String                    | Empty               | Required for built-in SDK model adapters and an ephemeral Anam LLM. A custom brain function may leave it empty. Never sent to a saved Anam persona or a hosted Tavus PAL, which use their own prompts. |
-| `brain_mode`          | `sdk`, `provider` or null | `null`              | Defaults to the server brain mode.                                                                                                                                                                     |
-| `greeting`            | String or null            | `null`              | Opening message for the avatar.                                                                                                                                                                        |
-| `failover`            | Object                    | Required            | Provider order and detection thresholds.                                                                                                                                                               |
-| `input`               | Object                    | Both defaults below | Initial microphone mode and camera policy.                                                                                                                                                             |
-| `providers`           | Object                    | Required            | Provider configuration keyed by name.                                                                                                                                                                  |
-| `max_session_seconds` | Integer                   | `900`               | 30–3,600 seconds for the whole session, including failover.                                                                                                                                            |
-| `metadata`            | Object with string keys   | `{}`                | Application values made available to the brain.                                                                                                                                                        |
+| Field                  | Type                      | Default             | Rules                                                                                                                                                                                                  |
+| ---------------------- | ------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`                 | String                    | Required            | One or more lowercase ASCII letters, digits or hyphens (`^[a-z0-9-]+$`).                                                                                                                               |
+| `prompt`               | String                    | Empty               | Required for built-in SDK model adapters and an ephemeral Anam LLM. A custom brain function may leave it empty. Never sent to a saved Anam persona or a hosted Tavus PAL, which use their own prompts. |
+| `brain_mode`           | `sdk`, `provider` or null | `null`              | Defaults to the server brain mode.                                                                                                                                                                     |
+| `greeting`             | String or null            | `null`              | Opening message for the avatar.                                                                                                                                                                        |
+| `language`             | String or null            | `null`              | Language of the whole conversation, such as `es` or `pt-BR`. See [Language](#language).                                                                                                                |
+| `language_instruction` | String or null            | `null`              | Replaces the text the SDK adds to the prompt for `language`. `""` adds nothing and speaks the greeting exactly as written.                                                                             |
+| `failover`             | Object                    | Required            | Provider order and detection thresholds.                                                                                                                                                               |
+| `input`                | Object                    | Both defaults below | Initial microphone mode and camera policy.                                                                                                                                                             |
+| `providers`            | Object                    | Required            | Provider configuration keyed by name.                                                                                                                                                                  |
+| `max_session_seconds`  | Integer                   | `900`               | 30–3,600 seconds for the whole session, including failover.                                                                                                                                            |
+| `metadata`             | Object with string keys   | `{}`                | Application values made available to the brain.                                                                                                                                                        |
 
 ## Failover and input
 
@@ -105,7 +158,7 @@ server.set_persona(Persona.model_validate(config))
 | `prompt_override`                                      | String or null                     | `null`                         | Provider mode only. Prompt sent to Anam in place of a saved persona's own prompt, or of the persona `prompt` for an ephemeral persona.                                  |
 | `brain`                                                | `sdk`, `provider` or null          | `null`                         | Override the persona brain mode for Anam.                                                                                                                               |
 | `avatar_model`                                         | String or null                     | `null`                         | Override the avatar model.                                                                                                                                              |
-| `language`                                             | String or null                     | `null`                         | Optional Anam language code, such as `en`.                                                                                                                              |
+| `language`                                             | String or null                     | `null`                         | Speech recognition language for Anam only, such as `en`. Wins over the persona's [`language`](#language).                                                               |
 | `voice_source`                                         | Object or null                     | `null`                         | Describe the original vendor voice for parity checks.                                                                                                                   |
 | `voice_source.vendor`                                  | `elevenlabs`, `cartesia` or `fish` | Required within `voice_source` | Also accepts the older key `provider`.                                                                                                                                  |
 | `voice_source.voice_id`                                | String                             | Required within `voice_source` | Original vendor voice ID, at least one character.                                                                                                                       |

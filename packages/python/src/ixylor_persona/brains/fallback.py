@@ -20,6 +20,9 @@ _Brain = Callable[[BrainContext], AsyncIterator[str]]
 _log = logging.getLogger("ixylor_persona.brains")
 
 
+_EXHAUSTED_LINE = "Sorry, I can't answer that right now."
+
+
 class BrainExhaustedError(Exception):
     """Every eligible model failed to answer."""
 
@@ -89,7 +92,7 @@ class FallbackBrain:
         idle_timeout_seconds: float = 10.0,
         breaker_threshold: int = 3,
         breaker_cooldown_seconds: float = 30.0,
-        exhausted_line: str = "Sorry, I can't answer that right now.",
+        exhausted_line: str = _EXHAUSTED_LINE,
         session_ttl_seconds: float = 7200,
         max_sessions: int = 10_000,
         clock: Callable[[], float] = time.monotonic,

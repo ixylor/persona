@@ -248,13 +248,17 @@ class _Preflight:
             await _parallel(verify_face(), verify(pal_id))
         if check == "strict":
             async with asyncio.timeout_at(deadline):
-                response = await adapter._test_conversation(cfg.face_id, pal_id)
+                response = await adapter._test_conversation(
+                    cfg.face_id, pal_id, persona._language_code
+                )
             if response.status_code in (401, 403):
                 raise _unauthorized("tavus")
             if response.status_code in (400, 404, 422):
                 raise SessionStartError(
                     "tavus_combination_invalid",
-                    "Tavus rejected the face and PAL combination.",
+                    "Tavus rejected the face and PAL combination."
+                    if persona.language is None
+                    else "Tavus rejected the combination of face, PAL and language.",
                     provider="tavus",
                     field=field,
                 )

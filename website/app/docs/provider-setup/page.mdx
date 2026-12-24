@@ -26,7 +26,16 @@ ixylor-persona setup --public-base-url https://persona.example.com
 ixylor-persona check
 ```
 
-Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` when you change the public URL or mount prefix, or rotate `PERSONA_BRAIN_SECRET`. Run `check --verify-brain-secret` against your deployment after restarting it with the new settings. Setup verifies SDK ownership before writing an existing resource, and `--replace` refuses any LLM or PAL that a persona marks as provider-hosted, before any provider request. [CLI](/docs/cli)
+Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` when you change the public URL or mount prefix, or rotate `PERSONA_BRAIN_SECRET`. Each deployment needs its own LLM and PAL, see [below](#a-second-deployment-on-the-same-account). Run `check --verify-brain-secret` against your deployment after restarting it with the new settings. Setup verifies SDK ownership before writing an existing resource, and `--replace` refuses any LLM or PAL that a persona marks as provider-hosted, before any provider request. [CLI](/docs/cli)
+
+### A second deployment on the same account
+
+<Callout kind="security">
+  `setup --replace` points the LLM and PAL in `ANAM_LLM_ID` and `TAVUS_PAL_ID` to the new URL. If
+  you copied these IDs from a live deployment, its calls go to your new server from then on.
+</Callout>
+
+For development or staging, leave `ANAM_LLM_ID` and `TAVUS_PAL_ID` unset and run `setup` without `--replace`. It creates a new LLM and PAL and prints their IDs. Save those in the environment of that deployment only. `kill-all` ends the calls of every deployment that uses the same provider keys.
 
 Use `PersonaServer(...)` or `PersonaServer.from_env()` and build your persona in code per session. For private Tavus voices, `TavusVoice(api_key_env="ELEVENLABS_API_KEY", ...)` names a server environment variable holding the private voice key. [Runtime personas](/docs/runtime-personas)
 

@@ -289,10 +289,16 @@ export class TavusAdapter implements ClientAdapter {
           this.streamed.delete(this.streamed.keys().next().value ?? '');
       }
       const interrupted = properties.interrupted === true || properties.is_interrupted === true;
+      const words = properties.speech.trim() ? properties.speech : undefined;
       const text =
         interrupted && obj.event_type === 'conversation.utterance'
-          ? (this.streamed.get(id) ?? properties.speech)
-          : properties.speech;
+          ? (this.streamed.get(id) ?? words)
+          : (words ?? this.streamed.get(id));
+      if (!text?.trim()) {
+        // Tavus reports some utterances without a word, e.g. after a provider switch.
+        if (role === 'user' && final) this.events.emit('noise', undefined);
+        return;
+      }
       this.events.emit('transcript', {
         id,
         role,

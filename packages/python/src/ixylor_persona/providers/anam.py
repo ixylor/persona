@@ -27,12 +27,15 @@ _TRANSCRIPT_RETRY_DELAYS = (1.0, 2.0, 4.0)
 Sleep = Callable[[float], Awaitable[None]]
 
 
-def voice_detection_sets(detection: VoiceDetection | None) -> dict[str, dict[str, float]]:
+def voice_detection_sets(
+    detection: VoiceDetection | None, *, english: bool = True
+) -> dict[str, dict[str, float]]:
     """Anam ``voiceDetectionOptions`` for each input mode (camelCase, ready to send).
 
     ``push_to_talk``: configured-or-default sensitivity 0.7 and auto end 0.8, and turn skip 0
     (no silence prompt while the user holds the button). ``hands_free``: the configured values,
-    else Anam's defaults (auto end 5, skip 15; sensitivity only when configured).
+    else Anam's defaults (auto end 5, or 2 when not ``english``, skip 15; sensitivity only when
+    configured).
     """
     d = detection or VoiceDetection()
     sensitivity = d.end_of_speech_sensitivity
@@ -40,7 +43,9 @@ def voice_detection_sets(detection: VoiceDetection | None) -> dict[str, dict[str
     hands_free: dict[str, float] = {}
     if sensitivity is not None:
         hands_free["endOfSpeechSensitivity"] = sensitivity
-    hands_free["silenceBeforeAutoEndTurnSeconds"] = auto_end if auto_end is not None else 5
+    hands_free["silenceBeforeAutoEndTurnSeconds"] = (
+        auto_end if auto_end is not None else 5 if english else 2
+    )
     skip = d.silence_before_skip_turn_seconds
     hands_free["silenceBeforeSkipTurnSeconds"] = skip if skip is not None else 15
     return {
@@ -51,6 +56,17 @@ def voice_detection_sets(detection: VoiceDetection | None) -> dict[str, dict[str
         },
         "hands_free": hands_free,
     }
+
+
+def persona_voice_detection(persona: Persona) -> dict[str, dict[str, float]]:
+    """:func:`voice_detection_sets` for a persona and the language Anam listens for.
+
+    Anam itself waits 5 seconds for more speech in English, and 1 or 2 in other languages.
+    """
+    cfg = persona.providers.anam
+    listens_for = (cfg and cfg.language) or persona._language_code
+    english = persona.language is None or listens_for is None or listens_for.startswith("en")
+    return voice_detection_sets(cfg.voice_detection if cfg else None, english=english)
 
 
 def _retry_after(response: httpx.Response) -> float:
@@ -111,7 +127,7 @@ class AnamAdapter:
             "avatarId": cfg.avatar_id,
             "voiceId": cfg.voice_id,
             "llmId": cfg.llm_id if hosted else self._llm_id,
-            "systemPrompt": (cfg.prompt_override or persona.prompt)
+            "systemPrompt": persona._with_language(cfg.prompt_override or persona.prompt)
             if hosted
             else placeholder(session.id, session.attempt_key()),
             "maxSessionLengthSeconds": persona.max_session_seconds,
@@ -125,10 +141,10 @@ class AnamAdapter:
             body["initialMessage"] = persona.greeting
         if cfg.avatar_model:
             body["avatarModel"] = cfg.avatar_model
-        if cfg.language:
-            body["languageCode"] = cfg.language
+        if language := cfg.language or persona._language_code:
+            body["languageCode"] = language
         mode: InputMode = session.input_mode
-        detection: dict[str, float] = dict(voice_detection_sets(cfg.voice_detection)[mode])
+        detection: dict[str, float] = dict(persona_voice_detection(persona)[mode])
         end = (
             cfg.voice_detection.silence_before_session_end_seconds if cfg.voice_detection else None
         )
@@ -147,7 +163,7 @@ class AnamAdapter:
             # A saved persona keeps its own prompt: the persona prompt may be private SDK-brain
             # instructions for another provider. Only an explicit override replaces it.
             if cfg.prompt_override:
-                body["systemPrompt"] = cfg.prompt_override
+                body["systemPrompt"] = persona._with_language(cfg.prompt_override)
             if persona.greeting is not None:
                 body["initialMessage"] = persona.greeting
             elif continuing:

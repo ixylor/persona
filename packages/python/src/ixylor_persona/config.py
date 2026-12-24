@@ -22,6 +22,7 @@ from pydantic import (
     model_validator,
 )
 
+from ._languages import base_language, language_label, normalize_language
 from .providers.registry import _PROVIDERS, _ProviderName
 
 ProviderName = _ProviderName
@@ -152,7 +153,8 @@ class AnamConfig(BaseModel):
     keeps its own prompt and never receives the persona prompt."""
     avatar_model: str | None = None
     language: str | None = Field(default=None, min_length=1)
-    """Provider language code, for example `en`. None leaves the provider default."""
+    """Speech recognition language for Anam only, for example `en`, in place of the persona's
+    ``language``. None uses that, or the provider default."""
     voice_source: VoiceSource | None = None
     voice_detection: VoiceDetection | None = None
     data_retention: AnamDataRetention = Field(default_factory=AnamDataRetention)
@@ -217,6 +219,12 @@ class Persona(BaseModel):
     name: str = Field(pattern=r"^[a-z0-9-]+$")
     prompt: str = ""
     greeting: str | None = None
+    language: str | None = None
+    """Language of the whole conversation, for example ``es`` or ``pt-BR``: what the LLM is told
+    to speak, what the greeting is translated into and what the provider listens for."""
+    language_instruction: str | None = None
+    """Text added to the prompt in place of the SDK's own instruction to speak ``language``.
+    ``""`` adds nothing and speaks the greeting exactly as written."""
     failover: Failover
     brain: _BrainConfig = Field(default_factory=_BrainConfig)
     brain_mode: BrainMode | None = None
@@ -224,6 +232,35 @@ class Persona(BaseModel):
     providers: Providers
     max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)
     metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("language", mode="before")
+    @classmethod
+    def _yaml_norwegian(cls, value: object) -> object:
+        """Accept YAML's unquoted ``language: no``, which PyYAML parses as ``False``."""
+        return "no" if value is False else value
+
+    @field_validator("language")
+    @classmethod
+    def _normalize_language(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_language(value)
+
+    @property
+    def _language_code(self) -> str | None:
+        """The language as providers accept it, without region."""
+        return base_language(self.language) if self.language else None
+
+    def _with_language(self, prompt: str) -> str:
+        """Add the instruction to speak the persona's language to a prompt."""
+        if self.language is None:
+            return prompt
+        instruction = self.language_instruction
+        if instruction is None:
+            name = language_label(self.language)
+            instruction = (
+                f"Always speak {name}. Every reply must be in {name} for the whole conversation, "
+                "even if these instructions, earlier messages or the user use another language."
+            )
+        return "\n\n".join(part for part in (prompt, instruction) if part)
 
     def _brain_mode(self, provider: ProviderName) -> BrainMode:
         settings = getattr(self.providers, provider, None)
@@ -400,6 +437,14 @@ def _resolve_order(
     declared = persona.providers.anam and persona.providers.anam.voice_source
     for _, message in voice_parity_issues(persona) if declared else []:
         warnings.warn(message, stacklevel=3)
+    anam = persona.providers.anam
+    if persona.language and "anam" in order and anam and anam.persona_id:
+        # Both live at Anam, where the SDK can replace a prompt but not add to it.
+        warnings.warn(
+            "language does not change a saved Anam persona's own prompt or speech recognition: "
+            "set them in Anam Lab",
+            stacklevel=3,
+        )
     return persona
 
 

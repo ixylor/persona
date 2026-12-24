@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from .._languages import ANAM_LANGUAGES, TAVUS_LANGUAGES
+
 if TYPE_CHECKING:
     from datetime import datetime
 
@@ -76,11 +78,21 @@ def _check_anam_readiness(persona: Persona, settings: _AdapterSettings) -> None:
 
 
 def _anam_ptt_config(persona: Persona) -> object:
-    from .anam import voice_detection_sets
+    from .anam import persona_voice_detection
 
     # The browser sends the camelCase voiceDetectionOptions for the current mode.
-    cfg = persona.providers.anam
-    return voice_detection_sets(cfg.voice_detection if cfg else None)
+    return persona_voice_detection(persona)
+
+
+def _check_anam_policy(persona: Persona) -> None:
+    anam = persona.providers.anam
+    if anam is None or anam.language or anam.persona_id:
+        return  # Anam does not get the persona's language
+    if (code := persona._language_code) and code not in ANAM_LANGUAGES:
+        raise ValueError(
+            f'language "{code}" is not in Anam\'s documented list. Set providers.anam.language to '
+            "a code Anam accepts, or remove anam from the provider order"
+        )
 
 
 def _create_tavus(key: str, settings: _AdapterSettings) -> _OwnedAdapter:
@@ -117,6 +129,11 @@ def _check_tavus_readiness(persona: Persona, settings: _AdapterSettings) -> None
 
 def _check_tavus_policy(persona: Persona) -> None:
     tavus = persona.providers.tavus
+    if (code := persona._language_code) and code not in TAVUS_LANGUAGES:
+        raise ValueError(
+            f'language "{code}" is not supported by Tavus. Remove tavus from the provider order '
+            "or choose another language"
+        )
     # An explicit PAL's own perception layer is verified during pre-flight.
     if persona.camera != "off" and (
         tavus is None or (tavus.perception == "off" and not tavus.pal_id)
@@ -133,6 +150,7 @@ _PROVIDERS: Mapping[_ProviderName, _ProviderSpec] = MappingProxyType(
             create_adapter=_create_anam,
             check_readiness=_check_anam_readiness,
             ptt_config=_anam_ptt_config,
+            check_policy=_check_anam_policy,
         ),
         "tavus": _ProviderSpec(
             key_setting="tavus_api_key",
