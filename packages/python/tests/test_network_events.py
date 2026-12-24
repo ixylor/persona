@@ -1,9 +1,13 @@
 """Network recovery through the public routes, with an in-memory clock and providers."""
 
+from datetime import timedelta
+
 import pytest
 from fastapi import Request
 from test_idle import Events, advance
 from test_review_highs import Clock, bearer, build, create, http
+
+from ixylor_persona import SessionEvent
 
 
 @pytest.mark.parametrize("capable", [False, True])
@@ -146,3 +150,24 @@ async def test_waiting_counts_for_the_user_and_never_delays_end(end: str) -> Non
         else:
             lost = events.seen[events.seen.index("network_lost")]
             assert lost.ends_in_seconds == 29
+
+
+@pytest.mark.parametrize(("left", "reason"), [(1.5, "deadline"), (60, "ended")])
+async def test_a_browser_that_ends_at_the_time_limit_reports_the_limit(
+    left: float, reason: str
+) -> None:
+    told: list[str | None] = []
+
+    async def on_event(_sid: str | None, event: SessionEvent) -> None:
+        if event == "ended":
+            told.append(event.reason)
+
+    app, server, *_ = build(on_session_event=on_event)
+    async with http(app) as client:
+        sid, token = await create(client)
+        session = await server.store.get(sid)
+        assert session is not None
+        session.deadline_at = server._clock() + timedelta(seconds=left)
+        await client.post(f"/persona/sessions/{sid}/end", headers=bearer(token))
+        await server._hooks.idle()
+    assert told == [reason]

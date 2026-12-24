@@ -340,7 +340,7 @@ class AnamAdapter:
             return "failover"
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            if status == 429 or status >= 500:
+            if status in (402, 429) or status >= 500:  # no credit left, too many calls, down
                 return "failover"
             if status in (400, 401, 403, 422):
                 return "config"

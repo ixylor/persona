@@ -941,7 +941,9 @@ class PersonaServer:
             session = await self.store.get(sid)
             if session is None:
                 return None
-            return await self._end_session(session, reason or "ended")
+            # At the time limit the browser ends the call a moment before the watchdog would.
+            limit = session.deadline_at is not None and self._seconds_left(session) <= 2
+            return await self._end_session(session, reason or ("deadline" if limit else "ended"))
 
     async def _create_session(
         self,
@@ -1088,18 +1090,25 @@ class PersonaServer:
             except Exception as exc:  # noqa: BLE001 - classify provider failures
                 kind = self._adapters[provider].classify_error(exc)
                 failures.append({"provider": provider, "code": kind})
-                self._log(
-                    "provider.start.failed",
-                    session,
-                    provider=provider,
-                    level=logging.WARNING,
-                    error_class=type(exc).__name__,
-                )
+                self._log_start_failure(session, provider, exc)
         raise SessionStartError(
             "providers_failed",
             "No provider could start the session.",
             details=failures,
             http_status=502,
+        )
+
+    def _log_start_failure(
+        self, session: Session, provider: ProviderName, exc: BaseException
+    ) -> None:
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        self._log(
+            "provider.start.failed",
+            session,
+            provider=provider,
+            level=logging.WARNING,
+            error_class=type(exc).__name__,
+            status_code=status,
         )
 
     def _routes(self) -> None:
@@ -1409,11 +1418,7 @@ class PersonaServer:
                         await self._persist_ended_start(session, notify=True)
                         raise
                     except Exception as exc:  # noqa: BLE001 - adapter classification handles provider failures
-                        _log.warning(
-                            "Failover credential creation failed for %s: %s",
-                            provider,
-                            self._adapters[provider].classify_error(exc),
-                        )
+                        self._log_start_failure(session, provider, exc)
                         continue
                     if network:
                         self._log("network.rejoined", session, level=logging.WARNING)
@@ -2061,6 +2066,7 @@ class PersonaServer:
             else:
                 credentials = await adapter.start(session, persona)
         except AmbiguousStartError as exc:
+            self._log_start_failure(session, provider, exc.__cause__ or exc)
             await self._compensate_start(session, attempt, exc.provider_session_id)
             if attempt.stop_state in _LIVE_STOP_STATES:
                 raise SessionStartError(
