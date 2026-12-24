@@ -10,7 +10,7 @@ Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and s
 - `on_session_event` receives `idle`, with the time left in `event.ends_in_seconds`, and `active` when somebody speaks again. Events are still plain strings.
 - `event.reason` says why a call `ended`, for example `idle_timeout`, `deadline` or `heartbeat_lost`.
 - The browser session has an `idle` event, `PersonaRoom` and `usePersonaSession` have `onIdle`, and the room shows a notice before a quiet call ends.
-- With `idle` on, Anam's own silence limit is switched off unless you set `silence_before_session_end_seconds`.
+- With `idle` on, Anam's own silence limit and its prompts to a quiet user are switched off unless you set `silence_before_session_end_seconds` or `silence_before_skip_turn_seconds`.
 
 ### Words for the avatar
 

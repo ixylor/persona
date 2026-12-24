@@ -321,7 +321,7 @@ Passed as `idle` to `build_persona`. See [End quiet calls](https://ixylor-person
 | `end_of_speech_sensitivity` | `float \| None` | `None` | Turn detection sensitivity from 0 to 1. |
 | `silence_before_auto_end_turn_seconds` | `float \| None` | `None` | Silence before ending a turn, 0.5 to 10 seconds. |
 | `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180, or 0 (no limit) with `idle`. |
-| `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. PTT sends zero. |
+| `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. Unset, the SDK sends 15, or 0 (never) with `idle`. PTT sends zero. |
 
 ### `AnamDirectorNotes`
 

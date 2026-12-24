@@ -67,7 +67,13 @@ def persona_voice_detection(persona: Persona) -> dict[str, dict[str, float]]:
     cfg = persona.providers.anam
     listens_for = (cfg and cfg.language) or persona._language_code
     english = persona.language is None or listens_for is None or listens_for.startswith("en")
-    return voice_detection_sets(cfg.voice_detection if cfg else None, english=english)
+    sets = voice_detection_sets(cfg.voice_detection if cfg else None, english=english)
+    own = cfg and cfg.voice_detection and cfg.voice_detection.silence_before_skip_turn_seconds
+    if persona.idle and own is None:
+        # The application hears about the silence. Anam's own prompts would cost an LLM reply each
+        # and make the silence look shorter than it is.
+        sets["hands_free"]["silenceBeforeSkipTurnSeconds"] = 0
+    return sets
 
 
 def _retry_after(response: httpx.Response) -> float:

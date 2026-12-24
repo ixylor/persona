@@ -26,8 +26,9 @@ from ixylor_persona import (
     SessionEvent,
     build_persona,
 )
+from ixylor_persona.config import VoiceDetection
 from ixylor_persona.models import Attempt, Session
-from ixylor_persona.providers.anam import AnamAdapter
+from ixylor_persona.providers.anam import AnamAdapter, persona_voice_detection
 
 IDLE = {"after_seconds": 60, "end_after_seconds": 30}
 
@@ -336,3 +337,22 @@ def test_anam_leaves_silence_to_the_sdk_unless_told_otherwise(
     session = Session("ps_" + "a" * 26, persona, "anam", attempts=[Attempt("anam")])
     config: Any = AnamAdapter("key", "llm").token_body(session, persona)["personaConfig"]
     assert config["voiceDetectionOptions"]["silenceBeforeSessionEndSeconds"] == sent
+
+
+@pytest.mark.parametrize(
+    ("idle", "own", "sent"), [(True, None, 0), (True, 30, 30), (False, None, 15)]
+)
+def test_anam_leaves_the_silence_to_idle_detection(
+    idle: bool, own: float | None, sent: float
+) -> None:
+    persona = build_persona(
+        prompt="Coach.",
+        providers=["anam"],
+        idle=idle,
+        anam=AnamSettings(
+            avatar_id="a",
+            voice_id="v",
+            voice_detection=VoiceDetection(silence_before_skip_turn_seconds=own),
+        ),
+    )
+    assert persona_voice_detection(persona)["hands_free"]["silenceBeforeSkipTurnSeconds"] == sent
