@@ -89,6 +89,12 @@ export class SayQueue {
   }
   /** Take the lines the server has waiting. It repeats each one until it was reported. */
   take(lines: ServerLine[]): void {
+    // A line it no longer repeats was withdrawn, e.g. "are you still there?" once somebody is.
+    const wanted = new Set(lines.map((line) => line.id));
+    for (const line of this.queue.filter((item) => !item.own && !wanted.has(item.id))) {
+      this.queue.splice(this.queue.indexOf(line), 1);
+      this.taken.delete(line.id);
+    }
     for (const { id, text } of lines) {
       if (this.taken.has(id)) {
         const said = this.taken.get(id);

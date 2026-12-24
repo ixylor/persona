@@ -393,8 +393,14 @@ export class Api {
     token?: string,
     quietSeconds?: number,
     liveAttempt?: number,
+    speaking = false,
   ): Promise<HeartbeatAnswer> {
-    const body = { can_rejoin: true, quiet_seconds: quietSeconds, live_attempt: liveAttempt };
+    const body = {
+      can_rejoin: true,
+      quiet_seconds: quietSeconds,
+      live_attempt: liveAttempt,
+      ...(speaking ? { speaking } : {}),
+    };
     return heartbeatAnswer(
       await this.post(this.sessionPath(sid, 'heartbeat'), body, signal, token),
     );

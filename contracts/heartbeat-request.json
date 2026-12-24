@@ -33,6 +33,12 @@
       "default": null,
       "description": "How long nobody has spoken in this call, not counting time in which somebody or something held the clock. The server decides what follows from it.",
       "title": "Quiet Seconds"
+    },
+    "speaking": {
+      "default": false,
+      "description": "Somebody is speaking right now.",
+      "title": "Speaking",
+      "type": "boolean"
     }
   },
   "title": "_Heartbeat",

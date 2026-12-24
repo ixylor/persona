@@ -145,6 +145,7 @@ class _Heartbeat(BaseModel):
 
     can_rejoin: bool = False
     live_attempt: int | None = Field(default=None, ge=1, description="Attempt playing now.")
+    speaking: bool = Field(default=False, description="Somebody is speaking right now.")
     quiet_seconds: float | None = Field(
         default=None,
         ge=0,

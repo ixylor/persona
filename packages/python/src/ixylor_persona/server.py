@@ -1248,6 +1248,8 @@ class PersonaServer:
                     if quiet is not None and (not capable or live)
                     else None
                 )
+                if left is not None and left <= 0 and payload is not None and payload.speaking:
+                    left = _QUICK_HEARTBEAT_SECONDS  # never cut somebody off in mid-sentence
                 await self.store.update(session)
                 if ending_event:
                     self._notify(sid, SessionEvent("ending_soon", ends_in_seconds=ending))
@@ -1316,15 +1318,21 @@ class PersonaServer:
                     if now >= session.reconnect_until:
                         await self._end_session(session, "heartbeat_lost")
                         raise self._over(session)
-                    if not network:
+                    if payload.reason == "manual":
                         raise HTTPException(409, detail={"error": "provider_mismatch"})
+                    # The provider was stopped because the user was away, whatever the browser saw
+                    # of it: that is no reason to change the provider.
+                    network = network or payload.reason != "provider_down"
                 cached = session.grants.get(payload.from_provider)
                 attempt = len(session.attempts)
-                requested = (attempt, payload.from_provider, payload.reason, payload.target)
-                if payload.expected_attempt is not None and payload.expected_attempt != attempt:
-                    retry = (payload.expected_attempt, *requested[1:])
+                asked = attempt if payload.expected_attempt is None else payload.expected_attempt
+                requested = (asked, payload.from_provider, payload.reason, payload.target)
+                repeated = getattr(session, "_failover_request", None) == requested
+                # The answer to this request was lost, and its attempt was stopped meanwhile.
+                overtaken = asked != attempt and repeated and session.reconnect_until is not None
+                if asked != attempt and not overtaken:
                     if (
-                        getattr(session, "_failover_request", None) != retry
+                        not repeated
                         or cached is None
                         or cached.attempt != attempt
                         or cached.provider != session.provider
@@ -1405,6 +1413,10 @@ class PersonaServer:
                         self._log("failover.budget_exceeded", session, level=logging.WARNING)
                         raise HTTPException(429, detail={"error": "budget_exceeded"}) from exc
                     except SessionStartError as exc:
+                        if network and exc.code == "providers_failed" and index < len(order) - 1:
+                            # It may have started: that attempt is counted and looked for until it
+                            # is settled. The provider is down, and the next one can still help.
+                            break
                         if exc.code in ("providers_failed", "session_store_unavailable"):
                             await self._persist_ended_start(session, notify=True)
                         if manual and isinstance(exc, _DeadlineReachedError):

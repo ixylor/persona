@@ -25,6 +25,9 @@ const HEARTBEAT_TIMEOUT_MS = 8000;
 const PROBE_MS = 3000;
 const REJOIN_CHECK_MS = 2000;
 const REJOIN_FAILURE_MS = 30000;
+/** Without an answer of the server for this long, the browser was cut off or asleep. */
+const SILENT_SERVER_MS = 15000;
+const MAX_FAILOVER_TRIES = 10;
 /** How long words of the application wait for the avatar to answer the user first. */
 const ANSWER_WAIT_MS = 10000;
 /** The same after a sound whose words, if any, have not arrived yet. */
@@ -131,6 +134,13 @@ export class PersonaSession {
   private limitHeartbeat?: () => void;
   private heartbeatMs = HEARTBEAT_MS;
   private lastFailedHeartbeat = -Infinity;
+  private lastAnswer: number;
+  private lastOffline = -Infinity;
+  /** Why the provider ended the call, until the server has said whether it was told to. */
+  private providerClosed?: string;
+  /** An automatic failover whose answer was lost; the server recognises the repetition. */
+  private lostFailover?: { reason: string; target?: string };
+  private failoverTries = 0;
   private slowHeartbeats = 0;
   private lastWeak = -Infinity;
   private weakSide?: NetworkEvent['side'];
@@ -231,9 +241,11 @@ export class PersonaSession {
     if (this.waitingSince === undefined) this.lastFrame = this.clock.now();
   };
   private readonly offline = (): void => {
+    this.lastOffline = this.clock.now();
     if (this.mediaLive() || this.waitingSince !== undefined) this.waitForNetwork('user');
   };
   private readonly online = (): void => {
+    this.lastOffline = this.clock.now();
     if (this.mediaLive() || this.waitingSince !== undefined) this.heartbeatNow();
   };
   private releaseLocalMedia(): void {
@@ -294,6 +306,7 @@ export class PersonaSession {
     this.audioEl.hidden = true;
     (container ?? document.body).append(this.videoEl, this.audioEl);
     this.quiet = new QuietClock(() => clock.now());
+    this.lastAnswer = clock.now();
     this.says = new SayQueue({
       clock,
       ready: () =>
@@ -352,7 +365,9 @@ export class PersonaSession {
         attempt: () => this.grant.attempt,
         waitForNetwork: (cause) => {
           if (this.ended || !(cause instanceof PersonaError)) return false;
-          if (cause.code !== 'network_error' && this.waitingSince === undefined) return false;
+          // A request that got no answer in time is `aborted`: Wi-Fi without internet hangs.
+          const unreachable = cause.code === 'network_error' || cause.code === 'aborted';
+          if (!unreachable && this.waitingSince === undefined) return false;
           this.heartbeatFailed();
           return true;
         },
@@ -530,7 +545,10 @@ export class PersonaSession {
   private waitForNetwork(side: 'user' | 'provider', restart = false): void {
     if (this.ended || this.isErrorState()) return;
     this.waitingSince ??= this.clock.now();
-    this.needsRestart ||= restart;
+    if (restart && !this.needsRestart) {
+      this.needsRestart = true;
+      this.says.cut(); // the provider is gone: what it had not begun to say waits for the next one
+    }
     this.network('lost', side);
     if (this.isEnded()) return;
     if (side === 'provider' && this.mediaLive() && !restart) this.quiet.setAway(true);
@@ -538,6 +556,7 @@ export class PersonaSession {
   }
   private heartbeatFailed(): void {
     this.lastFailedHeartbeat = this.clock.now();
+    this.providerClosed = undefined;
     this.slowHeartbeats = 0;
     if (this.waitingSince !== undefined || (this.mediaLive() && !window.navigator.onLine)) {
       this.waitForNetwork('user');
@@ -560,36 +579,65 @@ export class PersonaSession {
       }
       return true;
     }
-    const side = this.networkIssue?.side === 'provider' ? 'provider' : 'user';
-    if (!answer.rejoin && !this.needsRestart && this.lastFrame > since) {
+    // The server stops a provider only when this browser was away.
+    const side = this.networkIssue?.side === 'provider' && !answer.rejoin ? 'provider' : 'user';
+    const attempt = this.grant.attempt;
+    /** Unless something else, e.g. a manual switch, has replaced the attempt meanwhile. */
+    const queue = (work: () => Promise<void>): void => {
       this.waitingSince = undefined;
       this.framesUntil = undefined;
-      this.latched = false;
-      this.network('back', side);
-      this.setState(this.autoplayBlocked ? 'needs_user_gesture' : 'live');
-      if (this.turns.isTransitioning() && !this.hosted()) void this.turns.syncMode(true);
-      this.turns.resume();
-      if (this.state === 'live') this.scheduleStall(this.generation);
+      void this.enqueue(() =>
+        this.grant.attempt === attempt && !this.ended ? work() : Promise.resolve(),
+      );
+    };
+    const closed = this.providerClosed;
+    this.providerClosed = undefined;
+    const lost = this.lostFailover;
+    if (lost) {
+      this.lostFailover = undefined;
+      queue(() => this.failover(lost.reason, lost.target));
+      return false;
+    }
+    if (closed && side === 'provider') {
+      queue(() => this.providerDown(closed));
+      return false;
+    }
+    if (!answer.rejoin && !this.needsRestart && this.lastFrame > since) {
+      this.recovered(side);
       return false; // This answer was sent before the avatar recovered.
     }
     if (side === 'user' && !answer.rejoin && !this.needsRestart) {
       // The server may answer before the existing media connection recovers.
       this.framesUntil ??= this.clock.now() + REJOIN_CHECK_MS;
       if (this.clock.now() < this.framesUntil) return false;
+      if (document.hidden || this.autoplayBlocked) {
+        // Such a page shows no frames, so their absence proves nothing.
+        this.recovered(side);
+        return false;
+      }
     }
-    this.waitingSince = undefined;
-    this.framesUntil = undefined;
     // A server before 0.4.5 does not say `rejoin` and cannot do it: switch, as it always did.
     if (
       answer.rejoin === undefined ||
       (side === 'provider' && this.clock.now() - this.lastRejoin < REJOIN_FAILURE_MS)
     ) {
-      void this.enqueue(() => this.providerDown('provider_down'));
+      queue(() => this.providerDown('provider_down'));
     } else {
       this.network('rejoining', side);
-      void this.enqueue(() => this.failover('network', this.grant.provider));
+      queue(() => this.failover('network', this.grant.provider));
     }
     return false;
+  }
+  /** The connection to the provider came back by itself. */
+  private recovered(side: NetworkEvent['side']): void {
+    this.waitingSince = undefined;
+    this.framesUntil = undefined;
+    this.latched = false;
+    this.network('back', side);
+    this.setState(this.autoplayBlocked ? 'needs_user_gesture' : 'live');
+    if (this.turns.isTransitioning() && !this.hosted()) void this.turns.syncMode(true);
+    this.turns.resume();
+    if (this.state === 'live') this.scheduleStall(this.generation);
   }
   private scheduleHeartbeat(): void {
     if (this.ended || this.isErrorState() || this.heartbeatTimer || this.heartbeatAbort) return;
@@ -689,9 +737,11 @@ export class PersonaSession {
           this.clientToken,
           this.quiet.seconds(),
           liveAttempt,
+          this.quiet.isHeld(),
         ),
         deadline,
       ]);
+      this.lastAnswer = this.clock.now();
       this.heartbeatAnswered(answer, restarts, this.clock.now() - sent, liveAttempt);
     } catch (cause) {
       if (cause instanceof PersonaError && [401, 404, 410].includes(cause.status ?? 0)) {
@@ -1029,10 +1079,11 @@ export class PersonaSession {
     }
   }
   private async attemptFailed(reason: string, cause?: unknown): Promise<void> {
-    if (this.rejoinStarting) {
+    const user = this.recentDrop();
+    if (this.rejoinStarting || user) {
+      if (this.rejoinStarting) this.lastRejoin = this.clock.now();
       this.rejoinStarting = false;
-      this.lastRejoin = this.clock.now();
-      this.waitForNetwork(this.userNetworkProblem() ? 'user' : 'provider', true);
+      this.waitForNetwork(user ? 'user' : 'provider', true);
       this.heartbeatNow();
       return;
     }
@@ -1181,7 +1232,10 @@ export class PersonaSession {
       this.cancelWait?.();
       return;
     }
-    const user = this.userNetworkProblem();
+    const user =
+      this.recentDrop() ||
+      this.networkIssue?.side === 'user' ||
+      this.networkIssue?.side === 'server';
     const unclear =
       signal.transport ??
       [
@@ -1191,15 +1245,20 @@ export class PersonaSession {
         'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
         'CONNECTION_CLOSED_CODE_SIGNALLING_CLIENT_CONNECTION_FAILURE',
       ].includes(signal.kind);
-    if (!user && !unclear && this.waitingSince === undefined) {
-      void this.enqueue(() => this.providerDown(signal.kind));
-      return;
-    }
+    // Ask the server first: it may have stopped the provider because this browser was away.
+    if (!user && !unclear) this.providerClosed = signal.kind;
     this.waitForNetwork(user ? 'user' : 'provider', !unclear);
     this.heartbeatNow(false);
   }
-  private userNetworkProblem(): boolean {
-    return !window.navigator.onLine || this.clock.now() - this.lastFailedHeartbeat <= HEARTBEAT_MS;
+  /** True when the user's connection fails now or did a moment ago, or the device slept. */
+  private recentDrop(): boolean {
+    const now = this.clock.now();
+    return (
+      !window.navigator.onLine ||
+      now - this.lastOffline <= HEARTBEAT_MS ||
+      now - this.lastFailedHeartbeat <= HEARTBEAT_MS ||
+      now - this.lastAnswer > SILENT_SERVER_MS
+    );
   }
   private providerDown(reason: string): Promise<void> {
     if (this.ended) return Promise.resolve();
@@ -1360,6 +1419,7 @@ export class PersonaSession {
       );
       if (this.failoverAbort === abort) this.failoverAbort = undefined;
       if (this.isEnded()) return;
+      this.failoverTries = 0;
       if (network && (next.provider !== from || next.attempt <= this.grant.attempt))
         throw new PersonaError('provider_mismatch', 'Rejoin returned an unexpected attempt', from);
       transitioned = true;
@@ -1388,12 +1448,20 @@ export class PersonaSession {
           attempt: next.attempt,
         });
     } catch (error) {
-      if (network && !transitioned && !this.isEnded() && error instanceof PersonaError) {
-        if (error.code === 'network_error' || error.code === 'server_timeout') {
+      const unanswered =
+        error instanceof PersonaError &&
+        // `server_error` with a 5xx comes from a proxy in front of the server, not from the SDK.
+        (['network_error', 'server_timeout'].includes(error.code) ||
+          (error.code === 'server_error' && (error.status ?? 0) >= 500));
+      if (!manual && !transitioned && unanswered && !this.isEnded()) {
+        if (++this.failoverTries <= MAX_FAILOVER_TRIES) {
+          if (!network) this.lostFailover = { reason, target };
           this.heartbeatFailed();
           this.waitForNetwork('user', true);
           return;
         }
+      }
+      if (network && !transitioned && !this.isEnded() && error instanceof PersonaError) {
         if (error.code === 'providers_failed') {
           if (this.grant.remaining.length) {
             await this.providerDown('provider_down');

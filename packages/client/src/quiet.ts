@@ -93,6 +93,11 @@ export class QuietClock {
   isSilent(): boolean {
     return !this.held && !this.user && !this.avatar;
   }
+  /** True while somebody speaks and that holds the clock. */
+  isHeld(): boolean {
+    this.tick();
+    return this.held || ((this.user || this.avatar) && this.budgetMs > 0);
+  }
   /** Quiet time so far, in seconds. */
   seconds(): number {
     this.tick();
