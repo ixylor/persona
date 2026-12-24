@@ -118,6 +118,18 @@ describe('local mode', () => {
     });
   });
 
+  it('says the words of the application without asking the server', async () => {
+    await start('hands_free');
+    const speaking: boolean[] = [];
+    adapter.events.on('speaking', (value) => speaking.push(value.speaking));
+    void adapter.say?.('Are you still there?');
+    expect(heard).toMatchObject([
+      { role: 'assistant', text: 'Are you still there?', final: true, interrupted: false },
+    ]);
+    expect(speaking).toEqual([true, false]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('keeps the call alive and offers no camera', async () => {
     vi.useFakeTimers();
     const frame = vi.fn();

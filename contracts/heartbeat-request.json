@@ -1,0 +1,21 @@
+{
+  "description": "Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none.",
+  "properties": {
+    "quiet_seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How long nobody has spoken in this call, not counting time in which somebody or something held the clock. The server decides what follows from it.",
+      "title": "Quiet Seconds"
+    }
+  },
+  "title": "_Heartbeat",
+  "type": "object"
+}

@@ -365,7 +365,7 @@ class _Generation:
         if self.failed and on_event is not None:
             self._hooks.dispatch(
                 "on_session_event",
-                lambda: on_event(self.sid, "error"),
+                lambda: on_event(self.sid, SessionEvent("error")),
                 session_id=self.sid,
                 failure_event="brain.hook.failed",
             )
@@ -441,6 +441,10 @@ class BrainRuns:
             ),
             None,
         )
+
+    def answering(self, sid: str) -> bool:
+        """True while the brain is working on an answer for this session."""
+        return any(g.task is not None and not g.done for g in self._active.get(sid, []))
 
     def dropped(self, generation: _Generation) -> None:
         """Remember a committed turn whose provider request went away before it was answered."""
@@ -623,6 +627,11 @@ class BrainRuns:
             await asyncio.wait(tasks, timeout=timeout)
 
 
+def _note(what: str, text: str) -> dict[str, str]:
+    """Tell the LLM about words of the avatar in a message of the user."""
+    return {"role": "user", "content": f"[{what}: {json.dumps(text, ensure_ascii=False)}]"}
+
+
 def _brain_history(
     turns: list[TranscriptTurn], *, retry_of_last_user: bool
 ) -> list[dict[str, str]]:
@@ -630,9 +639,10 @@ def _brain_history(
 
     A cut-off assistant turn followed by another assistant turn is dropped, and a retry of
     the last user turn drops whatever answers it already got, so the brain always sees
-    history that ends with the user turn it must answer.
+    history that ends with the user turn it must answer. Words the application had the avatar
+    say are part of it.
     """
-    brain_turns = [turn for turn in turns if turn.source == "brain"]
+    brain_turns = [turn for turn in turns if turn.source == "brain" or turn.said_by == "browser"]
     if retry_of_last_user:
         last_user = max(
             (i for i, turn in enumerate(brain_turns) if turn.role == "user"), default=-1
@@ -646,7 +656,26 @@ def _brain_history(
             and turn.interrupted
             and following is not None
             and following.role == "assistant"
+            and following.said_by is None
         ):
+            continue
+        if turn.said_by == "browser":
+            # Anyone can make their own browser claim this. As words of the assistant the LLM
+            # would stand by them, so it gets them with no more weight than what the user says.
+            messages.append(_note("The page had you say", turn.text))
+            continue
+        if turn.said_by is not None and not messages:
+            # LLM services refuse a conversation that begins with the assistant.
+            messages.append(_note("You said", turn.text))
+            continue
+        previous = brain_turns[index - 1] if messages else None
+        if (
+            turn.role == "assistant"
+            and previous is not None
+            and messages[-1]["role"] == "assistant"
+            and (turn.said_by or previous.said_by)
+        ):
+            messages[-1]["content"] += "\n" + turn.text
             continue
         messages.append({"role": turn.role, "content": turn.text})
     return messages

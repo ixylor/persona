@@ -73,7 +73,7 @@ describe('typed session API', () => {
       json: () => Promise.reject(new SyntaxError('empty')),
     });
     await expect(api.end('ps_1')).resolves.toEqual({ stop: 'unknown' });
-    await expect(api.heartbeat('ps_1')).resolves.toBeUndefined();
+    await expect(api.heartbeat('ps_1')).resolves.toEqual({ say: [] });
     await expect(api.providerSession('ps_1', 'anam', 'a1')).resolves.toBeUndefined();
     request.mockResolvedValue({ ok: true, status: 204 });
     await expect(api.end('ps_1')).resolves.toEqual({ stop: 'unknown' });

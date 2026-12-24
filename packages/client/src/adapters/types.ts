@@ -77,6 +77,11 @@ export interface ClientAdapter {
    * the provider calls the brain with it exactly as if the user had just said it.
    */
   sendUserMessage(text: string): Promise<void> | void;
+  /**
+   * Have the avatar speak exactly this text, without asking the LLM. Resolves once the provider
+   * took it; throws when it did not. Optional: without it `session.say()` fails.
+   */
+  say?(text: string): Promise<void> | void;
 }
 /** Injectable adapter factory used for tests and custom providers. */
 export type AdapterFactory = () => Promise<ClientAdapter> | ClientAdapter;

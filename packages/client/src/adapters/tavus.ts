@@ -33,6 +33,15 @@ function respondEnvelope(conversationId: string | undefined, text: string): obje
     properties: { text },
   };
 }
+/** The `conversation.echo` interaction: Tavus speaks the text as it is. */
+function echoEnvelope(conversationId: string | undefined, text: string): object {
+  return {
+    message_type: 'conversation',
+    event_type: 'conversation.echo',
+    conversation_id: conversationId,
+    properties: { modality: 'text', text, done: true },
+  };
+}
 /** UTF-8 size of the serialized app message. */
 function messageBytes(message: object): number {
   return new TextEncoder().encode(JSON.stringify(message)).length;
@@ -418,5 +427,13 @@ export class TavusAdapter implements ClientAdapter {
     if (!this.call) throw new Error('Tavus call is not started');
     this.validateUserMessage(text);
     this.call.sendAppMessage(respondEnvelope(this.conversationId, text), '*');
+  }
+  /** Speak text without the LLM (`conversation.echo`). */
+  say(text: string): void {
+    if (!this.call) throw new Error('Tavus call is not started');
+    const message = echoEnvelope(this.conversationId, text);
+    if (messageBytes(message) > DAILY_APP_MESSAGE_MAX_BYTES - APP_MESSAGE_MARGIN_BYTES)
+      throw new PersonaError('say_too_long', 'The words are too long for Tavus', 'tavus');
+    this.call.sendAppMessage(message, '*');
   }
 }

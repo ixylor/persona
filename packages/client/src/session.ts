@@ -1,8 +1,11 @@
 import type { BrainMode, CameraPolicy, EndResult, SessionGrant, StopState } from './api';
-import { Api, brainMode, cameraPolicy } from './api';
+import { Api, brainMode, cameraPolicy, endedForSilence } from './api';
+import type { HeartbeatAnswer } from './api';
 import type { AdapterFactory, ClientAdapter, FailureSignal } from './adapters/types';
 import { Emitter } from './events';
 import { PersonaError } from './errors';
+import { QuietClock } from './quiet';
+import { SayQueue, sayText } from './say';
 import { liveMicrophone, microphoneNotReady, type DeviceManager } from './media';
 import type { Clock } from './timers';
 import { TranscriptStore } from './transcript';
@@ -17,6 +20,13 @@ import type { ProviderName } from './providers';
 const CONTROL_TIMEOUT_MS = 5000;
 /** Longest wait for a provider's opening greeting before push to talk becomes available. */
 const GREETING_GATE_MS = 15000;
+const HEARTBEAT_MS = 10000;
+/** How long words of the application wait for the avatar to answer the user first. */
+const ANSWER_WAIT_MS = 10000;
+/** The same after a sound whose words, if any, have not arrived yet. */
+const WORDS_WAIT_MS = 3000;
+/** Waits before a line the avatar said is reported to the server again. */
+const SAY_RETRY_MS = [1000, 4000];
 /** State of a browser persona session. */
 export type SessionState =
   | 'idle'
@@ -27,6 +37,12 @@ export type SessionState =
   | 'needs_user_gesture'
   | 'ended'
   | 'error';
+/** Nobody has spoken for a while (`idle`), somebody did again (`active`), or the server ended the call. */
+export interface IdleEvent {
+  state: 'idle' | 'active' | 'ended';
+  /** Silence left before the server ends the call; null when it will not, or while active. */
+  ends_in_seconds: number | null;
+}
 /** Events emitted by a persona session. */
 export interface SessionEvents {
   state: SessionState;
@@ -51,6 +67,8 @@ export interface SessionEvents {
     /** Signal used for the estimate. */
     source?: ClientAdapter['speechOnsetSource'] | 'adapter_speaking_event';
   };
+  /** Idle detection, when the server has it switched on for this persona. */
+  idle: IdleEvent;
   /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
   end: EndResult;
 }
@@ -95,6 +113,15 @@ export class PersonaSession {
   private heartbeatTimer?: ReturnType<typeof setTimeout>;
   private heartbeatDeadline?: ReturnType<typeof setTimeout>;
   private heartbeatAbort?: AbortController;
+  private heartbeatMs = HEARTBEAT_MS;
+  /** Send another heartbeat as soon as the present one is answered. */
+  private heartbeatAgain = false;
+  /** How long nobody has spoken; the server decides what follows from it. */
+  private readonly quiet: QuietClock;
+  /** The server considers this call idle. */
+  private idle = false;
+  /** Words the application has the avatar say. */
+  private readonly says: SayQueue;
   private cancelWait?: () => void;
   private failoverAbort?: AbortController;
   private lastFrame = 0;
@@ -156,6 +183,7 @@ export class PersonaSession {
     this.clearWatchdog();
     this.clearGreetingTimer();
     this.turns.dispose();
+    this.says.dispose();
     this.failoverAbort?.abort();
     this.cancelWait?.();
     if (this.sessionDeadline !== undefined) this.clock.clearTimeout(this.sessionDeadline);
@@ -228,6 +256,30 @@ export class PersonaSession {
     this.audioEl.autoplay = true;
     this.audioEl.hidden = true;
     (container ?? document.body).append(this.videoEl, this.audioEl);
+    this.quiet = new QuietClock(() => clock.now());
+    this.says = new SayQueue({
+      clock,
+      ready: () => this.state === 'live' && this.adapter !== undefined && this.quiet.isSilent(),
+      send: async (text) => {
+        if (!this.adapter?.say)
+          throw new PersonaError('say_unsupported', 'This adapter cannot say given words');
+        await this.adapter.say(text);
+      },
+      show: (id, text, final, interrupted) => {
+        this.showLine(id, text, final, interrupted);
+      },
+      report: (body) => {
+        this.reportLine(body);
+      },
+      failed: (cause) => {
+        const code = cause instanceof PersonaError ? cause.code : 'say_failed';
+        this.logger.warn('say.failed', { session_id: this.grant.session_id, code });
+        this.events.emit(
+          'error',
+          new PersonaError(code, 'The avatar could not say it', this.grant.provider, cause),
+        );
+      },
+    });
     this.turns = new TurnController(
       {
         clock,
@@ -240,6 +292,10 @@ export class PersonaSession {
         deliver: (text) => this.deliver(text),
         record: (text, turnId) => this.prepareTranscriptTurn(text, turnId),
         emitTurn: (event) => {
+          if (['empty', 'discarded', 'failed'].includes(event.state)) {
+            this.says.answered(); // nothing was sent, so nobody answers
+            this.says.wake();
+          }
           this.events.emit('turn', event);
         },
         emitError: (error) => {
@@ -288,6 +344,62 @@ export class PersonaSession {
         if (cause instanceof PersonaError && cause.status === 422) this.holdUnsupported = true;
       });
   }
+  /** Put a line of the application into the transcript, or replace its unfinished entry. */
+  private showLine(id: string, text: string, final: boolean, interrupted: boolean): void {
+    const attempt = this.grant.attempt;
+    const turn: TranscriptEvent = {
+      id: `say:${id}`,
+      attempt,
+      role: 'assistant',
+      text,
+      final,
+      interrupted,
+      provider: this.grant.provider,
+      seq: this.lastSeq === undefined ? undefined : this.lastSeq + 0.5,
+    };
+    if (this.transcript.upsert(turn, attempt)) this.events.emit('transcript', turn);
+  }
+  /** Tell the server what the avatar said, so that the LLM knows it. Never fails the line. */
+  private reportLine(body: { id: string; text?: string; ok?: boolean }, tries = 0): void {
+    this.api.say(this.grant.session_id, body, this.clientToken).catch((cause: unknown) => {
+      const status = cause instanceof PersonaError ? cause.status : undefined;
+      const delay = SAY_RETRY_MS[tries];
+      // The server hands out its own lines again until they are reported.
+      const again = body.text !== undefined && (status === undefined || status >= 500);
+      if (again && delay !== undefined && !this.ended) {
+        this.clock.setTimeout(() => {
+          if (!this.ended) this.reportLine(body, tries + 1);
+        }, delay);
+        return;
+      }
+      this.logger.warn('say.report_failed', {
+        session_id: this.grant.session_id,
+        status: status ?? null,
+      });
+    });
+  }
+  /** The user takes part in the conversation: the silence, if any, is over. */
+  private userActive(): void {
+    this.quiet.userActive();
+    this.leaveIdle();
+  }
+  private leaveIdle(): void {
+    if (!this.idle) return;
+    this.idle = false;
+    this.events.emit('idle', { state: 'active', ends_in_seconds: null });
+    // The server may be about to end the call.
+    this.heartbeatNow();
+  }
+  private setHeld(held: boolean): void {
+    if (this.pttHeld === held) return;
+    this.pttHeld = held;
+    this.quiet.setHeld(held);
+    // The microphone closes with the hold, so the provider may never report the end of the speech.
+    if (!held) this.quiet.userSpeaking(false);
+    this.leaveIdle();
+    if (!held) this.says.expectAnswer(ANSWER_WAIT_MS);
+    this.says.wake();
+  }
   /** Send a committed turn to the live provider (the turn controller waits for one). */
   private async deliver(text: string): Promise<void> {
     const adapter = this.adapter;
@@ -327,7 +439,9 @@ export class PersonaSession {
       provider: this.grant.provider,
       state: value,
     });
+    this.quiet.setAway(value !== 'live' && value !== 'needs_user_gesture');
     this.events.emit('state', value);
+    this.says.wake();
     if (value === 'error' || value === 'ended') this.stopHeartbeat();
     else if (value !== 'idle') this.scheduleHeartbeat();
   }
@@ -336,12 +450,41 @@ export class PersonaSession {
     this.heartbeatTimer = this.clock.setTimeout(() => {
       this.heartbeatTimer = undefined;
       void this.sendHeartbeat();
-    }, 10000);
+    }, this.heartbeatMs);
+  }
+  private heartbeatNow(): void {
+    if (this.heartbeatAbort) {
+      this.heartbeatAgain = true;
+      return;
+    }
+    if (this.heartbeatTimer) this.clock.clearTimeout(this.heartbeatTimer);
+    this.heartbeatTimer = undefined;
+    void this.sendHeartbeat();
+  }
+  /** `restarts`: what the quiet clock had counted when the heartbeat was sent. */
+  private heartbeatAnswered(answer: HeartbeatAnswer, restarts: number): void {
+    this.heartbeatMs = Math.min(answer.nextMs ?? HEARTBEAT_MS, HEARTBEAT_MS);
+    if (this.ended) return;
+    if (answer.idle && restarts !== this.quiet.restarts) {
+      // Somebody spoke while the answer was on its way: tell the server before anything else.
+      this.heartbeatAgain = true;
+    } else if (answer.idle && !this.idle) {
+      this.idle = true;
+      this.events.emit('idle', {
+        state: 'idle',
+        ends_in_seconds: answer.idle.endsInSeconds,
+      });
+    } else if (!answer.idle && this.idle) {
+      this.idle = false;
+      this.events.emit('idle', { state: 'active', ends_in_seconds: null });
+    }
+    this.says.take(answer.say);
   }
   private async sendHeartbeat(): Promise<void> {
     if (this.ended || this.state === 'error' || this.state === 'ended') return;
     const controller = new AbortController();
     this.heartbeatAbort = controller;
+    const restarts = this.quiet.restarts;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
       timeout = this.clock.setTimeout(() => {
@@ -352,14 +495,22 @@ export class PersonaSession {
       this.heartbeatDeadline = timeout;
     });
     try {
-      await Promise.race([
-        this.api.heartbeat(this.grant.session_id, controller.signal, this.clientToken),
+      const answer = await Promise.race([
+        this.api.heartbeat(
+          this.grant.session_id,
+          controller.signal,
+          this.clientToken,
+          this.quiet.seconds(),
+        ),
         deadline,
       ]);
+      this.heartbeatAnswered(answer, restarts);
     } catch (cause) {
       if (cause instanceof PersonaError && [401, 404, 410].includes(cause.status ?? 0)) {
         this.serverEnded = true;
         this.removePagehideListener();
+        if (endedForSilence(cause) && !this.isEnded())
+          this.events.emit('idle', { state: 'ended', ends_in_seconds: 0 });
         void this.end();
         return;
       }
@@ -372,7 +523,10 @@ export class PersonaSession {
       if (timeout) this.clock.clearTimeout(timeout);
       if (this.heartbeatDeadline === timeout) this.heartbeatDeadline = undefined;
       if (this.heartbeatAbort === controller) this.heartbeatAbort = undefined;
-      this.scheduleHeartbeat();
+      const again = this.heartbeatAgain;
+      this.heartbeatAgain = false;
+      if (again) this.heartbeatNow();
+      else this.scheduleHeartbeat();
     }
   }
   private stopHeartbeat(): void {
@@ -518,7 +672,14 @@ export class PersonaSession {
       const turn = { ...event, attempt: attemptNumber };
       if (turn.seq !== undefined && (this.lastSeq === undefined || turn.seq > this.lastSeq))
         this.lastSeq = turn.seq;
-      if (turn.role === 'assistant' && turn.final) this.awaitingReply = false;
+      if (this.says.transcript(turn)) return;
+      if (turn.role === 'assistant') {
+        if (turn.final) this.awaitingReply = false;
+        this.quiet.avatarWords();
+      } else if (turn.text.trim()) {
+        this.userActive();
+        this.says.expectAnswer(ANSWER_WAIT_MS);
+      }
       if (
         !this.hosted() &&
         this.turns.handleTranscript({
@@ -530,7 +691,10 @@ export class PersonaSession {
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
     });
     adapter.events.on('noise', () => {
-      if (!this.isAttemptCancelled(token) && !this.hosted()) this.turns.handleNoise();
+      if (this.isAttemptCancelled(token)) return;
+      this.says.answered();
+      if (!this.hosted()) this.turns.handleNoise();
+      this.says.wake();
     });
     adapter.events.on('speaking', (value) => {
       if (this.isAttemptCancelled(token)) return;
@@ -538,10 +702,19 @@ export class PersonaSession {
       this.speakingRoles.set(value.role, value.speaking);
       if (value.role === 'assistant') {
         this.speaking = value.speaking;
+        const said = this.says.avatar(value.speaking);
+        this.quiet.avatarSpeaking(value.speaking, said);
+        if (value.speaking && !said) this.says.answered();
         if (!value.speaking) this.setGreetingGate(false);
         else this.reportFirstAudio(adapter.speechOnsetSource);
-      } else if (!this.hosted()) this.turns.handleSpeech(value.speaking);
+      } else {
+        // A muted microphone hears nobody, whatever the provider still reports.
+        this.quiet.userSpeaking(value.speaking && !this.muted());
+        if (!value.speaking) this.says.expectAnswer(WORDS_WAIT_MS);
+        if (!this.hosted()) this.turns.handleSpeech(value.speaking);
+      }
       this.events.emit('speaking', value);
+      this.says.wake();
     });
     adapter.events.on('providerSessionId', (id) => {
       // Not tied to this attempt: a late id (after stop/failover/end) must still reach
@@ -605,6 +778,9 @@ export class PersonaSession {
         await this.failover(lateFailure.kind);
         return;
       }
+      // Words of the application wait for a greeting that has not begun yet.
+      if (this.grant.client_config.greeting && !this.speakingRoles.has('assistant'))
+        this.says.expectAnswer(GREETING_GATE_MS);
       this.setState(this.isAutoplayBlocked() ? 'needs_user_gesture' : 'live');
       this.logger.info('provider.start.ok', {
         session_id: this.grant.session_id,
@@ -684,7 +860,7 @@ export class PersonaSession {
         session_id: this.grant.session_id,
         brain_mode: brainMode(this.grant),
       });
-      this.pttHeld = false;
+      this.setHeld(false);
       this.turns.reset();
     }
     this.turns.applyGrantMode(this.grant.client_config.input_mode);
@@ -825,6 +1001,9 @@ export class PersonaSession {
     this.clearGreetingTimer();
     const adapter = this.adapter;
     this.adapter = undefined;
+    this.says.cut();
+    this.quiet.userSpeaking(false);
+    this.quiet.avatarSpeaking(false);
     this.removeCameraObserver?.();
     this.removeCameraObserver = undefined;
     this.setCameraSharing(false);
@@ -935,6 +1114,7 @@ export class PersonaSession {
         if (this.isEnded()) return;
       }
       const previous = this.grant;
+      if (manual) this.userActive();
       this.grant = next;
       this.scheduleSessionDeadline();
       this.adoptAttempt(previous);
@@ -1054,7 +1234,7 @@ export class PersonaSession {
   async setInputMode(mode: 'hands_free' | 'push_to_talk'): Promise<void> {
     if (this.mode === mode) return;
     this.mode = mode;
-    this.pttHeld = false;
+    this.setHeld(false);
     // Commits an active hold first, then tells the server (never rejects; failures are events).
     // A provider-hosted brain has no server turn gate: the mode applies locally.
     const hosted = this.hosted();
@@ -1085,7 +1265,7 @@ export class PersonaSession {
     if (this.hosted()) {
       // Only the microphone is gated: there is no turn to buffer, commit or send.
       if (pressed && this.speaking) this.adapter?.interrupt();
-      this.pttHeld = pressed;
+      this.setHeld(pressed);
       void this.adapter?.setMicMuted(this.muted());
       return true;
     }
@@ -1100,7 +1280,7 @@ export class PersonaSession {
       this.awaitingAudio = undefined;
       this.turns.press();
     }
-    this.pttHeld = pressed;
+    this.setHeld(pressed);
     void this.adapter?.setMicMuted(this.muted());
     if (!pressed) {
       this.turns.release();
@@ -1115,7 +1295,7 @@ export class PersonaSession {
    */
   cancelTalk(): boolean {
     const held = this.pttHeld;
-    this.pttHeld = false;
+    this.setHeld(false);
     if (held) void this.adapter?.setMicMuted(this.muted());
     return this.hosted() ? held : this.turns.discard();
   }
@@ -1129,6 +1309,8 @@ export class PersonaSession {
   /** Enable or disable the microphone. */
   async setMicEnabled(enabled: boolean): Promise<void> {
     this.micEnabled = enabled;
+    if (!enabled) this.quiet.userSpeaking(false);
+    this.says.wake();
     await this.adapter?.setMicMuted(this.muted());
   }
   /**
@@ -1178,6 +1360,16 @@ export class PersonaSession {
   /** Interrupt avatar speech. */
   interrupt(): void {
     this.adapter?.interrupt();
+  }
+  /**
+   * Have the avatar say exactly these words; the LLM is not asked, but knows them afterwards.
+   * They are spoken once nobody else is speaking, in the order of the calls. Call `interrupt()`
+   * first to cut the avatar off. Resolves true once the provider took them, and false when the
+   * call ended first or the provider refused them (also reported as an `error` event). Rejects
+   * with `say_empty` or `say_too_long` (above 1,000 characters).
+   */
+  async say(text: string): Promise<boolean> {
+    return this.says.add(sayText(text));
   }
   /** Resume playback after a browser gesture. */
   async resumeAudio(): Promise<void> {

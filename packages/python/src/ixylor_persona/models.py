@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field, SkipValidation, field_serializer
 
@@ -39,6 +39,9 @@ class TranscriptTurn:
     it: Anam ``timestamp``, ``speaking_duration_seconds``, ``was_interrupted``; Tavus
     ``timestamp``, ``seconds_from_start``, ``duration``, ``inference_id``. Never part of
     the brain history."""
+    said_by: Literal["server", "browser"] | None = None
+    """Set when the application had the avatar say these words: through ``PersonaServer.say``, or
+    in the browser, whose claim is untrusted (``source`` is then ``client``)."""
     _delivery_id: str | None = field(default=None, repr=False, compare=False)
 
 
@@ -77,6 +80,16 @@ class PendingCommit:
 
 
 @dataclass
+class PendingLine:
+    """Words from ``PersonaServer.say`` that the browser has not reported as spoken yet."""
+
+    id: str
+    text: str
+    while_idle: bool = False
+    """Asked for while the call was idle: pointless once the person is back."""
+
+
+@dataclass
 class Session:
     """SDK-owned conversation state."""
 
@@ -101,6 +114,13 @@ class Session:
     """Current input mode; starts from persona ``input.mode`` and is changed by ``/turn``."""
     ptt_commits: list[PendingCommit] = field(default_factory=list)
     """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
+
+    lines: list[PendingLine] = field(default_factory=list)
+    """What the application wants the avatar to say next, oldest first."""
+    idle_at: datetime | None = None
+    """When the present silence was reported as idle; ``None`` while the call is not idle."""
+    idle_quiet_seconds: float = 0
+    """How long the call had been quiet at ``idle_at``."""
 
     auth: dict[str, object] | None = field(default=None, repr=False)
     manual_switches: int = 0
@@ -256,4 +276,24 @@ class BrainContext:
 
 
 BrainChunk = str
-SessionEvent = Literal["started", "failover", "ended", "error", "orphan_ended"]
+
+
+class SessionEvent(str):
+    """Name of a lifecycle event, as a plain string with details about it.
+
+    ``started``, ``failover``, ``idle``, ``active``, ``ended``, ``error`` or ``orphan_ended``.
+    """
+
+    reason: str | None
+    """``ended`` only: why, for example ``idle_timeout``, ``deadline`` or ``heartbeat_lost``."""
+    ends_in_seconds: float | None
+    """``idle`` only: silence left before the call is ended, ``None`` when it will not be."""
+
+    def __new__(
+        cls, name: str, *, reason: str | None = None, ends_in_seconds: float | None = None
+    ) -> Self:
+        """Name an event; the details are optional."""
+        event = super().__new__(cls, name)
+        event.reason = reason
+        event.ends_in_seconds = ends_in_seconds
+        return event

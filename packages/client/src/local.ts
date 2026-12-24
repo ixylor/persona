@@ -105,10 +105,17 @@ class LocalAdapter implements ClientAdapter {
     const text = this.input.value.trim();
     if (!text) return;
     this.input.value = '';
-    this.say(`user-${++this.turns}`, 'user', text, true);
+    this.show(`user-${++this.turns}`, 'user', text, true);
     if (answer) void this.ask(text);
   }
-  private say(
+  /** Say the words of the application, in one piece. */
+  say(text: string): void {
+    this.answer?.abort();
+    this.events.emit('speaking', { role: 'assistant', speaking: true });
+    this.show(`assistant-${++this.turns}`, 'assistant', text, true);
+    this.events.emit('speaking', { role: 'assistant', speaking: false });
+  }
+  private show(
     id: string,
     role: 'user' | 'assistant',
     text: string,
@@ -136,11 +143,11 @@ class LocalAdapter implements ClientAdapter {
       for await (const piece of answerPieces(response.body)) {
         if (!said) this.events.emit('speaking', { role: 'assistant', speaking: true });
         said += piece;
-        this.say(id, 'assistant', said, false);
+        this.show(id, 'assistant', said, false);
       }
-      if (said) this.say(id, 'assistant', said, true);
+      if (said) this.show(id, 'assistant', said, true);
     } catch (cause) {
-      if (said) this.say(id, 'assistant', said, true, true);
+      if (said) this.show(id, 'assistant', said, true, true);
       if (!abort.signal.aborted)
         this.events.emit('failure', {
           provider: this.provider,

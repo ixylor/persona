@@ -354,4 +354,9 @@ export class AnamAdapter implements ClientAdapter {
       throw new PersonaError('anam_channel_closed', 'Anam data channel is not open', 'anam');
     this.client.sendUserMessage(text);
   }
+  /** Speak text without the LLM (Anam `talk`, one request to its engine). */
+  async say(text: string): Promise<void> {
+    if (!this.client) throw new Error('Anam client is not started');
+    await this.client.talk(text);
+  }
 }

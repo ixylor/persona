@@ -1,0 +1,36 @@
+{
+  "description": "Body of ``POST /sessions/{sid}/say``: what the browser had the avatar say.",
+  "properties": {
+    "id": {
+      "description": "Id of a line from the heartbeat, or a new one made by the browser.",
+      "pattern": "^[a-z0-9]{1,64}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "ok": {
+      "default": true,
+      "description": "False when the avatar could not say the line.",
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "text": {
+      "anyOf": [
+        {
+          "maxLength": 4000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The words, for a line of the browser's own.",
+      "title": "Text"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "_Said",
+  "type": "object"
+}

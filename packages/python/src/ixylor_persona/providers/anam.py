@@ -148,7 +148,10 @@ class AnamAdapter:
         end = (
             cfg.voice_detection.silence_before_session_end_seconds if cfg.voice_detection else None
         )
-        detection["silenceBeforeSessionEndSeconds"] = end if end is not None else 180
+        # With idle detection the SDK times the silence: Anam's own limit would end the call first.
+        detection["silenceBeforeSessionEndSeconds"] = (
+            end if end is not None else 0 if persona.idle else 180
+        )
         body["voiceDetectionOptions"] = detection
         if hosted and cfg.persona_id:
             body = {

@@ -13,6 +13,7 @@ from .config import (
     AnamConfig,
     BrainMode,
     CameraMode,
+    IdleConfig,
     Persona,
     ProviderName,
     TavusConfig,
@@ -65,6 +66,10 @@ def _reject_pal_overrides(config: TavusConfig) -> None:
         )
 
 
+class IdleSettings(_PublicSettings, IdleConfig):
+    """Idle detection times with SDK-typed validation errors."""
+
+
 class TavusVoice(_PublicSettings, TavusTTS):
     """Tavus voice settings with SDK-typed validation errors."""
 
@@ -85,6 +90,7 @@ def build_persona(
     camera: CameraMode | None = None,
     language: str | None = None,
     language_instruction: str | None = None,
+    idle: bool | IdleConfig = False,
 ) -> Persona:
     """Build a validated persona for a customer-owned session endpoint.
 
@@ -124,6 +130,9 @@ def build_persona(
         language_instruction (str | None): Replaces the text the SDK adds to the prompt for
             language. "" adds nothing and speaks the greeting exactly as written. Defaults to
             None (the SDK's own text). Example: "Speak informal Mexican Spanish."
+        idle (bool | IdleSettings): Report a call nobody speaks in, and end it if the silence
+            goes on. True means after 180 seconds, and 120 seconds more. Defaults to False.
+            Example: IdleSettings(after_seconds=60, end_after_seconds=None) only reports.
 
     Returns:
         Persona: Validated configuration for this session.
@@ -141,6 +150,7 @@ def build_persona(
                 "language": language,
                 "language_instruction": language_instruction,
                 "max_session_seconds": max_session_seconds,
+                "idle": idle.model_dump() if isinstance(idle, IdleConfig) else idle,
                 "failover": {"order": providers},
                 "input": {
                     "mode": input_mode,

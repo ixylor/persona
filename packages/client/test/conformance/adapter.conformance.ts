@@ -69,6 +69,8 @@ export interface AdapterFixture {
   verifyControls(): void;
   /** Throws unless the provider received exactly these user messages, in order. */
   verifyUserMessages(texts: string[]): void;
+  /** Throws unless the provider was asked to speak exactly this text, and nothing else. */
+  verifySaid(text: string): void;
 }
 
 /** Create DOM media elements with observable frame callback cancellation. */
@@ -203,6 +205,17 @@ export function adapterConformance(name: string, make: () => AdapterFixture): vo
       await starting;
       await fixture.adapter.sendUserMessage('hello there how are you');
       fixture.verifyUserMessages(['hello there how are you']);
+    });
+    it('has the avatar speak given words without a user message', async () => {
+      const starting = fixture.adapter.start(fixture.credentials, fixture.context);
+      if (fixture.manualFrame)
+        for (let step = 0; step < 10 && fixture.listenerCount() === 0; step++)
+          await Promise.resolve();
+      fixture.firstFrame();
+      await starting;
+      await fixture.adapter.say?.('Are you still there?');
+      fixture.verifySaid('Are you still there?');
+      fixture.verifyUserMessages([]);
     });
   });
 }

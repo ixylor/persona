@@ -15,6 +15,7 @@ import yaml
 from pydantic import (
     AliasChoices,
     BaseModel,
+    ConfigDict,
     Field,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
@@ -105,6 +106,17 @@ class _BrainConfig(BaseModel):
         ):
             raise ValueError("brain.order requires unique names matching [a-z0-9_-]{1,64}")
         return value
+
+
+class IdleConfig(BaseModel):
+    """When a call nobody speaks in is reported as idle, and when it is ended."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    after_seconds: float = Field(default=180, ge=10, le=_MAX_SESSION_SECONDS)
+    """Silence before the application hears ``idle``."""
+    end_after_seconds: float | None = Field(default=120, ge=10, le=_MAX_SESSION_SECONDS)
+    """Further silence before the call is ended. ``None`` never ends it."""
 
 
 class VoiceSource(BaseModel):
@@ -231,7 +243,14 @@ class Persona(BaseModel):
     input: InputConfig = Field(default_factory=InputConfig)
     providers: Providers
     max_session_seconds: int = Field(default=900, ge=30, le=_MAX_SESSION_SECONDS)
+    idle: IdleConfig | None = None
+    """Idle detection. ``None`` (default) is off, ``True`` switches it on with its defaults."""
     metadata: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("idle", mode="before")
+    @classmethod
+    def _idle_switch(cls, value: object) -> object:
+        return {} if value is True else None if value is False else value
 
     @field_validator("language", mode="before")
     @classmethod

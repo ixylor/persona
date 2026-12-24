@@ -26,6 +26,7 @@ import {
   type TranscriptEvent,
   type SessionEvents,
   type MediaPermissions,
+  type IdleEvent,
   type InputMode,
   type ProviderName,
   type TurnEvent,
@@ -96,10 +97,12 @@ interface ContextValue {
   ) => Promise<void>;
   end: () => Promise<void>;
   switchProvider: (target?: Provider) => Promise<void>;
+  say: (text: string) => Promise<boolean>;
   onStateChange: (listener: Listener<SessionState>) => () => void;
   onTranscript: (listener: Listener<TranscriptEvent>) => () => void;
   onFailover: (listener: Listener<Failover>) => () => void;
   onSpeaking: (listener: Listener<Speaking>) => () => void;
+  onIdle: (listener: Listener<IdleEvent>) => () => void;
   onError: (listener: Listener<PersonaError>) => () => void;
 }
 const Context = createContext<ContextValue | null>(null);
@@ -181,6 +184,7 @@ export function PersonaProvider({
     transcript: new Set<Listener<TranscriptEvent>>(),
     failover: new Set<Listener<Failover>>(),
     speaking: new Set<Listener<Speaking>>(),
+    idle: new Set<Listener<IdleEvent>>(),
     error: new Set<Listener<PersonaError>>(),
   });
   /** Last state reported to `onStateChange` listeners: each change is reported once. */
@@ -261,6 +265,10 @@ export function PersonaProvider({
           if (!isCurrent(next)) return;
           if (value.role === 'assistant') setSpeaking(value.speaking);
           listeners.current.speaking.forEach((fn) => callObserver(fn, value));
+        });
+        next.on('idle', (value) => {
+          if (!isCurrent(next)) return;
+          listeners.current.idle.forEach((fn) => callObserver(fn, value));
         });
         next.on('failover', (value) => {
           if (!isCurrent(next)) return;
@@ -346,6 +354,7 @@ export function PersonaProvider({
   const switchProvider = useCallback(async (target?: Provider) => {
     await current.current?.switchProvider(target);
   }, []);
+  const say = useCallback(async (text: string) => (await current.current?.say(text)) ?? false, []);
   useEffect(
     () => () => {
       connecting.current?.abort();
@@ -380,10 +389,12 @@ export function PersonaProvider({
     connect,
     end,
     switchProvider,
+    say,
     onStateChange: (fn) => subscribe(listeners.current.state, fn),
     onTranscript: (fn) => subscribe(listeners.current.transcript, fn),
     onFailover: (fn) => subscribe(listeners.current.failover, fn),
     onSpeaking: (fn) => subscribe(listeners.current.speaking, fn),
+    onIdle: (fn) => subscribe(listeners.current.idle, fn),
     onError: (fn) => subscribe(listeners.current.error, fn),
   };
   return <Context.Provider value={value}>{children}</Context.Provider>;
@@ -406,10 +417,12 @@ export function usePersonaSession() {
     connect,
     end,
     switchProvider,
+    say,
     onStateChange,
     onTranscript,
     onFailover,
     onSpeaking,
+    onIdle,
     onError,
   } = useValue();
   /** Prepare the microphone before fetching a grant in a custom UI. */
@@ -446,10 +459,14 @@ export function usePersonaSession() {
     connect,
     end,
     switchProvider,
+    /** Have the avatar say exactly these words; false when no call is running or it could not. */
+    say,
     onStateChange,
     onTranscript,
     onFailover,
     onSpeaking,
+    /** Nobody has spoken for a while, somebody did again, or the call was ended for it. */
+    onIdle,
     onError,
   };
 }
@@ -745,6 +762,7 @@ export function PersonaRoom({
   onFailover,
   onStateChange,
   onSpeaking,
+  onIdle,
   onInterrupt,
   className = '',
   labels = {},
@@ -764,6 +782,8 @@ export function PersonaRoom({
   onFailover?: (event: Failover) => void;
   onStateChange?: (state: SessionState) => void;
   onSpeaking?: (event: Speaking) => void;
+  /** Idle detection, when the persona has it switched on; use it with the hook's `say`. */
+  onIdle?: (event: IdleEvent) => void;
   onInterrupt?: () => void;
   className?: string;
   labels?: Record<string, string>;
@@ -841,6 +861,11 @@ export function PersonaRoom({
   useEffect(() => room.onFailover((value) => onFailover?.(value)), [room, onFailover]);
   useEffect(() => room.onStateChange((value) => onStateChange?.(value)), [room, onStateChange]);
   useEffect(() => room.onSpeaking((value) => onSpeaking?.(value)), [room, onSpeaking]);
+  useEffect(() => room.onIdle((value) => onIdle?.(value)), [room, onIdle]);
+  /** Latest idle event, tagged with its session so a new session starts with none. */
+  const [quiet, setQuiet] = useState<{ from: PersonaSession; event: IdleEvent } | null>(null);
+  const idle = quiet && quiet.from === session ? quiet.event : undefined;
+  useEffect(() => session?.on('idle', (event) => setQuiet({ from: session, event })), [session]);
   useEffect(() => room.onError((value) => onError?.(value)), [room, onError]);
   useEffect(() => {
     if (!startedAt || state === 'ended' || state === 'idle') return;
@@ -1062,6 +1087,9 @@ export function PersonaRoom({
             {state === 'ended' && (
               <>
                 <h2>Session ended</h2>
+                {idle?.state === 'ended' && (
+                  <p>{labels.idleEnded ?? 'The call ended because nobody was speaking.'}</p>
+                )}
                 <p>
                   Duration: {Math.floor(((endedAt ?? startedAt ?? 0) - (startedAt ?? 0)) / 1000)}s ·
                   Providers: {usedProviders.map(name).join(', ')}
@@ -1164,6 +1192,11 @@ export function PersonaRoom({
           </div>
         )}
         {localError && <p role="alert">{localError}</p>}
+        {idle?.state === 'idle' && idle.ends_in_seconds !== null && !prejoin && (
+          <p className="psdk-caption" role="status">
+            {labels.idle ?? 'Are you still there? The call ends soon if nobody speaks.'}
+          </p>
+        )}
         {['live', 'failing_over', 'needs_user_gesture'].includes(state) && (
           <div className="psdk-controls">
             <button
