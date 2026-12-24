@@ -454,6 +454,8 @@ class BrainRuns:
     def turn_committed(self, sid: str, turn_id: str) -> None:
         """Remember that this turn is over, see :meth:`hold_started`."""
         self._commits.setdefault(sid, deque(maxlen=8)).append(turn_id)
+        # Committed again, e.g. after the hold that overtook it was cancelled: answer it.
+        self._overtaken[sid] = self._overtaken.get(sid, frozenset()) - {turn_id}
 
     def hold_started(self, sid: str, turn_id: str, seq: int | None = None) -> None:
         """The user began a new hold: no late request may get an earlier answer any more."""

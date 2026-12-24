@@ -694,3 +694,106 @@ async def test_a_manual_switch_leaves_time_for_the_old_provider_to_stop() -> Non
         assert answer.status_code == 409
         assert "deadline_reached" in answer.text
         assert session.attempts[0].stop_state == "none"
+
+
+async def test_shutdown_asks_every_call_to_stop_at_once(monkeypatch) -> None:
+    server, anam, tavus = _two_providers(max_concurrent_sessions=20)
+    monkeypatch.setattr(server, "_shutdown_timeout_seconds", 0.3)
+
+    async def hang(_provider_id: str) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(anam, "stop", hang)
+    async with server.lifespan(FastAPI()):
+        for _ in range(server._cleanup_concurrency):
+            await server.create_session(_persona())
+        only_tavus = build_persona(
+            prompt="p", providers=["tavus"], tavus=TavusSettings(face_id="f")
+        )
+        await server.create_session(only_tavus)
+    assert len(tavus.stopped) == 1
+
+
+async def test_the_watchdog_ends_a_call_whose_end_was_never_stored(monkeypatch) -> None:
+    events = []
+
+    async def on_event(_sid: str, event: str) -> None:
+        events.append(event)
+
+    server, _, tavus = _two_providers(on_session_event=on_event)
+    get = server.store.get
+
+    async def detached(sid: str):
+        return deepcopy(await get(sid))
+
+    async def broken(_session) -> None:
+        raise OSError("down")
+
+    async def unreachable(_provider_id: str) -> None:
+        raise OSError("down")
+
+    async def write(session) -> None:
+        server.store._sessions[session.id] = deepcopy(session)
+
+    async with server.lifespan(FastAPI()):
+        grant = await server.create_session(_persona())
+        await _on_second_provider(server, grant.session_id)
+        monkeypatch.setattr(server.store, "get", detached)
+        monkeypatch.setattr(server.store, "update", broken)
+        stop = tavus.stop
+        monkeypatch.setattr(tavus, "stop", unreachable)
+        monkeypatch.setattr(server, "_stop_retry_delays", (0.0,))
+        with pytest.raises(OSError, match="down"):
+            await server.end_session(grant.session_id)
+        monkeypatch.setattr(server.store, "update", write)
+        monkeypatch.setattr(tavus, "stop", stop)
+        await server._sweep_session(grant.session_id)
+        await server._hooks.idle()
+        session = await get(grant.session_id)
+        assert session
+        assert session.status == "ended"
+        assert "live-tavus" in tavus.stopped
+    assert events.count("ended") == 1
+
+
+@pytest.mark.parametrize("again", ["t1", "t2"])
+async def test_the_newest_commit_of_the_same_words_is_answered(again: str, monkeypatch) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_brain", _says("Answer"))
+    async with client(app) as http:
+        grant = await create(http)
+        sid = str(grant["session_id"])
+        commit = {"action": "commit", "turn_id": "t1", "text_sha256": ptt_text_hash("Yes")}
+        await _turn(http, grant, {"action": "mode", "mode": "push_to_talk"})
+        await _turn(http, grant, {"action": "hold", "turn_id": "t1", "seq": 1})
+        await _turn(http, grant, commit)
+        await _turn(http, grant, {"action": "hold", "turn_id": "t2", "seq": 2})
+        # Either a second "Yes", or the second hold is cancelled and the first turn sent again.
+        await _turn(http, grant, {**commit, "turn_id": again})
+        answer = await http.post(BRAIN, json=brain_body(sid, "Yes"), headers=AUTH)
+        assert "Answer" in answer.text
+
+
+async def test_a_switch_that_runs_out_of_time_midway_says_so() -> None:
+    server, *_ = _two_providers()
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http:
+        grant = await server.create_session(_persona())
+        stop_current = server._stop_current
+
+        async def slow(session, reason: str) -> None:
+            await stop_current(session, reason)
+            session.deadline_at = utcnow() + timedelta(seconds=5)
+
+        server._stop_current = slow  # type: ignore[method-assign]
+        answer = await http.post(
+            f"/persona/sessions/{grant.session_id}/failover",
+            headers={"Authorization": f"Bearer {grant.client_token}"},
+            json={"from_provider": "anam", "reason": "manual"},
+        )
+        assert answer.status_code == 409
+        assert "switch_out_of_time" in answer.text
+        session = await server.store.get(grant.session_id)
+        assert session
+        assert session.status == "ended"

@@ -920,6 +920,36 @@ describe('PersonaClient', () => {
       0,
     );
   });
+  it('ends normally when time runs out in the middle of a manual switch', async () => {
+    fetcher = vi.fn((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        url.endsWith('/failover')
+          ? ({
+              ok: false,
+              status: 409,
+              json: () => Promise.resolve({ detail: { error: 'switch_out_of_time' } }),
+            } as Response)
+          : response(
+              url.endsWith('/sessions')
+                ? anam
+                : url.endsWith('/turn')
+                  ? turnAnswer(init)
+                  : undefined,
+            ),
+      ),
+    );
+    const { client: instance } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const codes: string[] = [];
+    session.on('error', (error) => {
+      codes.push(error.code);
+    });
+    await session.switchProvider();
+    await vi.waitFor(() => {
+      expect(session.getState()).toBe('ended');
+    });
+    expect(codes).toEqual([]);
+  });
   it('ends normally when the server refuses failover because session time is used up', async () => {
     fetcher = vi.fn((url: string, init?: RequestInit) =>
       Promise.resolve(

@@ -961,7 +961,11 @@ export class PersonaSession {
         this.events.emit('error', error);
         throw error;
       }
-      if (error instanceof PersonaError && error.code === 'deadline_reached' && !this.isEnded()) {
+      if (
+        error instanceof PersonaError &&
+        (error.code === 'deadline_reached' || error.code === 'switch_out_of_time') &&
+        !this.isEnded()
+      ) {
         // The session's time is used up: end normally instead of reporting a failure.
         this.endReason = 'max_session';
         void this.end();

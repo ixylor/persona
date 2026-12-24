@@ -1120,6 +1120,12 @@ class PersonaServer:
                     except SessionStartError as exc:
                         if exc.code in ("providers_failed", "session_store_unavailable"):
                             await self._persist_ended_start(session, notify=True)
+                        if manual and isinstance(exc, _DeadlineReachedError):
+                            # Unlike the refusal above, the old provider is already stopped.
+                            await self._persist_ended_start(session, notify=True)
+                            raise HTTPException(
+                                409, detail={"error": "switch_out_of_time"}
+                            ) from None
                         raise HTTPException(exc.http_status, detail=exc.to_dict()) from None
                     except asyncio.CancelledError:
                         await self._persist_ended_start(session, notify=True)
@@ -1427,7 +1433,7 @@ class PersonaServer:
         match = next(
             (
                 c
-                for c in session.ptt_commits
+                for c in reversed(session.ptt_commits)  # the newest, if the same words came twice
                 if c.expires_at > now
                 # A custom store may not keep the key; switching providers clears commits anyway.
                 and getattr(c, "attempt_key", None) in (None, key)
@@ -2042,7 +2048,7 @@ class PersonaServer:
         await _together(settle(attempt) for attempt in session.attempts)
         self._refresh_cleanup(session)
         await self.store.update(session)
-        if session.id in self._unreported_ends:  # the store works again
+        if session.status == "ended" and session.id in self._unreported_ends:  # stored at last
             self._unreported_ends.discard(session.id)
             self._notify(session.id, "ended")
         return "pending" if session.needs_cleanup else "confirmed"
@@ -2165,7 +2171,10 @@ class PersonaServer:
             if current is None:
                 return
             now = self._clock()
-            if current.status == "starting":
+            if sid in self._unreported_ends and current.status != "ended":
+                # Its end could not be stored, so for the store it still runs.
+                reason = "end_retried"
+            elif current.status == "starting":
                 # The creator holds this lock for the whole start, so a record still starting
                 # here has no live creator (cancelled or crashed): end it and clean up.
                 if (now - current.created_at).total_seconds() > _START_EXPIRY_SECONDS:
@@ -2355,7 +2364,8 @@ class PersonaServer:
             except Exception as exc:  # noqa: BLE001 - keep draining the others
                 self._log_failure("shutdown.session.failed", exc, session_id=session.id)
 
-        await self._bounded(await self.store.list_active(), end_one)
+        # All at once: there is no time to wait for a provider that cannot be reached.
+        await asyncio.gather(*(end_one(session) for session in await self.store.list_active()))
 
     async def _shutdown(self) -> None:
         # A verification holds its session's lock while it waits for Anam; the drain needs it.

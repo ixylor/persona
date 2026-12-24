@@ -448,6 +448,7 @@ Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while 
 | `tavus_combination_invalid`, `tavus_pal_invalid` | 422 | Tavus rejected the strict face/PAL probe or SDK PAL settings. |
 | `brain_unavailable` | 422 or 503 | SDK brain configuration is invalid (422) or the strict probe failed (503). |
 | `deadline_reached` | 409 | The remaining allowance is too short for another start. |
+| `switch_out_of_time` | 409 | Time ran out during a manual switch, after the old provider was stopped. The session has ended. |
 | `budget_exceeded`, `user_session_limit` | 429 | The deployment or user already has its allowed active sessions. |
 | `providers_failed` | 502 | Every eligible start attempt failed. |
 | `preflight_unavailable` | 503 | Primary lookup timed out, was rate limited (429) or hit a provider server error (5xx). The same failure on a fallback produces a validation warning and removes that provider for this session. Rejected keys and IDs are never treated this way. |
