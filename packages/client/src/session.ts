@@ -54,8 +54,8 @@ export interface SessionEvents {
   /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
   end: EndResult;
 }
-/** A provider start needs this much time left; the server refuses a later switch and ends the call. */
-const MIN_SWITCH_MS = 15_000;
+/** A manual switch needs this much time left; the server refuses a later one. */
+const MIN_SWITCH_MS = 30_000;
 /**
  * Refusals the server sends before it stops the current provider, so the call can go on. After
  * any other failure the provider may already be stopped.
@@ -80,6 +80,7 @@ export class PersonaSession {
   private queue: Promise<void> = Promise.resolve();
   private ended = false;
   private connecting?: Promise<void>;
+  private holds = 0;
   private holdUnsupported = false;
   private sessionDeadline?: ReturnType<typeof setTimeout>;
   /** When the session's time is used up, on this browser's clock. */
@@ -277,7 +278,12 @@ export class PersonaSession {
   private announceHold(turnId: string): void {
     if (this.holdUnsupported || this.hosted()) return;
     this.api
-      .turn(this.grant.session_id, { action: 'hold', turn_id: turnId }, undefined, this.clientToken)
+      .turn(
+        this.grant.session_id,
+        { action: 'hold', turn_id: turnId, seq: ++this.holds },
+        undefined,
+        this.clientToken,
+      )
       .catch((cause: unknown) => {
         if (cause instanceof PersonaError && cause.status === 422) this.holdUnsupported = true;
       });

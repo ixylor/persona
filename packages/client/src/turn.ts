@@ -35,7 +35,7 @@ export type TurnRequest =
   | { action: 'mode'; mode: InputMode }
   | { action: 'commit'; turn_id: string; text_sha256: string }
   | { action: 'cancel'; turn_id: string }
-  | { action: 'hold'; turn_id: string };
+  | { action: 'hold'; turn_id: string; seq: number };
 /** Collaborators of the turn controller; injected so tests need no network or real timers. */
 export interface TurnDeps {
   clock: Clock;

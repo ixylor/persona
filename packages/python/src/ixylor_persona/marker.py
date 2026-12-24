@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left
 
 _SID = r"ps_[a-f0-9]{26}"
 _KEY = r"[a-f0-9]{12}"
 _MARKER = re.compile(rf"\[\[psdk:({_SID})(?:\.({_KEY}))?\]\]")
 _PERCEPTION_OPEN = re.compile(r"<(user_[\w-]+|camera_timeline)>")
+_PERCEPTION_CLOSE = re.compile(r"</(user_[\w-]+|camera_timeline)>")
 _TURN_SPACE = re.compile(
     r"[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
 )
@@ -55,19 +57,20 @@ def strip_marker(content: str) -> str:
 
 def _split_perception(content: str) -> tuple[str, list[tuple[str, str]]]:
     """Return the text outside perception blocks, and the blocks, in linear time."""
+    closings: dict[str, list[int]] = {}
+    for closing in _PERCEPTION_CLOSE.finditer(content):
+        closings.setdefault(closing[1], []).append(closing.start())
     spoken: list[str] = []
     blocks: list[tuple[str, str]] = []
-    unclosed: set[str] = set()
     position = searched = 0
     while (opening := _PERCEPTION_OPEN.search(content, searched)) is not None:
         name = opening[1]
         searched = opening.end()
-        if name in unclosed:
-            continue
-        end = content.find(f"</{name}>", searched)
-        if end < 0:
-            unclosed.add(name)
-            continue
+        ends = closings.get(name, [])
+        following = bisect_left(ends, searched)
+        if following == len(ends):
+            continue  # never closed
+        end = ends[following]
         spoken.append(content[position : opening.start()])
         blocks.append((name, content[searched:end]))
         position = searched = end + len(name) + 3

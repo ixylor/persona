@@ -113,6 +113,9 @@ class _TurnHold(BaseModel):
         pattern=r"^[A-Za-z0-9_-]{1,64}$",
         description="The user began this turn; earlier answers are not for what is heard now.",
     )
+    seq: int | None = Field(
+        default=None, ge=0, description="Counts the holds, so a delayed one is recognised."
+    )
 
 
 class _TurnRequest(RootModel[_TurnMode | _TurnCommit | _TurnCancel | _TurnHold]):

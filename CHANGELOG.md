@@ -16,6 +16,7 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 - **Fixed:** a very short push-to-talk answer such as "Yes" could be lost when its text arrived late.
 - Anam's `**Inaudible**` marks are removed from what the user said. In hands-free mode a turn that holds nothing else still reaches your brain, so it can ask the user to repeat.
 - **Fixed:** an answer cut off while your brain ignores or hides the cancellation is stored as interrupted, also when the call ends or switches provider. A finished answer is no longer lost when the user speaks while it is being saved.
+- In push to talk, a turn whose request arrives after the user began to speak again is recorded but not answered.
 - A callback that ignores its cancellation no longer blocks later callbacks or shutdown.
 - Shutdown waits up to 5 seconds for callbacks and logs `hook.abandoned` with the number it had to drop.
 
@@ -28,7 +29,7 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 ### Reliability
 
 - **Fixed:** when a provider cannot be reached, ending the call no longer delays stopping the other one. Before, the running call could go on and cost money.
-- "Switch provider" that the server refuses for lack of time leaves the call running.
+- "Switch provider" in the last 30 seconds is refused and leaves the call running.
 - `on_session_event` reports `ended` once the session store works again, if it failed when the call ended.
 - **Fixed:** Tavus calls connect again without a chosen camera (broken in 0.4.2).
 - A user can start again right after a very short or cancelled Anam call when `max_sessions_per_user` is set.
@@ -39,7 +40,6 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 - Push to talk: a provider that drops a request and repeats it gets the answer, once, instead of silence.
 - Shutdown cancels all answers together, so slow ones do not keep provider calls from being stopped.
 - Ending a call stops the provider even when the session store fails.
-- "Switch provider" in the last 15 seconds is refused instead of ending the call.
 
 ### Control over running calls
 

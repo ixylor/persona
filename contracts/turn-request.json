@@ -58,6 +58,20 @@
           "title": "Action",
           "type": "string"
         },
+        "seq": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Counts the holds, so a delayed one is recognised.",
+          "title": "Seq"
+        },
         "turn_id": {
           "description": "The user began this turn; earlier answers are not for what is heard now.",
           "pattern": "^[A-Za-z0-9_-]{1,64}$",

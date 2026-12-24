@@ -447,3 +447,250 @@ def test_the_published_contract_and_logs_cover_the_new_fields() -> None:
     _TurnRequest.model_validate({"action": "hold", "turn_id": "t1"})
     assert "count" in _SAFE_EXTRAS
     assert json.dumps(_TurnRequest.model_json_schema()).count('"hold"')
+
+
+async def test_a_failing_store_never_keeps_calls_running_at_shutdown(monkeypatch) -> None:
+    server, _, tavus = _two_providers(max_concurrent_sessions=3)
+    monkeypatch.setattr("ixylor_persona.brain._FINALIZE_TIMEOUT_SECONDS", 0.05)
+    generation_like = asyncio.Event()
+
+    async def broken(_sid: str, _turn) -> None:
+        raise OSError("down")
+
+    async def stubborn(_ctx: BrainContext) -> AsyncIterator[str]:
+        yield "Partly"
+        while not generation_like.is_set():
+            try:
+                await generation_like.wait()
+            except asyncio.CancelledError:
+                continue
+
+    monkeypatch.setattr(server, "_brain", stubborn)
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http:
+        grant = await server.create_session(_persona())
+        await _on_second_provider(server, grant.session_id)
+        request = asyncio.create_task(
+            http.post(BRAIN, json=brain_body(grant.session_id, "One"), headers=AUTH)
+        )
+        await asyncio.sleep(0.05)
+        monkeypatch.setattr(server.store, "append_turn", broken)
+        await server._runs.cancel_all(0.05)
+        generation_like.set()
+        await request
+    assert "live-tavus" in tavus.stopped
+
+
+async def test_a_call_with_two_unopened_attempts_counts_for_its_user() -> None:
+    server, *_ = _two_providers(max_sessions_per_user=1, max_concurrent_sessions=9)
+    async with server.lifespan(FastAPI()):
+        grant = await server.create_session(_persona(), user_id="u1")
+        session = await server.store.get(grant.session_id)
+        assert session
+        session.attempts[0].provider_session_id = None
+        session.attempts.append(deepcopy(session.attempts[0]))
+        await server.end_session(grant.session_id)
+        with pytest.raises(SessionStartError):
+            await server.create_session(_persona(), user_id="u1")
+
+
+async def test_ended_is_reported_when_the_watchdog_finishes_the_cleanup(monkeypatch) -> None:
+    events = []
+
+    async def on_event(_sid: str, event: str) -> None:
+        events.append(event)
+
+    server, *_ = _two_providers(on_session_event=on_event)
+    async with server.lifespan(FastAPI()):
+        grant = await server.create_session(_persona())
+        update = server.store.update
+
+        async def broken(_session) -> None:
+            raise OSError("down")
+
+        monkeypatch.setattr(server.store, "update", broken)
+        for _ in range(2):  # still failing: nobody is told yet
+            with pytest.raises(OSError, match="down"):
+                await server.end_session(grant.session_id)
+        await server._hooks.idle()
+        assert "ended" not in events
+        monkeypatch.setattr(server.store, "update", update)
+        session = await server.store.get(grant.session_id)
+        assert session
+        await server._settle_stops(session)
+        await server._hooks.idle()
+    assert events.count("ended") == 1
+
+
+async def test_a_turn_overtaken_by_a_new_hold_is_recorded_but_not_answered(monkeypatch) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_brain", _says("Answer"))
+    async with client(app) as http:
+        grant = await create(http)
+        sid = str(grant["session_id"])
+        await _turn(http, grant, {"action": "mode", "mode": "push_to_talk"})
+        for turn_id, text in (("t1", "First"), ("t2", "Second")):
+            await _turn(http, grant, {"action": "hold", "turn_id": turn_id, "seq": int(turn_id[1])})
+            if turn_id == "t2":
+                late = await http.post(BRAIN, json=brain_body(sid, "First"), headers=AUTH)
+                assert "Answer" not in late.text
+            await _turn(
+                http,
+                grant,
+                {"action": "commit", "turn_id": turn_id, "text_sha256": ptt_text_hash(text)},
+            )
+        answer = await http.post(BRAIN, json=brain_body(sid, "Second"), headers=AUTH)
+        assert "Answer" in answer.text
+        session = await server.store.get(sid)
+        assert session
+        assert [t.text for t in session.history] == ["First", "Second", "Answer"]
+
+
+async def test_an_announcement_overtaken_by_a_newer_one_changes_nothing(monkeypatch) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_brain", _says("My answer"))
+    async with client(app) as http:
+        grant = await create(http)
+        sid = str(grant["session_id"])
+        await _turn(http, grant, {"action": "mode", "mode": "push_to_talk"})
+        await _turn(http, grant, {"action": "hold", "turn_id": "t2", "seq": 2})
+        await _turn(
+            http,
+            grant,
+            {"action": "commit", "turn_id": "t2", "text_sha256": ptt_text_hash("Question")},
+        )
+        await http.post(BRAIN, json=brain_body(sid, "Question"), headers=AUTH)
+        await _turn(http, grant, {"action": "hold", "turn_id": "cancelled", "seq": 1})
+        again = await http.post(BRAIN, json=brain_body(sid, "Question"), headers=AUTH)
+        assert "My answer" in again.text
+
+
+def test_accented_words_are_not_parts_of_each_other() -> None:
+    assert not _repeats("sí", "así")
+    assert _repeats("sí", "así que sí")
+
+
+async def test_a_late_disconnect_does_not_bring_back_an_older_providers_answer(
+    monkeypatch,
+) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_brain", _says("Old provider"))
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        await _commit(server, sid, "Question")
+        await http.post(BRAIN, json=brain_body(sid, "Question"), headers=AUTH)
+        generation = server._runs._recent[sid]
+        await server._runs.cancel_session(sid)
+        server._runs.dropped(generation)
+        again = await http.post(BRAIN, json=brain_body(sid, "Question"), headers=AUTH)
+        assert "Old provider" not in again.text
+
+
+def test_many_different_open_blocks_are_read_quickly() -> None:
+    text = "".join(f"<user_{n}>" for n in range(40_000))
+    began = asyncio.new_event_loop().time()
+    strip_perception(text)
+    assert asyncio.new_event_loop().time() - began < 2
+
+
+async def test_an_answer_cut_by_a_swallowed_timeout_is_not_complete(monkeypatch) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_idle_timeout_seconds", 0.05, raising=False)
+
+    async def brain(_ctx: BrainContext) -> AsyncIterator[str]:
+        yield "Half"
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            return
+
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        from starlette.requests import Request
+
+        from ixylor_persona.brain import handle_brain
+
+        body = json.dumps(brain_body(sid, "One")).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+        response = await handle_brain(request, server.store, brain, idle_timeout_seconds=0.05)
+        _ = [chunk async for chunk in response.body_iterator]
+        session = await server.store.get(sid)
+        assert session
+        assert [t.interrupted for t in session.history if t.role == "assistant"] == [True]
+
+
+async def test_a_complete_answer_stays_complete_when_saving_it_is_slow(monkeypatch) -> None:
+    told = []
+
+    async def on_transcript(_sid: str, turn) -> None:
+        told.append((turn.role, turn.interrupted))
+
+    app, server, *_ = fixture()
+    monkeypatch.setattr(server, "_brain", _says("Complete"))
+    monkeypatch.setattr(server, "_on_transcript", on_transcript)
+    release = asyncio.Event()
+
+    async def slow(_self) -> bool:
+        await release.wait()
+        return False
+
+    monkeypatch.setattr("ixylor_persona.brain._Generation._is_stale", slow)
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        request = asyncio.create_task(http.post(BRAIN, json=brain_body(sid, "One"), headers=AUTH))
+        await asyncio.sleep(0.05)
+        await server._runs.supersede(sid, 0.05)
+        release.set()
+        await request
+        await server._hooks.idle()
+        session = await server.store.get(sid)
+        assert session
+        said = [(t.text, t.interrupted) for t in session.history if t.role == "assistant"]
+        assert said == [("Complete", False)]
+    assert told == [("user", False), ("assistant", False)]
+
+
+async def test_shutdown_cancels_hooks_left_behind_earlier() -> None:
+    hooks = _HookDispatcher(timeout=0.02)
+    cancelled = 0
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        nonlocal cancelled
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled += 1
+
+    hooks.dispatch("on_transcript", stubborn, session_id="s")
+    await hooks.idle()
+    before = cancelled
+    await hooks.close(0.0)
+    await asyncio.sleep(0)
+    assert cancelled > before
+    release.set()
+
+
+async def test_a_manual_switch_leaves_time_for_the_old_provider_to_stop() -> None:
+    server, *_ = _two_providers()
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http:
+        grant = await server.create_session(_persona())
+        session = await server.store.get(grant.session_id)
+        assert session
+        session.deadline_at = utcnow() + timedelta(seconds=18)
+        answer = await http.post(
+            f"/persona/sessions/{grant.session_id}/failover",
+            headers={"Authorization": f"Bearer {grant.client_token}"},
+            json={"from_provider": "anam", "reason": "manual"},
+        )
+        assert answer.status_code == 409
+        assert "deadline_reached" in answer.text
+        assert session.attempts[0].stop_state == "none"

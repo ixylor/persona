@@ -13,7 +13,15 @@ import re
 import secrets
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -77,6 +85,8 @@ _ANAM_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 _SID = re.compile(r"ps_[a-f0-9]{26}")
 _MIN_PROVIDER_SECONDS = 15
 """Do not start a provider attempt with less session time than this left."""
+_SWITCH_MARGIN_SECONDS = 15
+"""Longest time a manual switch may need to end the old answer and provider first."""
 _ANAM_TOKEN_SECONDS = ANAM_TOKEN_SECONDS
 _SHUTDOWN_TIMEOUT_SECONDS = 10.0
 """Total time a graceful lifespan shutdown spends ending sessions and confirming stops."""
@@ -349,6 +359,13 @@ class _CancelAction(BaseModel):
     turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
+async def _together(work: Iterable[Awaitable[object]]) -> None:
+    """Run everything to its end, then raise the first failure: nothing goes on unattended."""
+    for result in await asyncio.gather(*work, return_exceptions=True):
+        if isinstance(result, BaseException):
+            raise result
+
+
 def _never_opened(session: Session) -> bool:
     """True for an ended session whose Anam call nobody opened, as far as we know.
 
@@ -356,10 +373,12 @@ def _never_opened(session: Session) -> bool:
     its user out: starting, cancelling and starting again is normal. A call that turns up is
     stopped. A Tavus call without an id may well be running, so it counts.
     """
-    return session.status == "ended" and all(
-        attempt.stop_state in ("confirmed", "abandoned")
-        or (attempt.provider == "anam" and attempt.provider_session_id is None)
-        for attempt in session.attempts
+    unsettled = [a for a in session.attempts if a.stop_state not in ("confirmed", "abandoned")]
+    return (
+        session.status == "ended"
+        and len(unsettled) == 1
+        and unsettled[0].provider == "anam"
+        and unsettled[0].provider_session_id is None
     )
 
 
@@ -368,6 +387,7 @@ class _HoldAction(BaseModel):
 
     action: Literal["hold"]
     turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    seq: int | None = Field(default=None, ge=0)
 
 
 _TurnAction = Annotated[
@@ -582,6 +602,8 @@ class PersonaServer:
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
         self._claims: dict[tuple[str, str], asyncio.Task[None]] = {}
         """Reported Anam calls, by session, that are still being verified in the background."""
+        self._proven_listings: set[ProviderName] = set()
+        """Providers whose filtered listing has shown a call of this server."""
         self._unreported_ends: set[str] = set()
         """Ended sessions whose end could not be stored, so the application was not told yet."""
         self._claim_delays: tuple[float, ...] = (2.0, 2.0, 3.0, 5.0, 8.0, 15.0)
@@ -1050,7 +1072,10 @@ class PersonaServer:
                 manual = payload.reason == "manual"
                 if manual and session.manual_switches >= self._max_switches_per_session:
                     raise HTTPException(429, detail={"error": "switch_limit_reached"})
-                if self._seconds_left(session) < _MIN_PROVIDER_SECONDS:
+                # A refused manual switch leaves the call running, so refuse it before anything is
+                # stopped: also when the time would run out while the old provider stops.
+                needed = _MIN_PROVIDER_SECONDS + (_SWITCH_MARGIN_SECONDS if manual else 0)
+                if self._seconds_left(session) < needed:
                     raise HTTPException(409, detail={"error": "deadline_reached"})
                 order = session.persona.failover.order
                 assert order is not None
@@ -1159,7 +1184,7 @@ class PersonaServer:
                         session.ptt_commits = []
                 elif isinstance(payload, _HoldAction):
                     # What the provider hears from now on is new speech, not an echo.
-                    self._runs.hold_started(sid, payload.turn_id)
+                    self._runs.hold_started(sid, payload.turn_id, payload.seq)
                     return {"ok": True, "mode": session.input_mode}
                 elif isinstance(payload, _CancelAction):
                     # The browser withdrew a commit it could not deliver: it must admit nothing.
@@ -1937,20 +1962,15 @@ class PersonaServer:
     ) -> Literal["confirmed", "pending"]:
         # The caller holds the session lock. Notify once for a persisted terminal transition.
         if session.status == "ended":
-            try:
-                return await self._settle_stops(session) if settle else "pending"
-            finally:
-                if session.id in self._unreported_ends:
-                    self._unreported_ends.discard(session.id)
-                    self._notify(session.id, "ended")
+            return await self._settle_stops(session) if settle else "pending"
         await self._runs.cancel_session(session.id)
         try:
             await self._mark_ended(session, reason)
         except Exception:
             # The store is failing, but the call must not keep running (and costing) for that.
             self._unreported_ends.add(session.id)
-            await asyncio.gather(
-                *(self._stop_attempt(session, attempt, reason) for attempt in session.attempts)
+            await _together(
+                self._stop_attempt(session, attempt, reason) for attempt in session.attempts
             )
             raise
         self._unreported_ends.discard(session.id)
@@ -2019,9 +2039,12 @@ class PersonaServer:
                     )
 
         # Together: one unreachable provider must not use up the time to stop another.
-        await asyncio.gather(*(settle(attempt) for attempt in session.attempts))
+        await _together(settle(attempt) for attempt in session.attempts)
         self._refresh_cleanup(session)
         await self.store.update(session)
+        if session.id in self._unreported_ends:  # the store works again
+            self._unreported_ends.discard(session.id)
+            self._notify(session.id, "ended")
         return "pending" if session.needs_cleanup else "confirmed"
 
     def _schedule_anam_transcript(self, session_id: str, provider_session_id: str) -> None:
@@ -2209,9 +2232,17 @@ class PersonaServer:
                     )
 
             await self._bounded(listed, sweep_item)
-            # A filtered listing proves an absence only once it has shown a call of ours: with a
-            # wrong key id it is always empty.
-            if complete and getattr(self._adapters[provider], "listing_proven", True):
+            # A listing filtered by key proves an absence only once it has shown a call of this
+            # server: with a wrong key id it never does.
+            if getattr(self._adapters[provider], "filtered_listing", False):
+                for item in listed:
+                    if provider in self._proven_listings:
+                        break
+                    sid = item.get("session_id")
+                    if isinstance(sid, str) and await self.store.get(sid) is not None:
+                        self._proven_listings.add(provider)
+                complete = complete and provider in self._proven_listings
+            if complete:
                 self._listed_at[provider] = listed_at
 
     async def _sweep_listed(self, provider: ProviderName, item: dict[str, object]) -> None:

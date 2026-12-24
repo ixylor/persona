@@ -322,7 +322,11 @@ describe('push to talk session', () => {
     const events = turnEvents(current);
     current.pushToTalk(true);
     await flush();
-    expect(last(turnPosts)?.body).toEqual({ action: 'hold', turn_id: events[0]?.turn_id });
+    expect(last(turnPosts)?.body).toEqual({
+      action: 'hold',
+      turn_id: events[0]?.turn_id,
+      seq: 1,
+    });
     current.cancelTalk();
   });
   it('does not wait for text when the last sound was only noise', async () => {

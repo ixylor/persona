@@ -120,7 +120,8 @@ class _HookDispatcher:
             _log.warning(
                 "hook.abandoned", extra={"event": "hook.abandoned", "count": len(self._tasks)}
             )
-        for task in list(self._tasks):
+        # Including calls that ignored their own timeout and were left behind.
+        for task in [*self._tasks, *self._running]:
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)

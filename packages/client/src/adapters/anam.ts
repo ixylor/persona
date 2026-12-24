@@ -152,7 +152,7 @@ export class AnamAdapter implements ClientAdapter {
             : withoutNoise(message.content);
         if (!text && message.content) {
           // Nothing but a noise mark: there is no text to show or to wait for.
-          this.events.emit('noise', undefined);
+          if (message.endOfSpeech) this.events.emit('noise', undefined);
           return;
         }
         if (role === 'assistant') {
