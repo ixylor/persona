@@ -146,8 +146,11 @@ async def setup(
     elif not targets:
         print("Provider-hosted brain mode: setup is unnecessary.")
         return
-    if args.dry_run and not args.personas and not configured:
+    preview_all = args.dry_run and not args.personas and not configured
+    if preview_all:
         targets.update(default_order)
+        needed = " or ".join(_PROVIDERS[name].key_env for name in default_order)
+        print(f"No provider key is set: previewing every provider. Live setup needs {needed}.")
     if not args.dry_run and not targets and not missing:
         missing.update(_PROVIDERS[name].key_env for name in default_order)
     if not args.dry_run and not secret.strip():
@@ -178,6 +181,8 @@ async def setup(
         ),
         "",
     )
+    if preview_all and not face:
+        face = "<TAVUS_DEFAULT_FACE_ID>"
     if "tavus" in targets and (not existing_pal or replace) and not face:
         missing.add("TAVUS_DEFAULT_FACE_ID")
     if replace:
