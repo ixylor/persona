@@ -50,6 +50,7 @@ export const docsNav: DocGroup[] = [
       { href: '/docs/llm-fallback', title: 'Built-in LLMs and fallback' },
       { href: '/docs/provider-setup', title: 'Provider setup' },
       { href: '/docs/hooks-and-transcripts', title: 'Hooks and transcripts' },
+      { href: '/docs/saving-conversations', title: 'Save and continue conversations' },
     ],
   },
   {

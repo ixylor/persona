@@ -54,7 +54,7 @@ export function useStartCoach(container: HTMLElement, mic: string) {
 | `className`          | `string`                                                   | `""`    | Extra class on the room root.                                                                                                                                                                                                                 |
 | `labels`             | `Record<string, string>`                                   | `{}`    | Override `title`, `waiting`, `missed`, `listening` and `sending` text.                                                                                                                                                                        |
 | `showTranscript`     | `boolean`                                                  | `true`  | Show the collapsible transcript.                                                                                                                                                                                                              |
-| `showProviderSwitch` | `boolean`                                                  | `true`  | Show the provider switch control when applicable.                                                                                                                                                                                             |
+| `showProviderSwitch` | `boolean`                                                  | `true`  | Show the provider switch control while the call has another provider to switch to.                                                                                                                                                            |
 | `showInterrupt`      | `boolean`                                                  | `true`  | Show the interrupt control.                                                                                                                                                                                                                   |
 | `onEnd`              | `() => void`                                               | Unset   | Called after the room ends the session through its end control.                                                                                                                                                                               |
 | `onError`            | `(error: PersonaError) => void`                            | Unset   | Receive a browser SDK error.                                                                                                                                                                                                                  |
@@ -81,7 +81,33 @@ Set `camera` to match the persona's camera policy on the server (`persona.camera
 | `useDevices()`                    | `microphones`, `cameras`, `speakers`, `selected` IDs, `permission`, `requestPermissions` and setters `setMic`, `setCamera` and `setSpeaker`. Pass prejoin IDs into `connect` when building your own room.                                                                                                                                                                                                                  |
 | `usePushToTalk({ key, enabled })` | `pressed`, latest `turn`, `missed`, `available`, `press`, `release`, `cancel` and `buttonProps` for a semantic talk button. The options default to `key: 'Space'` and `enabled: true`.                                                                                                                                                                                                                                     |
 
-[Complete React props and hook reference](https://github.com/ixylor/persona/tree/main/packages/react#api-reference)
+The [package README on npm](https://www.npmjs.com/package/@ixylor/persona-react) has the complete React props and hook reference.
+
+## Button names and transcript
+
+Use these accessible names in browser tests, for example `getByRole('button', { name: 'Start', exact: true })`. They are what a screen reader announces. The names are in English and `labels` does not change them.
+
+| When                               | Control names                                                                                                                                                         |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before a call                      | `Start`, `Test microphone`. After an error, `Retry` replaces `Start`. After a call ends, `Start again` is shown.                                                      |
+| While starting                     | `Cancel`                                                                                                                                                              |
+| When the browser blocks sound      | `Tap to enable audio`                                                                                                                                                 |
+| During a call                      | `Mute microphone` or `Unmute microphone`, `Use push to talk` or `Use hands free`, `Interrupt`, `Switch provider`, `End`                                               |
+| In push to talk                    | `Hold to talk`. The name stays the same while held, although the visible text becomes `Listening…`. `aria-pressed` reports the hold.                                  |
+| With `camera` optional or required | `Preview camera` or `Turn camera off` before a call, `Turn camera on` or `Turn camera off` during it                                                                  |
+| With the transcript shown          | `Transcript Hide` or `Transcript Show`, with `aria-expanded`                                                                                                          |
+| Device menus                       | Select boxes `Microphone`, `Speaker` and, with a camera, `Camera`. They are shown before a call and after an error. During a call they are inside the `Devices` menu. |
+
+`Interrupt` is disabled unless the avatar is speaking. `Switch provider` appears only while the call has another provider: one still left in the order, or one used earlier in the call. A persona with a single provider never shows it. `Hold to talk` is disabled until the session accepts speech, with the reason in the `Push to talk` status text.
+
+The transcript is a `log` region named `Transcript` with polite announcements:
+
+- It contains only finished turns, each starting with `You:` or `Avatar:`. An interrupted turn ends with `(interrupted)`.
+- Captions still being spoken appear below the log and are hidden from screen readers, so words are not announced one by one. A test that waits on the log sees a turn only when it is final.
+- It keeps its turns through a provider switch and after the call ends. Starting again clears it. Nothing is saved: see [Save and continue conversations](/docs/saving-conversations).
+- `Transcript Hide` removes the log from the page, so finished turns are not announced while it is hidden.
+
+The room's root element has the class `psdk-room` and reports the call state in `data-state`, such as `live` or `ended`. The connection error message carries its stable error code in `data-code`.
 
 ## Theme and accessibility
 
