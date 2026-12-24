@@ -112,6 +112,29 @@ class Session:
         return self.attempts[-1].key if self.attempts else None
 
 
+@dataclass(frozen=True)
+class RunningSession:
+    """Read-only summary of a session that may still cost money.
+
+    Holds no token, key, prompt, metadata, transcript or provider session id.
+    """
+
+    session_id: str
+    user_id: str | None
+    """``user_id`` given to ``create_session`` or returned by ``authorize``, when a string."""
+    persona: str
+    """Persona name."""
+    provider: ProviderName
+    """Provider of the newest attempt."""
+    status: Literal["starting", "active", "ended"]
+    """``ended`` sessions are listed only while a provider stop is unconfirmed."""
+    started_at: datetime
+    deadline_at: datetime | None
+    """When the server ends the session at the latest; ``None`` until pre-flight has passed."""
+    stop_pending: bool
+    """True while the server is still trying to confirm the stop of a provider attempt."""
+
+
 class _AnamCredentials(BaseModel):
     type: Literal["anam"]
     session_token: str = Field(min_length=1)

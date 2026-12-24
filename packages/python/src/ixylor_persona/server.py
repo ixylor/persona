@@ -53,6 +53,7 @@ from .models import (
     Attempt,
     InputMode,
     PendingCommit,
+    RunningSession,
     Session,
     SessionEvent,
     SessionGrant,
@@ -87,6 +88,8 @@ _START_EXPIRY_SECONDS = 120
 """A session still ``starting`` this long after creation has no live creator: end it."""
 _DISCOVERY_INTERVAL_SECONDS = 30
 """Least time between provider listings run to find attempts whose provider id is unknown."""
+_END_REASON_MAX_CHARS = 200
+"""An application's end reason is cut to this length, never rejected: the call must end."""
 _LIVE_STOP_STATES = ("none", "pending", "failed")
 """Attempt stop states that may still cost money (and count against the budget)."""
 _CLEANUP_DEADLINE_SECONDS = 20.0
@@ -541,7 +544,7 @@ class PersonaServer:
         self._seen_webhooks: OrderedDict[str, None] = OrderedDict()
         self._webhooks_in_progress: set[str] = set()
         self._webhook_progress: OrderedDict[str, int] = OrderedDict()
-        self._background_tasks: set[asyncio.Task[None]] = set()
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
         self.router = APIRouter(route_class=_BoundedRoute)
 
@@ -760,6 +763,57 @@ class PersonaServer:
         return await self._create_session(
             self._session_config(persona, check), _metadata(metadata), auth, input_mode, check
         )
+
+    async def list_sessions(self) -> list[RunningSession]:
+        """Return the sessions in this server's store that may still cost money.
+
+        Includes sessions that are starting, and ended ones whose provider stop is unconfirmed.
+        The server does not check who asks: call this only from code your application protects.
+        """
+        return [
+            RunningSession(
+                session_id=session.id,
+                user_id=user_id if isinstance(user_id, str) else None,
+                persona=session.persona.name,
+                provider=session.provider,
+                status=session.status,
+                started_at=session.created_at,
+                deadline_at=session.deadline_at,
+                stop_pending=session.needs_cleanup,
+            )
+            for session in await self.store.list_active()
+            for user_id in [(session.auth or {}).get("user_id")]
+        ]
+
+    async def end_session(
+        self, session_id: str, *, reason: str = "ended"
+    ) -> Literal["confirmed", "pending"] | None:
+        """End one session exactly as the browser's end does, and stop its provider.
+
+        Returns ``"confirmed"`` once every provider attempt is stopped, ``"pending"`` while the
+        server keeps retrying, or ``None`` when this server's store has no such session. Safe to
+        repeat and to call at the same time as any other end. The end completes even if the
+        caller is cancelled. ``reason`` (cut to 200 characters) is recorded by the call that ends
+        the session, in the ``session.ended`` log and in the session state its browser can read.
+        The server does not check who asks: call this only from code your application protects.
+        """
+        if not _SID.fullmatch(session_id):
+            return None
+        # A task of its own: a caller that times out, or a brain ending its own session (which
+        # cancels the brain), must not interrupt a stop that is already under way.
+        task = asyncio.create_task(self._end_by_id(session_id, reason[:_END_REASON_MAX_CHARS]))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return await asyncio.shield(task)
+
+    async def _end_by_id(
+        self, sid: str, reason: str = ""
+    ) -> Literal["confirmed", "pending"] | None:
+        async with self._locks.hold(sid):
+            session = await self.store.get(sid)
+            if session is None:
+                return None
+            return await self._end_session(session, reason or "ended")
 
     async def _create_session(
         self,
@@ -1134,13 +1188,9 @@ class PersonaServer:
             # body ({"client_token": ...}), as JSON whatever the Content-Type says.
             token = _bearer(request) or await self._body_token(request)
             await self._authorized(sid, token)
-            async with self._locks.hold(sid):
-                session = await self.store.get(sid)
-                if session is None:
-                    raise HTTPException(404, detail={"error": "session_not_found"})
-                if session.status == "ended":
-                    return {"ok": True, "stop": await self._settle_stops(session)}
-                stop = await self._end_session(session, "ended")
+            stop = await self._end_by_id(sid)
+            if stop is None:
+                raise HTTPException(404, detail={"error": "session_not_found"})
             return {"ok": True, "stop": stop}
 
         @router.get("/sessions/{sid}")
