@@ -1,6 +1,6 @@
 {
   "name": "@ixylor/persona",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Browser client for real-time avatar personas on Anam and Tavus with automatic failover",
   "keywords": [
     "avatar",

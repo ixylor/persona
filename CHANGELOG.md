@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.5 — unreleased
+## 0.4.5 — 2026-12-24
 
 Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Rejoining and the new server-driven features use 0.4.5 on both sides.
 
