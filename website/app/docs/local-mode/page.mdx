@@ -98,7 +98,7 @@ Open `http://localhost:5173`, select **Start** and allow the microphone. The roo
 
 ## Move to a real avatar
 
-Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain, start endpoint and callbacks stay the same.
+Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as `user_id`, as the [security page](/docs/security#authorise-paid-work) shows.
 
 ## Limits
 

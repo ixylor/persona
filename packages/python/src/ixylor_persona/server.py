@@ -102,6 +102,8 @@ _INITIAL_SWEEP_SECONDS = 30
 _LISTING_TIMEOUT_SECONDS = 20
 _FAILOVER_STOP_SECONDS = 5.0
 """Longest time a failover waits for the old provider to stop; the sweeper keeps trying after."""
+_MAX_CLAIMS = 4
+"""Reported Anam calls of one session that are verified in the background at a time."""
 _UNOPENED_GRACE_SECONDS = 60
 """Time after an unused provider token expired before its attempt may be given up."""
 _HOOKS_DRAIN_SECONDS = 5.0
@@ -348,13 +350,15 @@ class _CancelAction(BaseModel):
 
 
 def _never_opened(session: Session) -> bool:
-    """True for an ended session whose provider call nobody opened, as far as we know.
+    """True for an ended session whose Anam call nobody opened, as far as we know.
 
-    It holds its place in the global budget until that is certain, but must not lock its user
-    out: starting, cancelling and starting again is normal. A call that turns up is stopped.
+    It holds its place in the global budget until that is certain, but one of them must not lock
+    its user out: starting, cancelling and starting again is normal. A call that turns up is
+    stopped. A Tavus call without an id may well be running, so it counts.
     """
     return session.status == "ended" and all(
-        attempt.provider_session_id is None or attempt.stop_state in ("confirmed", "abandoned")
+        attempt.stop_state in ("confirmed", "abandoned")
+        or (attempt.provider == "anam" and attempt.provider_session_id is None)
         for attempt in session.attempts
     )
 
@@ -363,6 +367,7 @@ class _HoldAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["hold"]
+    turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 _TurnAction = Annotated[
@@ -575,8 +580,10 @@ class PersonaServer:
         self._webhook_progress: OrderedDict[str, int] = OrderedDict()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
-        self._claims: set[str] = set()
-        """Sessions whose reported Anam call is still being verified in the background."""
+        self._claims: dict[tuple[str, str], asyncio.Task[None]] = {}
+        """Reported Anam calls, by session, that are still being verified in the background."""
+        self._unreported_ends: set[str] = set()
+        """Ended sessions whose end could not be stored, so the application was not told yet."""
         self._claim_delays: tuple[float, ...] = (2.0, 2.0, 3.0, 5.0, 8.0, 15.0)
         self.router = APIRouter(route_class=_BoundedRoute)
 
@@ -1152,7 +1159,7 @@ class PersonaServer:
                         session.ptt_commits = []
                 elif isinstance(payload, _HoldAction):
                     # What the provider hears from now on is new speech, not an echo.
-                    self._runs.hold_started(sid)
+                    self._runs.hold_started(sid, payload.turn_id)
                     return {"ok": True, "mode": session.input_mode}
                 elif isinstance(payload, _CancelAction):
                     # The browser withdrew a commit it could not deliver: it must admit nothing.
@@ -1177,6 +1184,7 @@ class PersonaServer:
                         )
                     )
                     session.ptt_commits = kept[-_PTT_MAX_COMMITS:]
+                    self._runs.turn_committed(sid, payload.turn_id)
                     self._log(
                         "ptt.committed", session, turn_id=self._log_turn_id(sid, payload.turn_id)
                     )
@@ -1360,7 +1368,7 @@ class PersonaServer:
     async def _body_token(request: Request) -> str:
         try:
             data = json.loads(await request.body() or b"null")
-        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             return ""
         token = data.get("client_token") if isinstance(data, dict) else None
         return token if isinstance(token, str) and token.isascii() else ""
@@ -1404,9 +1412,9 @@ class PersonaServer:
         )
         if match is None:
             return None
-        session.ptt_commits = [
-            c for c in session.ptt_commits if c is not match and c.expires_at > now
-        ]
+        # Older turns nobody asked about are over: answering one now would reverse the order.
+        later = session.ptt_commits[session.ptt_commits.index(match) + 1 :]
+        session.ptt_commits = [c for c in later if c.expires_at > now]
         await self.store.update(session)
         waited = (now - match.received_at).total_seconds() * 1000 if match.received_at else None
         self._log(
@@ -1479,9 +1487,9 @@ class PersonaServer:
         The browser retries too, but it may be gone: without this, a call that ended within
         seconds would keep the user's place until its token expired.
         """
-        if sid in self._claims:
+        claim = (sid, provider_id)
+        if claim in self._claims or sum(s == sid for s, _ in self._claims) >= _MAX_CLAIMS:
             return
-        self._claims.add(sid)
 
         async def verify() -> None:
             try:
@@ -1498,9 +1506,9 @@ class PersonaServer:
                         self._log_failure("provider_session.claim_failed", exc, session_id=sid)
                     return
             finally:
-                self._claims.discard(sid)
+                self._claims.pop(claim, None)
 
-        task = asyncio.create_task(verify())
+        task = self._claims[claim] = asyncio.create_task(verify())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
 
@@ -1555,11 +1563,12 @@ class PersonaServer:
         async with self._budget_lock:
             active = await self.store.list_active()
             if self._max_sessions_per_user is not None and isinstance(user_id, str):
-                count = sum(
-                    s.auth is not None and s.auth.get("user_id") == user_id and not _never_opened(s)
-                    for s in active
+                own = [s for s in active if s.auth and s.auth.get("user_id") == user_id]
+                unopened = sum(
+                    _never_opened(s) and not any(sid == s.id for sid, _ in self._claims)
+                    for s in own
                 )
-                if count >= self._max_sessions_per_user:
+                if len(own) - min(unopened, 1) >= self._max_sessions_per_user:
                     return "user_session_limit"
             # _reserve repeats this check when it records each attempt.
             if self._outstanding(active) >= self._max_concurrent_sessions:
@@ -1928,15 +1937,23 @@ class PersonaServer:
     ) -> Literal["confirmed", "pending"]:
         # The caller holds the session lock. Notify once for a persisted terminal transition.
         if session.status == "ended":
-            return await self._settle_stops(session) if settle else "pending"
+            try:
+                return await self._settle_stops(session) if settle else "pending"
+            finally:
+                if session.id in self._unreported_ends:
+                    self._unreported_ends.discard(session.id)
+                    self._notify(session.id, "ended")
         await self._runs.cancel_session(session.id)
         try:
             await self._mark_ended(session, reason)
         except Exception:
             # The store is failing, but the call must not keep running (and costing) for that.
-            for attempt in session.attempts:
-                await self._stop_attempt(session, attempt, reason)
+            self._unreported_ends.add(session.id)
+            await asyncio.gather(
+                *(self._stop_attempt(session, attempt, reason) for attempt in session.attempts)
+            )
             raise
+        self._unreported_ends.discard(session.id)
         self._log("session.ended", session, reason=reason)
         try:
             return await self._settle_stops(session) if settle else "pending"
@@ -1963,9 +1980,10 @@ class PersonaServer:
         deadline = asyncio.get_running_loop().time() + self._cleanup_deadline_seconds
         unopened = timedelta(seconds=_ANAM_TOKEN_SECONDS + _UNOPENED_GRACE_SECONDS)
         horizon = timedelta(seconds=_ANAM_TOKEN_SECONDS + session.persona.max_session_seconds + 60)
-        for attempt in session.attempts:
+
+        async def settle(attempt: Attempt) -> None:
             if attempt.stop_state in ("confirmed", "abandoned"):
-                continue
+                return
             if (
                 session.status == "ended"
                 or attempt is not session.attempts[-1]
@@ -1984,7 +2002,7 @@ class PersonaServer:
                     attempt.stop_state = "abandoned"
                     attempt.ended_at = now
                     self._log("provider.stop.abandoned_unbound", session, stopping=attempt)
-                    continue
+                    return
                 stopped = await self._stop_attempt(
                     session, attempt, attempt.end_reason or "cleanup", deadline
                 )
@@ -1999,6 +2017,9 @@ class PersonaServer:
                         provider=attempt.provider,
                         level=logging.WARNING,
                     )
+
+        # Together: one unreachable provider must not use up the time to stop another.
+        await asyncio.gather(*(settle(attempt) for attempt in session.attempts))
         self._refresh_cleanup(session)
         await self.store.update(session)
         return "pending" if session.needs_cleanup else "confirmed"
@@ -2188,7 +2209,9 @@ class PersonaServer:
                     )
 
             await self._bounded(listed, sweep_item)
-            if complete:
+            # A filtered listing proves an absence only once it has shown a call of ours: with a
+            # wrong key id it is always empty.
+            if complete and getattr(self._adapters[provider], "listing_proven", True):
                 self._listed_at[provider] = listed_at
 
     async def _sweep_listed(self, provider: ProviderName, item: dict[str, object]) -> None:
@@ -2304,6 +2327,12 @@ class PersonaServer:
         await self._bounded(await self.store.list_active(), end_one)
 
     async def _shutdown(self) -> None:
+        # A verification holds its session's lock while it waits for Anam; the drain needs it.
+        claims = tuple(self._claims.values())
+        for claim in claims:
+            claim.cancel()
+        if claims:
+            await asyncio.wait(claims, timeout=1)
         try:
             await asyncio.wait_for(self._drain(), self._shutdown_timeout_seconds)
         except Exception as exc:  # noqa: BLE001 - includes the bounded-time TimeoutError

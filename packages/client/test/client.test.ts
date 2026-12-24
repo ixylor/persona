@@ -950,6 +950,46 @@ describe('PersonaClient', () => {
     });
     expect(codes).toEqual([]);
   });
+  it('keeps the call when the server refuses a manual switch for lack of time', async () => {
+    fetcher = vi.fn((url: string, init?: RequestInit) =>
+      Promise.resolve(
+        url.endsWith('/failover')
+          ? ({
+              ok: false,
+              status: 409,
+              json: () => Promise.resolve({ detail: { error: 'deadline_reached' } }),
+            } as Response)
+          : response(
+              url.endsWith('/sessions')
+                ? anam
+                : url.endsWith('/turn')
+                  ? turnAnswer(init)
+                  : undefined,
+            ),
+      ),
+    );
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    await expect(session.switchProvider()).rejects.toMatchObject({ code: 'deadline_reached' });
+    expect(session.getState()).toBe('live');
+    expect(a.calls).not.toContain('stop');
+    await session.end();
+  });
+  it('hands the provider a real device when "" chooses the default', async () => {
+    const { client: instance, a } = client();
+    const session = await instance.connect({ persona: 'coach' });
+    const settings = vi.spyOn(ConformanceTrack.prototype, 'getSettings');
+    settings.mockReturnValue({ deviceId: 'built-in' });
+    await session.setMicDevice('');
+    expect(a.calls).toContain('mic:built-in');
+    settings.mockReturnValue({});
+    a.calls.length = 0;
+    await session.setMicDevice('');
+    await session.setCameraDevice('');
+    expect(a.calls.filter((call) => /^(mic|cameraDevice):/.test(call))).toEqual([]);
+    settings.mockRestore();
+    await session.end();
+  });
   it('ignores old provider failures after switching', async () => {
     const { client: instance, a } = client();
     const session = await instance.connect({ persona: 'coach' });

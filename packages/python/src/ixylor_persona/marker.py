@@ -8,7 +8,7 @@ import unicodedata
 _SID = r"ps_[a-f0-9]{26}"
 _KEY = r"[a-f0-9]{12}"
 _MARKER = re.compile(rf"\[\[psdk:({_SID})(?:\.({_KEY}))?\]\]")
-_PERCEPTION = re.compile(r"<((?:user_[\w-]+)|camera_timeline)>(.*?)</\1>", re.DOTALL)
+_PERCEPTION_OPEN = re.compile(r"<(user_[\w-]+|camera_timeline)>")
 _TURN_SPACE = re.compile(
     r"[\t\n\v\f\r \x1c-\x1f\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+"
 )
@@ -53,13 +53,42 @@ def strip_marker(content: str) -> str:
     )
 
 
+def _split_perception(content: str) -> tuple[str, list[tuple[str, str]]]:
+    """Return the text outside perception blocks, and the blocks, in linear time."""
+    spoken: list[str] = []
+    blocks: list[tuple[str, str]] = []
+    unclosed: set[str] = set()
+    position = searched = 0
+    while (opening := _PERCEPTION_OPEN.search(content, searched)) is not None:
+        name = opening[1]
+        searched = opening.end()
+        if name in unclosed:
+            continue
+        end = content.find(f"</{name}>", searched)
+        if end < 0:
+            unclosed.add(name)
+            continue
+        spoken.append(content[position : opening.start()])
+        blocks.append((name, content[searched:end]))
+        position = searched = end + len(name) + 3
+    spoken.append(content[position:])
+    return "".join(spoken), blocks
+
+
 def _perception_blocks(content: str) -> list[tuple[str, str]]:
-    return [(m[1], m[2]) for m in _PERCEPTION.finditer(content)]
+    return _split_perception(content)[1]
 
 
 def strip_perception(content: str) -> str:
     """Remove Tavus perception blocks from a user turn."""
-    return _PERCEPTION.sub("", content).strip()
+    return _split_perception(content)[0].strip()
+
+
+def cut_perception(content: str) -> str:
+    """Remove perception blocks, and everything from a block that was never closed."""
+    spoken = strip_perception(content)
+    opening = _PERCEPTION_OPEN.search(spoken)
+    return spoken if opening is None else spoken[: opening.start()].strip()
 
 
 _NOISE = re.compile(r"\*{1,2}\s*inaudible\s*\*{1,2}|[\[(]\s*inaudible\s*[\])]", re.IGNORECASE)

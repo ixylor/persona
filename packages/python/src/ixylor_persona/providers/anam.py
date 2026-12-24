@@ -78,6 +78,8 @@ class AnamAdapter:
         self._key = api_key
         self._llm_id = llm_id
         self._api_key_id = api_key_id
+        self.listing_proven = api_key_id is None
+        """False until a listing filtered by key id has shown a session of ours."""
         self._sleep = sleep
         self._stop_deadline_seconds = stop_deadline_seconds
         self._owns_client = client is None
@@ -356,6 +358,8 @@ class AnamAdapter:
                     continue
                 mark = owned_anam_mark(entry)
                 identifier = entry.get("id")
+                if mark:
+                    self.listing_proven = True
                 if mark and isinstance(identifier, str) and entry.get("endTime") is None:
                     # Live listings carry `startTime`; `createdAt` is a fallback.
                     created = parse_time(entry.get("startTime")) or parse_time(

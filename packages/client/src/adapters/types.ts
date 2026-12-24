@@ -21,6 +21,8 @@ export interface AdapterEvents {
   warning: ProviderWarning;
   transcript: TranscriptEvent;
   speaking: { role: 'user' | 'assistant'; speaking: boolean };
+  /** What the provider last heard from the user was only noise: no transcript follows. */
+  noise: undefined;
   videoFrame: undefined;
   providerSessionId: string;
   autoplayBlocked: undefined;

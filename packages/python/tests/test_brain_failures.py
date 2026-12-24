@@ -171,4 +171,5 @@ async def test_success_calls_transcript_hook_for_user_and_assistant() -> None:
     )
     assert isinstance(response, StreamingResponse)
     _ = [chunk async for chunk in response.body_iterator]
+    await asyncio.sleep(0.01)  # callbacks run in the background
     assert [turn.role for turn in turns] == ["user", "assistant"]

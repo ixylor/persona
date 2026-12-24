@@ -183,6 +183,18 @@ it('starts an optional camera off and lets the user enable it in the call', asyn
   await userEvent.click(screen.getByRole('button', { name: 'End' }));
 });
 
+it('names the cameras once one was allowed', async () => {
+  const camera = (label: string) =>
+    ({ kind: 'videoinput', deviceId: label ? 'usb' : '', label }) as MediaDeviceInfo;
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([camera('')]);
+  mount({ createSession: vi.fn(async () => grant({ camera: 'optional' })), camera: 'optional' });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([camera('USB camera')]);
+  await userEvent.click(screen.getByRole('button', { name: 'Turn camera on' }));
+  expect(await screen.findByRole('option', { name: 'USB camera', hidden: true })).toBeTruthy();
+});
+
 it('hides the in-call camera toggle when the grant turns the camera off', async () => {
   const createSession = vi.fn(async () => grant({ camera: 'off', camera_to_provider: false }));
   mount({ createSession, camera: 'optional' });

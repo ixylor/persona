@@ -105,8 +105,18 @@ class _TurnCancel(BaseModel):
     )
 
 
-class _TurnRequest(RootModel[_TurnMode | _TurnCommit | _TurnCancel]):
-    root: _TurnMode | _TurnCommit | _TurnCancel = Field(discriminator="action")
+class _TurnHold(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["hold"]
+    turn_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{1,64}$",
+        description="The user began this turn; earlier answers are not for what is heard now.",
+    )
+
+
+class _TurnRequest(RootModel[_TurnMode | _TurnCommit | _TurnCancel | _TurnHold]):
+    root: _TurnMode | _TurnCommit | _TurnCancel | _TurnHold = Field(discriminator="action")
 
 
 class _TurnResponse(BaseModel):

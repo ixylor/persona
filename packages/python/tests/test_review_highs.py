@@ -833,6 +833,7 @@ async def test_failing_transcript_hook_does_not_prevent_persistence(
         )
         assert isinstance(response, StreamingResponse)
         chunks = await _drain(response)
+        await asyncio.sleep(0.01)  # callbacks run in the background
     assert chunks[-1] == "data: [DONE]\n\n"
     session = await store.get(sid)
     assert session and [(t.role, t.text) for t in session.history] == [
@@ -1325,5 +1326,6 @@ async def test_failing_error_event_hook_is_logged(caplog: pytest.LogCaptureFixtu
         )
         assert isinstance(response, StreamingResponse)
         chunks = await _drain(response)
+        await asyncio.sleep(0.01)  # callbacks run in the background
     assert chunks[-1] == "data: [DONE]\n\n"
     assert {"brain.error", "brain.hook.failed"} <= set(events(caplog))

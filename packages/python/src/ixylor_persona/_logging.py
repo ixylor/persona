@@ -26,6 +26,7 @@ _SAFE_EXTRAS = (
     "commit_to_brain_ms",
     "status_code",
     "session_ids",
+    "count",
 )
 """Extra fields copied into JSON output: identifiers, counters and durations only.
 

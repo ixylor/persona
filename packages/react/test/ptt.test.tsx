@@ -262,7 +262,10 @@ it('discards a released turn when Escape is pressed while settling', async () =>
   expect(fireEvent.keyDown(window, { code: 'Escape' })).toBe(false);
   heard('late final', true);
   expect(screen.getByRole('log', { name: 'Transcript' })).not.toHaveTextContent('late final');
-  expect(turnBodies).toEqual([{ action: 'mode', mode: 'push_to_talk' }, { action: 'hold' }]);
+  expect(turnBodies).toEqual([
+    { action: 'mode', mode: 'push_to_talk' },
+    expect.objectContaining({ action: 'hold' }),
+  ]);
 });
 it('announces that a rejected user message can be tried again', async () => {
   vi.spyOn(adapter, 'sendUserMessage').mockRejectedValueOnce(new Error('send failed'));
@@ -299,4 +302,41 @@ it('talks with Space right after choosing push to talk instead of switching back
   );
   await user.keyboard('[/Space]');
   expect(screen.getByRole('button', { name: 'Use hands free' })).toBeVisible();
+});
+
+it('keeps Space for talking when the browser blocks sound at the start', async () => {
+  adapter = new FakeAdapter({ autoplayBlocked: true });
+  render(
+    <PersonaProvider client={client}>
+      <PersonaRoom persona="demo" />
+    </PersonaProvider>,
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  expect(await screen.findByRole('button', { name: 'Hold to talk' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'End' })).not.toHaveFocus();
+});
+it('does not put Space on Cancel while the provider is switched', async () => {
+  const stalled = new FakeAdapter({ start: 'stall' });
+  client = new PersonaClient({
+    baseUrl: '/persona',
+    fetch: vi.fn(async (url: string, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () =>
+        url.endsWith('/sessions')
+          ? grant
+          : url.endsWith('/failover')
+            ? { ...grant, attempt: 2, remaining: [] }
+            : answer(url, init),
+    })) as unknown as typeof fetch,
+    adapterFactories: {
+      anam: vi.fn().mockReturnValueOnce(adapter).mockReturnValue(stalled) as never,
+    },
+  });
+  const hold = await startRoom();
+  hold.focus();
+  act(() => adapter.emit('failure', { provider: 'anam', kind: 'webrtc_failure' }));
+  const cancel = await screen.findByRole('button', { name: 'Cancel' });
+  await act(async () => {});
+  expect(cancel).not.toHaveFocus();
 });

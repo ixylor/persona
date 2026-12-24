@@ -38,7 +38,7 @@ Your application can list the calls in this server's store and end any of them. 
 
 These methods know only the calls in this server's store. For calls left by another deployment or a crashed process, use `kill-all`.
 
-If the browser never opens an Anam call, for example because the user cancels while connecting, its place in `max_concurrent_sessions` is kept until the unused Anam token has expired and a provider listing confirms there is no call: about three to four minutes. The user can start another call at once. One user can therefore hold several places for a few minutes by starting and cancelling, and each provider switch reserves a place too, so set `max_concurrent_sessions` well above `max_sessions_per_user` and limit how often a user may start.
+If the browser never opens an Anam call, for example because the user cancels while connecting, its place in `max_concurrent_sessions` is kept until the unused Anam token has expired and a provider listing confirms there is no call: about three to four minutes. One such call does not count against `max_sessions_per_user`, so the user can start again at once. A second one does until the first is settled. Each provider switch reserves a place too, so set `max_concurrent_sessions` well above `max_sessions_per_user`.
 
 ## Ownership on shared accounts
 

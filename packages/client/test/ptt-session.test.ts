@@ -316,6 +316,27 @@ describe('push to talk session', () => {
     expect(holds).toHaveLength(times);
     expect(current.getState()).toBe('live');
   });
+  it('names the turn when it announces a hold', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    const events = turnEvents(current);
+    current.pushToTalk(true);
+    await flush();
+    expect(last(turnPosts)?.body).toEqual({ action: 'hold', turn_id: events[0]?.turn_id });
+    current.cancelTalk();
+  });
+  it('does not wait for text when the last sound was only noise', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    current.pushToTalk(true);
+    a.emit('transcript', user('u1', 'Yes.', true));
+    a.emit('speaking', { role: 'user', speaking: true });
+    current.pushToTalk(false);
+    a.emit('noise', undefined);
+    await vi.advanceTimersByTimeAsync(300);
+    await until(() => sent(a).length > 0);
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual(['user:Yes.']);
+  });
   it('keeps a one-word answer whose transcript arrives well after release', async () => {
     const a = new FakeAdapter();
     const current = await connect(a);
