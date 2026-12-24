@@ -161,6 +161,11 @@ Set `language_instruction: ""` to turn it off. The SDK then adds nothing to the 
 | `prompt_override`                                      | String or null                     | `null`                         | Provider mode only. Prompt sent to Anam in place of a saved persona's own prompt, or of the persona `prompt` for an ephemeral persona.                                  |
 | `brain`                                                | `sdk`, `provider` or null          | `null`                         | Override the persona brain mode for Anam.                                                                                                                               |
 | `avatar_model`                                         | String or null                     | `null`                         | Override the avatar model.                                                                                                                                              |
+| `director_notes`                                       | Object or null                     | `null`                         | How the avatar acts, see [below](#how-the-avatar-acts). Needs a Cara 4 avatar model.                                                                                    |
+| `director_notes.preset_style`                          | String or null                     | `null`                         | `neutral`, `happy`, `warm`, `playful`, `supportive`, `sad`, `angry` or `distressed`. Not together with your own prompts.                                                |
+| `director_notes.custom_style_prompt`                   | String or null                     | `null`                         | Your own description, up to 2,000 characters.                                                                                                                           |
+| `director_notes.custom_idling_style_prompt`            | String or null                     | `null`                         | How the avatar acts while it is not speaking, up to 2,000 characters.                                                                                                   |
+| `director_notes.expressivity`                          | Number or null                     | `null`                         | 0–1. Anam's default for the style when unset.                                                                                                                           |
 | `language`                                             | String or null                     | `null`                         | Speech recognition language for Anam only, such as `en`. Wins over the persona's [`language`](#language).                                                               |
 | `voice_source`                                         | Object or null                     | `null`                         | Describe the original vendor voice for parity checks.                                                                                                                   |
 | `voice_source.vendor`                                  | `elevenlabs`, `cartesia` or `fish` | Required within `voice_source` | Also accepts the older key `provider`.                                                                                                                                  |
@@ -174,6 +179,21 @@ Set `language_instruction: ""` to turn it off. The SDK then adds nothing to the 
 | `data_retention`                                       | Object                             | Both defaults below            | Control what Anam retains.                                                                                                                                              |
 | `data_retention.recording`                             | Boolean                            | `false`                        | Retain the provider video recording.                                                                                                                                    |
 | `data_retention.transcripts`                           | Boolean                            | `true`                         | Retain provider transcripts for reconciliation. Set `false` to opt out of Anam transcript retention.                                                                    |
+
+### How the avatar acts
+
+Cara 4 avatars can follow a ready-made style or your own description:
+
+```python title="Backend · a warm avatar"
+anam = AnamSettings(
+    avatar_id="avatar",
+    voice_id="voice",
+    avatar_model="cara-4.1-express",
+    director_notes={"preset_style": "warm", "expressivity": 0.5},
+)
+```
+
+For your own style, use `custom_style_prompt`, for example `"Calm and serious, rarely smiles."`. This changes how the avatar looks and moves, not what it says. It has no effect after a failover to Tavus. The SDK refuses these notes for `cara-3` and for a saved `persona_id`, because Anam ignores them there. See [Anam's Director Notes](https://anam.ai/docs/personas/director-notes).
 
 ## Tavus
 

@@ -291,6 +291,7 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `brain` | `Optional[Literal['sdk', 'provider']]` | `None` | Overrides the persona and server brain mode for Anam. |
 | `prompt_override` | `str \| None` | `None` | Provider mode only. Prompt sent to Anam in place of a saved persona's own prompt, or of the persona `prompt` for an ephemeral persona. |
 | `avatar_model` | `str \| None` | `None` | Optional model override for ephemeral personas. |
+| `director_notes` | `AnamDirectorNotes \| None` | `None` | How a Cara 4 avatar acts. A dictionary works too. |
 | `language` | `str \| None` | `None` | Speech recognition language for ephemeral Anam personas only, such as en. Wins over the persona's `language`. |
 | `voice_source` | `VoiceSource \| None` | `None` | Origin of an imported voice for failover parity. |
 | `voice_detection` | `VoiceDetection \| None` | `None` | Voice activity and silence settings. |
@@ -321,6 +322,15 @@ Passed as `idle` to `build_persona`. See [End quiet calls](https://ixylor-person
 | `silence_before_auto_end_turn_seconds` | `float \| None` | `None` | Silence before ending a turn, 0.5 to 10 seconds. |
 | `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180, or 0 (no limit) with `idle`. |
 | `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. PTT sends zero. |
+
+### `AnamDirectorNotes`
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `preset_style` | `Optional[Literal['neutral', 'happy', 'warm', 'playful', 'supportive', 'sad', 'angry', 'distressed']]` | `None` | Ready-made style. Not together with your own prompts. |
+| `custom_style_prompt` | `str \| None` | `None` | Your own description of the style, up to 2,000 characters. |
+| `custom_idling_style_prompt` | `str \| None` | `None` | How the avatar acts while it is not speaking, up to 2,000 characters. |
+| `expressivity` | `float \| None` | `None` | 0 is subtle, 1 is strongest. |
 
 ### `AnamDataRetention`
 

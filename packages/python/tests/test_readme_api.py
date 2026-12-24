@@ -26,7 +26,7 @@ from ixylor_persona import (
     load_personas,
 )
 from ixylor_persona.brains import FallbackBrain
-from ixylor_persona.config import AnamDataRetention, VoiceDetection, VoiceSource
+from ixylor_persona.config import AnamDataRetention, AnamDirectorNotes, VoiceDetection, VoiceSource
 from ixylor_persona.models import _AnamCredentials, _ClientConfig, _TavusCredentials
 
 _README = Path(__file__).parents[1] / "README.md"
@@ -78,6 +78,7 @@ _MODELS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("`IdleSettings`", IdleSettings),
     ("`VoiceSource`", VoiceSource),
     ("`VoiceDetection`", VoiceDetection),
+    ("`AnamDirectorNotes`", AnamDirectorNotes),
     ("`AnamDataRetention`", AnamDataRetention),
     ("`TavusSettings`", TavusSettings),
     ("`TavusVoice`", TavusVoice),

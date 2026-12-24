@@ -19,6 +19,14 @@ Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and s
 - A custom browser adapter needs the new optional method `say` for this.
 - Custom session stores have to keep the new fields of `Session` and `TranscriptTurn`.
 
+### Install
+
+- The SDK accepts older versions of its dependencies: `openai` from 2.26, `google-genai` from 1.67 and `pyyaml` from 6.0.3. It installs next to LangChain packages that do not allow the newest ones yet.
+
+### Avatar
+
+- New `AnamSettings.director_notes` for Cara 4 avatars: a ready-made style, or your own description, and how expressive the avatar is. See [How the avatar acts](https://ixylor-persona.vercel.app/docs/personas#how-the-avatar-acts).
+
 ## 0.4.4 — 2026-12-24
 
 Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers and servers work with 0.4.4 ones.

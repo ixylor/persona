@@ -151,6 +151,28 @@ class AnamDataRetention(BaseModel):
     transcripts: bool = True
 
 
+class AnamDirectorNotes(BaseModel):
+    """How a Cara 4 avatar acts: a ready-made style, or your own description of one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    preset_style: (
+        Literal["neutral", "happy", "warm", "playful", "supportive", "sad", "angry", "distressed"]
+        | None
+    ) = None
+    custom_style_prompt: str | None = Field(default=None, min_length=1, max_length=2000)
+    custom_idling_style_prompt: str | None = Field(default=None, min_length=1, max_length=2000)
+    """How the avatar acts while it is not speaking."""
+    expressivity: float | None = Field(default=None, ge=0, le=1)
+    """0 is subtle, 1 strongest. None uses Anam's default for the style."""
+
+    @model_validator(mode="after")
+    def _check_style(self) -> AnamDirectorNotes:
+        if self.preset_style and (self.custom_style_prompt or self.custom_idling_style_prompt):
+            raise ValueError("Use either preset_style or your own style prompts, not both")
+        return self
+
+
 class AnamConfig(BaseModel):
     """Anam persona settings."""
 
@@ -164,6 +186,8 @@ class AnamConfig(BaseModel):
     (or of the persona prompt for an ephemeral Anam persona). Without it a saved Anam persona
     keeps its own prompt and never receives the persona prompt."""
     avatar_model: str | None = None
+    director_notes: AnamDirectorNotes | None = None
+    """How the avatar acts. Needs a Cara 4 avatar model."""
     language: str | None = Field(default=None, min_length=1)
     """Speech recognition language for Anam only, for example `en`, in place of the persona's
     ``language``. None uses that, or the provider default."""
@@ -179,6 +203,12 @@ class AnamConfig(BaseModel):
         elif not self.avatar_id or not self.voice_id:
             field = "avatar_id" if not self.avatar_id else "voice_id"
             raise ValueError(f"providers.anam.{field} is required without a saved persona")
+        if self.director_notes and self.persona_id:
+            raise ValueError(
+                "director_notes cannot be combined with persona_id: Anam ignores them there"
+            )
+        if self.director_notes and (self.avatar_model or "").startswith("cara-3"):
+            raise ValueError("director_notes need a Cara 4 avatar_model: cara-3 ignores them")
         return self
 
 

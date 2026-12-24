@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 import httpx
+from pydantic.alias_generators import to_camel
 
 from .._ownership import CLIENT_LABEL, _hosted_anam_label, owned_anam, owned_anam_mark, parse_time
 from ..config import Persona, VoiceDetection
@@ -141,6 +142,8 @@ class AnamAdapter:
             body["initialMessage"] = persona.greeting
         if cfg.avatar_model:
             body["avatarModel"] = cfg.avatar_model
+        if cfg.director_notes and (notes := cfg.director_notes.model_dump(exclude_none=True)):
+            body["directorNotes"] = {to_camel(name): value for name, value in notes.items()}
         if language := cfg.language or persona._language_code:
             body["languageCode"] = language
         mode: InputMode = session.input_mode
