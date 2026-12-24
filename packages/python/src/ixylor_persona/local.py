@@ -37,6 +37,9 @@ _PROVIDER_SETTINGS = (
 )
 
 
+_NEAR = frozenset(("localhost", "127.0.0.1", "::1"))
+
+
 class _LocalAdapter(FakeProviderAdapter):
     """A stand-in provider whose session id is a secret only the call's own browser knows."""
 
@@ -65,9 +68,19 @@ async def _repeat(ctx: BrainContext) -> AsyncIterator[str]:
 
 def _is_this_computer(request: Request) -> bool:
     try:
-        return request.client is not None and ip_address(request.client.host).is_loopback
+        near = request.client is not None and ip_address(request.client.host).is_loopback
     except ValueError:
         return False
+    # Behind a proxy on this computer every caller looks near: refuse what a proxy forwarded
+    # for someone else, and names other than this computer's own (DNS rebinding).
+    forwarded = request.headers.get("x-forwarded-for", "")
+    callers = [part.strip() for part in forwarded.split(",") if part.strip()]
+    host = request.headers.get("host", "").rsplit(":", 1)[0].strip("[]").lower()
+    return (
+        near
+        and all(caller in _NEAR or caller.startswith("::ffff:127.") for caller in callers)
+        and (host in _NEAR or host.endswith(".localhost"))
+    )
 
 
 def local_persona_server(brain: Brain | None = None, **options: object) -> PersonaServer:
@@ -88,7 +101,7 @@ def local_persona_server(brain: Brain | None = None, **options: object) -> Perso
         )
     adapters = {"anam": _LocalAdapter("anam"), "tavus": _LocalAdapter("tavus")}
     server = PersonaServer(
-        brain=brain or _repeat,
+        brain=brain if brain is not None or "brains" in options else _repeat,
         adapters=adapters,  # type: ignore[arg-type]
         public_base_url="https://local.invalid",
         brain_secret=secrets.token_urlsafe(32),

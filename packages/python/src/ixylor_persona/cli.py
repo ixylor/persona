@@ -37,7 +37,7 @@ from .server import _validate_server_secrets
 
 _OwnedSession = tuple[AnamAdapter | TavusAdapter, dict[str, object]]
 _ANAM_LLMS_URL = "https://api.anam.ai/v1/llms"
-_ENV_LINE = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
+_ENV_LINE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)")
 _ENV_QUOTED = re.compile(r"(?:'([^']*)'|\"([^\"]*)\")\s*(?:#.*)?")
 
 

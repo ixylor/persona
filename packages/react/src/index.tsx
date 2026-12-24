@@ -479,7 +479,7 @@ export function useMediaPermissions() {
 }
 /** Lists local devices and applies selections to the active session. */
 export function useDevices() {
-  const { client, session } = useValue();
+  const { client, session, state } = useValue();
   const [all, setAll] = useState<MediaDeviceInfo[]>([]);
   const [mic, setMic] = useState('');
   const [camera, setCamera] = useState('');
@@ -495,15 +495,18 @@ export function useDevices() {
       .catch(() => setAll([]));
   }, [client]);
   useEffect(() => {
+    // Again when the state changes: browsers name the devices only once permission is given.
     refresh();
     return client.onDeviceChange(refresh);
-  }, [client, refresh]);
+  }, [client, refresh, state]);
   return {
     microphones: all.filter((item) => item.kind === 'audioinput'),
     cameras: all.filter((item) => item.kind === 'videoinput'),
     speakers: all.filter((item) => item.kind === 'audiooutput'),
     selected: { mic, camera, speaker },
     permission,
+    /** Read the devices again, e.g. after permission was given. */
+    refresh,
     requestPermissions: async (options: { audio: boolean; video: boolean }) => {
       const result = await client.requestPermissions(options);
       setPermission(result);
@@ -820,6 +823,7 @@ export function PersonaRoom({
   const primaryButton = useRef<HTMLButtonElement>(null);
   const endButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLElement>(null);
   /** Whether keyboard/pointer focus was in this room (kept when the focused control unmounts). */
   const hadFocus = useRef(false);
   const [localError, setLocalError] = useState('');
@@ -844,9 +848,16 @@ export function PersonaRoom({
     // move focus to the room's next main control so keyboard users are not dropped to <body>.
     const active = document.activeElement;
     const lost = !active || active === document.body;
+    // With push to talk, Space talks. On a focused button it would press that button instead,
+    // and End would hang up on the first word: focus the room itself. The mode can arrive just
+    // after End got the focus here.
+    if (endButton.current && mode === 'push_to_talk') {
+      if (hadFocus.current && (lost || active === endButton.current)) root.current?.focus();
+      return;
+    }
     if (!hadFocus.current || !lost) return;
     (endButton.current ?? cancelButton.current ?? primaryButton.current)?.focus();
-  }, [state]);
+  }, [state, mode]);
   useEffect(() => {
     if (!collapsed && typeof endOfTranscript.current?.scrollIntoView === 'function')
       endOfTranscript.current.scrollIntoView({ block: 'nearest' });
@@ -914,7 +925,8 @@ export function PersonaRoom({
     );
   };
   const finish = () => {
-    act(room.end().then(() => callObserver(onEnd, undefined)));
+    // The call is over here even when the server's confirmation is late.
+    act(room.end().finally(() => callObserver(onEnd, undefined)));
   };
   const cameraToggle = () => {
     const next = !camera;
@@ -978,6 +990,8 @@ export function PersonaRoom({
     );
   return (
     <section
+      ref={root}
+      tabIndex={-1}
       className={`psdk-room ${className}`}
       data-state={state}
       onFocus={() => {
@@ -1080,6 +1094,7 @@ export function PersonaRoom({
                         .prepareMicrophone({ deviceId: devices.selected.mic || undefined })
                         .then(() => {
                           setLocalError('');
+                          devices.refresh();
                           setMeterStream(room.client.devices.getStream() ?? null);
                         }),
                     )
@@ -1156,6 +1171,8 @@ export function PersonaRoom({
                 chosenMode.current = next;
                 setMode(next);
                 if (session) act(session.setInputMode(next));
+                // Space must now talk, not press this button again.
+                if (next === 'push_to_talk') root.current?.focus();
               }}
             >
               {mode === 'hands_free' ? 'Use push to talk' : 'Use hands free'}

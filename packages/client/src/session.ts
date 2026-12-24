@@ -79,6 +79,7 @@ export class PersonaSession {
   private queue: Promise<void> = Promise.resolve();
   private ended = false;
   private connecting?: Promise<void>;
+  private holdUnsupported = false;
   private sessionDeadline?: ReturnType<typeof setTimeout>;
   /** When the session's time is used up, on this browser's clock. */
   private endsAt?: number;
@@ -231,6 +232,9 @@ export class PersonaSession {
         logger,
         post: (body, signal) =>
           this.api.turn(this.grant.session_id, body, signal, this.clientToken),
+        holdStarted: () => {
+          this.announceHold();
+        },
         deliver: (text) => this.deliver(text),
         record: (text, turnId) => this.prepareTranscriptTurn(text, turnId),
         emitTurn: (event) => {
@@ -264,6 +268,18 @@ export class PersonaSession {
     window.addEventListener('pagehide', this.pagehide);
     document.addEventListener('visibilitychange', this.visibilityChanged);
     if (devices.speaker) void this.setSpeakerDevice(devices.speaker).catch(() => undefined);
+  }
+  /**
+   * Tell the server that new speech begins, so no late provider request gets the previous
+   * answer. Best effort: a server before 0.4.3 refuses the action and is not asked again.
+   */
+  private announceHold(): void {
+    if (this.holdUnsupported || this.hosted()) return;
+    this.api
+      .turn(this.grant.session_id, { action: 'hold' }, undefined, this.clientToken)
+      .catch((cause: unknown) => {
+        if (cause instanceof PersonaError && cause.status === 422) this.holdUnsupported = true;
+      });
   }
   /** Send a committed turn to the live provider (the turn controller waits for one). */
   private async deliver(text: string): Promise<void> {

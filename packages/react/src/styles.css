@@ -33,6 +33,9 @@
   display: flex;
   flex-direction: column;
 }
+.psdk-room:focus {
+  outline: none;
+}
 .psdk-video {
   position: relative;
   flex: 1;

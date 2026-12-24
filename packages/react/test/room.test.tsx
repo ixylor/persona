@@ -1237,3 +1237,23 @@ it('shows the camera as off again when it cannot be opened', async () => {
   expect(await screen.findByText('Could not access camera')).toBeVisible();
   expect(screen.getByText('Camera off')).toBeVisible();
 });
+
+it('names the devices once permission is given', async () => {
+  const mic = (label: string) =>
+    ({ kind: 'audioinput', deviceId: label ? 'usb' : '', label }) as MediaDeviceInfo;
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([mic('')]);
+  mount();
+  await act(async () => {});
+  vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([mic('USB headset')]);
+  fireEvent.click(screen.getByRole('button', { name: 'Test microphone' }));
+  expect(await screen.findByRole('option', { name: 'USB headset' })).toBeInTheDocument();
+});
+it('calls onEnd although the server confirms late', async () => {
+  const onEnd = vi.fn();
+  mount({ onEnd });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const end = await screen.findByRole('button', { name: 'End' });
+  fetcher.mockRejectedValueOnce(new Error('end timed out'));
+  fireEvent.click(end);
+  await waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
+});

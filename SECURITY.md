@@ -6,7 +6,7 @@ Ixylor Persona is in alpha. Security fixes are made on the latest release only.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.1.x   | Yes       |
+| 0.4.x   | Yes       |
 
 ## Reporting a vulnerability
 

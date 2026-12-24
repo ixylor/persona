@@ -116,7 +116,10 @@ export class TavusAdapter implements ClientAdapter {
       // Muted or push-to-talk users must not send audio before the first controls apply.
       startAudioOff: context.micMuted,
       audioSource: context.micStream.getAudioTracks()[0],
-      videoSource: context.cameraToProvider ? context.devices.camera : undefined,
+      // Left out without a chosen camera: Daily rejects the call when the key is undefined.
+      ...(context.cameraToProvider && context.devices.camera
+        ? { videoSource: context.devices.camera }
+        : {}),
       inputSettings: { audio: { processor: { type: 'none' } } },
     });
     ownedCalls.set(call, this);

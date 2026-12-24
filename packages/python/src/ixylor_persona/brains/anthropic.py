@@ -24,7 +24,7 @@ class AnthropicBrain:
         *,
         model: str = "claude-opus-5-5",
         effort: Literal["low", "medium", "high", "max"] | None = None,
-        max_tokens: int = 1024,
+        max_tokens: int = 4096,
         api_key: str | None = None,
         client: AsyncAnthropic | None = None,
         name: str = "anthropic",

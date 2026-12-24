@@ -46,6 +46,8 @@ _RETRY_WINDOW_SECONDS = 2.0
 _FINALIZE_TIMEOUT_SECONDS = 5.0
 _HANDS_FREE_CUTOFF_SECONDS = 0.5
 _ANAM_COMPLAINT = "Validation feedback:\n"
+_MAX_USER_TEXT = 16_000
+"""Longest user text of one turn, in characters: far beyond speech, but not unlimited."""
 _DROPPED_TURN_SECONDS = 30.0
 _TRAILING_SPEECH_SECONDS = 2.5
 """How long after a committed turn Anam may still send speech from before the release."""
@@ -144,6 +146,8 @@ class _Generation:
         self._cancel_requested = False
         self._running = False
         self._answer_closed = False
+        self.before_hold = False
+        """True once the user pressed to talk again: later requests are new speech."""
         self.persisting = asyncio.Lock()
         self._on_done: Callable[[_Generation], None] | None = None
         self._started_at = time.monotonic()
@@ -385,21 +389,37 @@ class BrainRuns:
             (
                 g
                 for g in self._active.get(sid, [])
-                if g.user_text == user_text and not g.done and not g.context.cancelled.is_set()
+                if g.user_text == user_text
+                and not g.done
+                and not g.before_hold
+                and not g.context.cancelled.is_set()
             ),
             None,
         )
 
     def dropped(self, generation: _Generation) -> None:
         """Remember a committed turn whose provider request went away before it was answered."""
-        if generation.committed and not generation.context.cancelled.is_set():
+        if (
+            generation.committed
+            and not generation.before_hold
+            and not generation.context.cancelled.is_set()
+        ):
             self._dropped[generation.sid] = generation
+
+    def hold_started(self, sid: str) -> None:
+        """The user began a new hold: no late request may get an earlier answer any more."""
+        self._dropped.pop(sid, None)
+        for generation in self._active.get(sid, []):
+            generation.before_hold = True
+        if (recent := self._recent.get(sid)) is not None:
+            recent.before_hold = True
 
     def committed(self, sid: str) -> _Generation | None:
         """Return the running or just finished answer to a committed push-to-talk turn."""
         for generation in self._active.get(sid, []):
             if (
                 generation.committed
+                and not generation.before_hold
                 and not generation.done
                 and not generation.context.cancelled.is_set()
             ):
@@ -408,6 +428,7 @@ class BrainRuns:
         if (
             recent is not None
             and recent.committed
+            and not recent.before_hold
             and recent.finished_at is not None
             and self._clock() - recent.finished_at <= _RETRY_WINDOW_SECONDS
         ):
@@ -622,12 +643,6 @@ async def handle_brain(
             and message.get("role") == "user"
             and isinstance(message.get("content"), str)
         ]
-        # Anam answers silence with a request of its own that complains about the empty reply.
-        # That text is Anam's, never something the user said.
-        complaint = bool(spoken) and spoken[-1].startswith(_ANAM_COMPLAINT)
-        raw_text = next(
-            (text for text in reversed(spoken) if not text.startswith(_ANAM_COMPLAINT)), None
-        )
     except (ValueError, TypeError):
         return JSONResponse({"error": "invalid_request"}, status_code=400)
 
@@ -651,11 +666,19 @@ async def handle_brain(
             return _empty_completion(model, streaming)
         if session.persona._brain_mode(provider) == "provider":
             return JSONResponse({"error": "provider_brain"}, status_code=403)
-        if raw_text is None:
+        # Anam answers silence with a request of its own that complains about the empty reply.
+        # That text is Anam's, never something the user said.
+        complaint = provider == "anam" and bool(spoken) and spoken[-1].startswith(_ANAM_COMPLAINT)
+        if complaint:
+            spoken = [text for text in spoken if not text.startswith(_ANAM_COMPLAINT)]
+        if not spoken:
             return JSONResponse({"error": "missing_user_turn"}, status_code=400)
+        raw_text = spoken[-1][:_MAX_USER_TEXT]
         # Only Tavus inserts perception blocks into user text.
         heard = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
         user_text = strip_noise(heard) or heard
+        if not user_text:  # e.g. only what the camera saw: nobody said anything
+            return _empty_completion(model, streaming)
         committed = False
         turn_id: str | None = None
         repeated: _Generation | None = None
@@ -717,7 +740,10 @@ async def handle_brain(
                 and bool(
                     previous
                     and previous.text == user_text
-                    and (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+                    and (
+                        complaint
+                        or (utcnow() - previous.ts).total_seconds() <= _RETRY_WINDOW_SECONDS
+                    )
                 )
             )
             if not duplicate:

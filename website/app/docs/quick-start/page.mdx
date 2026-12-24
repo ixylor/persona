@@ -81,7 +81,7 @@ class StartRequest(BaseModel):
 async def start(request: Request, data: StartRequest):
     supplied = request.headers.get("X-Demo-Access-Key", "").encode()
     expected = os.environ["PERSONA_DEMO_ACCESS_KEY"].encode()
-    if not compare_digest(supplied, expected):
+    if not expected or not compare_digest(supplied, expected):
         raise HTTPException(401, {"error": "unauthorized"})
 
     try:

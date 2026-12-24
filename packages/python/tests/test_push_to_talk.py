@@ -552,7 +552,7 @@ async def test_turn_route_on_ended_session_is_410() -> None:
     "body",
     [
         {},
-        {"action": "hold"},
+        {"action": "listen"},
         {"action": "mode", "mode": "walkie"},
         {"action": "mode"},
         {"action": "commit", "turn_id": "t1"},

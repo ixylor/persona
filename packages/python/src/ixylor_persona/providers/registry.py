@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -29,8 +29,8 @@ _ProviderName = Literal["anam", "tavus"]
 class _AdapterSettings:
     public_base_url: str
     prefix: str
-    brain_secret: str
-    tavus_callback_secret: str
+    brain_secret: str = field(repr=False)
+    tavus_callback_secret: str = field(repr=False)
     anam_llm_id: str | None
     anam_api_key_id: str | None
     http_client: httpx.AsyncClient | None

@@ -5,13 +5,21 @@ from collections.abc import AsyncIterator
 from datetime import timedelta
 
 import pytest
+from fastapi import FastAPI
 from test_server import brain_body, client, create, fixture
 
-from ixylor_persona import BrainContext
+from ixylor_persona import (
+    AnamSettings,
+    BrainContext,
+    PersonaServer,
+    SessionStartError,
+    build_persona,
+)
 from ixylor_persona.brain import ptt_text_hash
 from ixylor_persona.brains.google import GoogleBrain
 from ixylor_persona.marker import strip_noise
 from ixylor_persona.models import PendingCommit, utcnow
+from ixylor_persona.testing import FakeProviderAdapter
 
 BRAIN = "/persona/brain/chat/completions"
 AUTH = {"Authorization": "Bearer secret"}
@@ -197,3 +205,175 @@ async def test_new_words_said_later_do_not_get_the_old_answer(monkeypatch) -> No
         await asyncio.sleep(0.01)
         other = await http.post(BRAIN, json=brain_body(sid, "Something new"), headers=AUTH)
         assert "Hello" not in other.text
+
+
+async def test_a_quickly_ended_call_does_not_block_the_users_next_one(monkeypatch) -> None:
+    """Anam lists a new call only after some seconds; the user may have ended it by then."""
+    listed = False
+    adapter = FakeProviderAdapter("anam", token_only=True)
+    owned_attempt = adapter.owned_attempt
+
+    async def not_listed_yet(identifier: str, session_id: str) -> str | None:
+        if not listed:
+            raise ConnectionError("404: no such session yet")
+        return await owned_attempt(identifier, session_id)
+
+    monkeypatch.setattr(adapter, "owned_attempt", not_listed_yet)
+    server = PersonaServer(
+        brain=_hello,
+        public_base_url="https://host",
+        brain_secret="secret",
+        adapters={"anam": adapter},
+        max_sessions_per_user=1,
+    )
+    server._claim_delays = (0.02,) * 50
+    persona = build_persona(
+        prompt="p", providers=["anam"], anam=AnamSettings(avatar_id="a", voice_id="v")
+    )
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http, server.lifespan(app):
+        grant = await server.create_session(persona, user_id="u1")
+        call = adapter.open_anam_session(grant.credentials.session_token)  # type: ignore[union-attr]
+        reported = await http.post(
+            f"/persona/sessions/{grant.session_id}/provider-session",
+            headers={"Authorization": f"Bearer {grant.client_token}"},
+            json={"provider": "anam", "provider_session_id": call},
+        )
+        assert reported.status_code == 503  # the browser may retry, or be gone
+        assert await server.end_session(grant.session_id) == "pending"
+        listed = True
+        for _ in range(100):
+            if not await server.list_sessions():
+                break
+            await asyncio.sleep(0.02)
+        assert call in adapter.stopped
+        await server.create_session(persona, user_id="u1")
+
+
+async def test_a_reported_call_that_is_not_ours_is_never_stopped() -> None:
+    adapter = FakeProviderAdapter("anam", token_only=True)
+    server = PersonaServer(
+        brain=_hello,
+        public_base_url="https://host",
+        brain_secret="secret",
+        adapters={"anam": adapter},
+    )
+    server._claim_delays = (0.01, 0.01)
+    persona = build_persona(
+        prompt="p", providers=["anam"], anam=AnamSettings(avatar_id="a", voice_id="v")
+    )
+    app = FastAPI(lifespan=server.lifespan)
+    app.include_router(server.router, prefix="/persona")
+    async with client(app) as http, server.lifespan(app):
+        victim = await server.create_session(persona)
+        call = adapter.open_anam_session(victim.credentials.session_token)  # type: ignore[union-attr]
+        attacker = await server.create_session(persona)
+        await http.post(
+            f"/persona/sessions/{attacker.session_id}/provider-session",
+            headers={"Authorization": f"Bearer {attacker.client_token}"},
+            json={"provider": "anam", "provider_session_id": call},
+        )
+        await server.end_session(attacker.session_id)
+        await asyncio.sleep(0.1)
+        assert call not in adapter.stopped
+
+
+async def _hello(_ctx: BrainContext) -> AsyncIterator[str]:
+    yield "Hello"
+
+
+async def test_a_new_hold_never_gets_the_previous_answer(monkeypatch) -> None:
+    app, server, *_ = fixture()
+    release = asyncio.Event()
+    asked = asyncio.Event()
+
+    async def long_answer(_ctx: BrainContext) -> AsyncIterator[str]:
+        yield "The old answer"
+        asked.set()
+        await release.wait()
+
+    monkeypatch.setattr(server, "_brain", long_answer)
+    async with client(app) as http:
+        grant = await create(http)
+        sid = str(grant["session_id"])
+        session = await server.store.get(sid)
+        assert session
+        session.input_mode = "push_to_talk"
+        session.ptt_commits = [
+            PendingCommit("t1", ptt_text_hash("First"), utcnow() + timedelta(seconds=30))
+        ]
+        first = asyncio.create_task(http.post(BRAIN, json=brain_body(sid, "First"), headers=AUTH))
+        await asked.wait()
+        held = await http.post(
+            f"/persona/sessions/{sid}/turn",
+            headers={"Authorization": f"Bearer {grant['client_token']}"},
+            json={"action": "hold"},
+        )
+        assert held.status_code == 200
+        for body in (
+            brain_body(sid, "Wait"),
+            brain_body(sid, "First"),
+            _with_feedback(brain_body(sid), "Wait"),
+        ):
+            answer = await http.post(BRAIN, json=body, headers=AUTH)
+            assert "The old answer" not in answer.text
+        release.set()
+        await first
+
+
+async def test_anams_complaint_does_not_record_a_sentence_twice(monkeypatch) -> None:
+    app, server, *_ = fixture()
+    monkeypatch.setattr("ixylor_persona.brain._RETRY_WINDOW_SECONDS", 0.0)
+
+    async def silent(_ctx: BrainContext) -> AsyncIterator[str]:
+        if False:
+            yield ""
+
+    monkeypatch.setattr(server, "_brain", silent)
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        await http.post(BRAIN, json=brain_body(sid, "Hello?"), headers=AUTH)
+        await asyncio.sleep(0.01)
+        await http.post(BRAIN, json=_with_feedback(brain_body(sid), "Hello?"), headers=AUTH)
+        session = await server.store.get(sid)
+        assert session and [t.text for t in session.history] == ["Hello?"]
+
+
+async def test_a_cancelled_start_does_not_lock_the_user_out() -> None:
+    adapter = FakeProviderAdapter("anam", token_only=True)
+    server = PersonaServer(
+        brain=_hello,
+        public_base_url="https://host",
+        brain_secret="secret",
+        adapters={"anam": adapter},
+        max_sessions_per_user=1,
+        max_concurrent_sessions=2,
+    )
+    persona = build_persona(
+        prompt="p", providers=["anam"], anam=AnamSettings(avatar_id="a", voice_id="v")
+    )
+    async with server.lifespan(FastAPI()):
+        first = await server.create_session(persona, user_id="u1")
+        with pytest.raises(SessionStartError, match="limit"):
+            await server.create_session(persona, user_id="u1")
+        await server.end_session(first.session_id)  # Anam was never opened
+        second = await server.create_session(persona, user_id="u1")
+        await server.end_session(second.session_id)
+        with pytest.raises(SessionStartError) as refused:  # the money limit still counts both
+            await server.create_session(persona, user_id="u1")
+        assert refused.value.code == "budget_exceeded"
+
+
+async def test_a_very_long_message_is_cut_and_a_broken_end_body_is_refused() -> None:
+    app, _, _, _, seen, _ = fixture()
+    async with client(app) as http:
+        grant = await create(http)
+        sid = str(grant["session_id"])
+        await http.post(BRAIN, json=brain_body(sid, "a" * 50_000), headers=AUTH)
+        assert len(seen[-1].messages[-1]["content"]) == 16_000
+        for body in ("[" * 100_000, '{"client_token": "\\ud800"}'):
+            ended = await http.post(
+                f"/persona/sessions/{sid}/end", content=body[:15_000], headers={"Authorization": ""}
+            )
+            assert ended.status_code == 401

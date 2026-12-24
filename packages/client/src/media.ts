@@ -218,7 +218,7 @@ export class DeviceManager {
     const next = this.current(
       epoch,
       await mediaDevices().getUserMedia({
-        audio: { deviceId: { exact: id } },
+        audio: id ? { deviceId: { exact: id } } : true, // '' is the browser's default
         video: false,
       }),
     );

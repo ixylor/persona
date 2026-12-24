@@ -349,7 +349,8 @@ class FallbackBrain:
                     return
                 sticky = kind in ("refusal", "content_filter")
                 if sticky:
-                    state.start = max(state.start, index + 1)
+                    # The last model keeps answering: refusing one message must not end the talk.
+                    state.start = max(state.start, min(index + 1, len(order) - 1))
                 self._record(name, kind, ctx, circuit, trial)
             finally:
                 if trial:

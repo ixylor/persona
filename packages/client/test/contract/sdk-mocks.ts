@@ -247,6 +247,10 @@ export function createDailySdkMock(): DailySdkMock {
   } satisfies DailyMethods;
   const factory = {
     createCallObject(initial?: Parameters<DailyCallFactory['createCallObject']>[0]): DailyCall {
+      // The real SDK throws for these keys when they are present but undefined.
+      for (const key of ['audioSource', 'videoSource'] as const)
+        if (initial && key in initial && initial[key] === undefined)
+          throw new Error(key + ' must be a MediaStreamTrack, boolean, or a string');
       options = initial;
       muted = initial?.startAudioOff === true;
       camera = initial?.startVideoOff !== true;

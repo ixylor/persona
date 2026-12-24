@@ -738,14 +738,14 @@ describe('R20: turn timing', () => {
     let answer: (value: Response) => void = () => undefined;
     session = await client(() => adapter).connect({ persona: 'coach' });
     await flush();
-    fetcher.mockImplementationOnce((url: string, init?: RequestInit) => {
-      posts.push({
-        url,
-        body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
-          string,
-          unknown
-        >,
-      });
+    const other = fetcher.getMockImplementation();
+    fetcher.mockImplementation((url: string, init?: RequestInit) => {
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+        string,
+        unknown
+      >;
+      if (body.action !== 'commit') return other?.(url, init) ?? Promise.reject(new Error(url));
+      posts.push({ url, body });
       return new Promise<Response>((resolve) => {
         answer = resolve;
       });

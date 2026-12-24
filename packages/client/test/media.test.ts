@@ -205,3 +205,11 @@ describe('DeviceManager', () => {
     });
   });
 });
+
+it('returns to the default microphone when "" is chosen', async () => {
+  const devices = new DeviceManager();
+  await devices.requestPermissions({ audio: true, video: false });
+  await devices.setMicDevice('');
+  expect(getUserMedia).toHaveBeenLastCalledWith({ audio: true, video: false });
+  devices.stop();
+});
