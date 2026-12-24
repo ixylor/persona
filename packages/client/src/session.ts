@@ -141,6 +141,9 @@ export class PersonaSession {
   /** An automatic failover whose answer was lost; the server recognises the repetition. */
   private lostFailover?: { reason: string; target?: string };
   private failoverTries = 0;
+  private checkingMicrophone = false;
+  /** The application was told that no microphone is left. */
+  private microphoneLost = false;
   private slowHeartbeats = 0;
   private lastWeak = -Infinity;
   private weakSide?: NetworkEvent['side'];
@@ -673,6 +676,7 @@ export class PersonaSession {
       this.endingSoon = true;
       this.events.emit('ending_soon', { ends_in_seconds: answer.endingSoon });
     }
+    if (this.mediaLive()) void this.checkMicrophone();
     if (!resumed) return;
     this.slowHeartbeats = elapsed > 2000 ? this.slowHeartbeats + 1 : 0;
     if (this.slowHeartbeats >= 2) this.weakNetwork('server');
@@ -882,12 +886,15 @@ export class PersonaSession {
       return;
     }
     this.adapter = adapter;
-    if (!liveMicrophone(this.media.getStream())) {
+    // A device that slept, or an unplugged headset, ends the microphone of an earlier attempt.
+    if (!liveMicrophone(this.media.getStream()) && !(await this.reopenMicrophone())) {
+      if (this.isAttemptCancelled(token)) return;
       const error = microphoneNotReady();
       this.error(error.code, error.message);
       await this.closeFailedSession();
       return;
     }
+    if (this.isAttemptCancelled(token)) return;
     // On a greeting attempt of a provider that does not listen while greeting, push to
     // talk waits for the greeting to end (or GREETING_GATE_MS after the start).
     this.setGreetingGate(
@@ -1691,6 +1698,45 @@ export class PersonaSession {
     if (this.cameraShared === shared) return;
     this.cameraShared = shared;
     this.events.emit('cameraSharing', shared);
+  }
+  /** Open the microphone again after the browser ended it; the default if the chosen one is gone. */
+  private async reopenMicrophone(): Promise<boolean> {
+    for (const id of new Set([this.devices.mic ?? '', ''])) {
+      try {
+        await this.media.setMicDevice(id);
+        return liveMicrophone(this.media.getStream()) !== undefined;
+      } catch (cause) {
+        this.logger.warn('microphone.reopen_failed', {
+          session_id: this.id,
+          error_class: cause instanceof Error ? cause.name : 'unknown',
+        });
+      }
+    }
+    return false;
+  }
+  /** Nobody hears a user whose microphone ended during the call: replace it. */
+  private async checkMicrophone(): Promise<void> {
+    if (this.checkingMicrophone || liveMicrophone(this.media.getStream())) return;
+    this.checkingMicrophone = true;
+    try {
+      const attempt = this.grant.attempt;
+      if (await this.reopenMicrophone()) {
+        this.microphoneLost = false;
+        const id = this.media.deviceId('audio');
+        if (id && !this.ended && attempt === this.grant.attempt)
+          await this.adapter?.setMicDevice(id);
+      } else if (!this.microphoneLost && !this.ended) {
+        this.microphoneLost = true;
+        this.events.emit('error', new PersonaError('microphone_lost', 'The microphone is gone'));
+      }
+    } catch (cause) {
+      this.logger.warn('microphone.reopen_failed', {
+        session_id: this.id,
+        error_class: cause instanceof Error ? cause.name : 'unknown',
+      });
+    } finally {
+      this.checkingMicrophone = false;
+    }
   }
   /** Select a microphone. */
   async setMicDevice(id: string): Promise<void> {

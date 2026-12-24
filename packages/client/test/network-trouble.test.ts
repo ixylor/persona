@@ -342,3 +342,43 @@ it('a rejoin answered with 503 by a restarting proxy waits', async () => {
   await wait(5);
   expect(session.getState()).not.toMatch(/error|ended/);
 });
+
+const endMicrophones = (): void => {
+  for (const track of ConformanceTrack.all) track.stop();
+};
+
+it('opens the microphone again when a sleep ended it, before it rejoins', async () => {
+  await connect();
+  await wait(1);
+  const replacement = new FakeAdapter();
+  answerBeat = () => ({ body: { ok: true, rejoin: true } });
+  answerFailover = () => {
+    answerBeat = () => ({ body: { ok: true, rejoin: false } });
+    adapter = replacement;
+    return { body: { ...grant, attempt: 2 } };
+  };
+  endMicrophones();
+  vi.setSystemTime(Date.now() + 40_000);
+  adapter.emit('failure', { provider: 'anam', kind: 'transport_lost' });
+  await wait(5);
+  expect([session.getState(), errors]).toEqual(['live', []]);
+  expect(replacement.contexts[0]?.micStream.getAudioTracks()[0]?.readyState).toBe('live');
+});
+
+it('replaces a microphone that is lost during the call, and says so when it cannot', async () => {
+  await connect();
+  await wait(1);
+  const open = vi.spyOn(navigator.mediaDevices, 'getUserMedia');
+  open.mockRejectedValue(new DOMException('gone', 'NotFoundError'));
+  endMicrophones();
+  await wait(31);
+  expect(errors).toEqual(['microphone_lost']); // once, however often it is tried
+  expect(session.getState()).toBe('live');
+  open.mockImplementation(() =>
+    Promise.resolve(
+      new ConformanceStream([new ConformanceTrack('audio', 'headset')]) as unknown as MediaStream,
+    ),
+  );
+  await wait(11);
+  expect(adapter.calls).toContain('mic:headset');
+});
