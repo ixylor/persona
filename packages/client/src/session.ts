@@ -615,7 +615,7 @@ export class PersonaSession {
       return false;
     }
     // Only a frame after that report proves that the connection lives.
-    const closedSince = this.mediaClosedAt >= Math.max(since, this.lastFrame);
+    const closedSince = this.mediaClosedAt >= this.lastFrame;
     if (!answer.rejoin && !this.needsRestart && !closedSince && this.lastFrame > since) {
       this.recovered(side);
       return false; // This answer was sent before the avatar recovered.

@@ -565,3 +565,33 @@ it('leaves a connection alone that plays again after the provider reported it lo
   await wait(3);
   expect([session.getState(), failover.mock.calls.length]).toEqual(['live', 0]);
 });
+
+it.each([0, 1])(
+  'rejoins a hidden page whose connection closed while the server was away, clock step %s ms',
+  async (tick) => {
+    await connect();
+    await wait(1);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const failover = vi.fn(() => {
+      adapter = new FakeAdapter();
+      return { body: { ...grant, attempt: 2 } };
+    });
+    answerFailover = failover;
+    answerBeat = () => Promise.reject(new Error('unreachable'));
+    await wait(11);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {
+      vi.setSystemTime(Date.now() + tick);
+    });
+    adapter.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
+      transport: true,
+    });
+    await wait(3);
+    answerBeat = () => ({ body: { ok: true, rejoin: false } });
+    await wait(300);
+    warn.mockRestore();
+    hidden.mockRestore();
+    expect([session.getState(), failover.mock.calls.length]).toEqual(['live', 1]);
+  },
+);
