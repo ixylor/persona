@@ -97,6 +97,8 @@ _CALLBACK_SECRET_MAX_BYTES = 256
 """Tavus accepts callback secrets of 1..256 UTF-8 bytes."""
 _INITIAL_SWEEP_SECONDS = 30
 _LISTING_TIMEOUT_SECONDS = 20
+_HOOKS_DRAIN_SECONDS = 5.0
+"""Longest time shutdown waits for application callbacks, so the last turns are delivered."""
 _ANAM_LOOKUP_INTERVAL = timedelta(seconds=2)
 _MAX_WEBHOOK_BYTES = 256 * 1024
 _WEBHOOK_HANDLE_SECONDS = 2
@@ -107,6 +109,7 @@ _BODY_LIMITS = {
     "/sessions/{sid}/end": 16 * 1024,
     "/sessions/{sid}/failover": 64 * 1024,
     "/sessions/{sid}/provider-session": 16 * 1024,
+    "/local/say": 32 * 1024,
 }
 _MAX_BRAIN_BYTES = 4 * 1024 * 1024
 _FAILOVER_LOG_REASONS = {
@@ -1168,20 +1171,7 @@ class PersonaServer:
                 raise HTTPException(401, detail={"error": "unauthorized"})
             if self._brain is None:
                 raise HTTPException(403, detail={"error": "provider_brain"})
-            return await handle_brain(
-                request,
-                self.store,
-                self._brain,
-                self._on_transcript,
-                self._on_event,
-                self._brain_keepalive_seconds,
-                self._runs,
-                self._consume_commit,
-                self._hooks,
-                self._brain_first,
-                self._brain_idle,
-                admission_lock=self._locks.hold,
-            )
+            return await self._answer(request)
 
         for path in (
             "/brain/v1/chat/completions",
@@ -1235,6 +1225,24 @@ class PersonaServer:
             if len(self._seen_webhooks) > 10_000:
                 self._seen_webhooks.popitem(last=False)
             return {"ok": True}
+
+    async def _answer(self, request: Request) -> Response:
+        """Answer an already authenticated provider request with the application brain."""
+        assert self._brain is not None
+        return await handle_brain(
+            request,
+            self.store,
+            self._brain,
+            self._on_transcript,
+            self._on_event,
+            self._brain_keepalive_seconds,
+            self._runs,
+            self._consume_commit,
+            self._hooks,
+            self._brain_first,
+            self._brain_idle,
+            admission_lock=self._locks.hold,
+        )
 
     async def _handle_webhook(self, event: dict[str, object], key: str) -> None:
         kind = event.get("event_type")
@@ -2155,7 +2163,7 @@ class PersonaServer:
             self._log_failure("shutdown.drain.failed", exc)
             left = []
         # Hooks queued by the drain get what is left of a short grace period, then stop.
-        await self._hooks.close(1.0)
+        await self._hooks.close(_HOOKS_DRAIN_SECONDS)
         if left:
             _log.error(
                 "shutdown.drain.incomplete",

@@ -27,6 +27,7 @@ Use provider keys and `PersonaServer.from_env(brain_mode="provider")`. Supply An
 
 ## Docs
 
+- [Try it without keys](https://ixylor-persona.vercel.app/docs/local-mode)
 - [Quick start and complete integration](https://ixylor-persona.vercel.app/docs/quick-start)
 - [Provider setup](https://ixylor-persona.vercel.app/docs/provider-setup)
 - [Runtime personas](https://ixylor-persona.vercel.app/docs/runtime-personas)

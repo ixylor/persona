@@ -36,6 +36,7 @@ export const docsNav: DocGroup[] = [
     title: 'Start here',
     items: [
       { href: '/docs', title: 'Introduction' },
+      { href: '/docs/local-mode', title: 'Try it without keys' },
       { href: '/docs/quick-start', title: 'Quick start' },
       { href: '/docs/how-it-works', title: 'How it works' },
     ],
