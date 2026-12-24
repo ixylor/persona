@@ -145,8 +145,8 @@ export class PersonaSession {
   private lastOffline = -Infinity;
   /** Why the provider ended the call, until the server has said whether it was told to. */
   private providerClosed?: string;
-  /** The adapter reported that its connection is gone, not only that no frames arrive. */
-  private mediaClosed = false;
+  /** When the adapter reported that its connection is gone, not only that no frames arrive. */
+  private mediaClosedAt = -Infinity;
   /** An automatic failover whose answer was lost; the server recognises the repetition. */
   private lostFailover?: { reason: string; target?: string };
   private failoverTries = 0;
@@ -614,7 +614,9 @@ export class PersonaSession {
       queue(() => this.providerDown(closed));
       return false;
     }
-    if (!answer.rejoin && !this.needsRestart && this.lastFrame > since) {
+    // Only a frame after that report proves that the connection lives.
+    const closedSince = this.mediaClosedAt >= Math.max(since, this.lastFrame);
+    if (!answer.rejoin && !this.needsRestart && !closedSince && this.lastFrame > since) {
       this.recovered(side);
       return false; // This answer was sent before the avatar recovered.
     }
@@ -622,7 +624,7 @@ export class PersonaSession {
       // The server may answer before the existing media connection recovers.
       this.framesUntil ??= this.clock.now() + REJOIN_CHECK_MS;
       if (this.clock.now() < this.framesUntil) return false;
-      if (!this.mediaClosed && (document.hidden || this.autoplayBlocked)) {
+      if (!closedSince && (document.hidden || this.autoplayBlocked)) {
         // Such a page shows no frames, so their absence proves nothing.
         this.recovered(side);
         return false;
@@ -850,7 +852,7 @@ export class PersonaSession {
     const attemptNumber = this.grant.attempt;
     this.attemptStarted = this.clock.now();
     this.latched = false;
-    this.mediaClosed = false;
+    this.mediaClosedAt = -Infinity;
     this.pendingFailure = undefined;
     this.autoplayBlocked = false;
     this.lastSeq = undefined;
@@ -1223,7 +1225,7 @@ export class PersonaSession {
   }
   private failure(signal: FailureSignal): void {
     if (signal.provider === this.grant.provider && signal.kind !== 'media_stall')
-      this.mediaClosed = true;
+      this.mediaClosedAt = this.clock.now();
     if (this.ended || this.latched || signal.provider !== this.grant.provider) return;
     this.logger.warn('adapter.failure', {
       session_id: this.grant.session_id,
@@ -1485,6 +1487,9 @@ export class PersonaSession {
           if (!network) this.lostFailover = { reason, target };
           this.heartbeatFailed();
           this.waitForNetwork('user', true);
+          if (this.heartbeatTimer) this.clock.clearTimeout(this.heartbeatTimer);
+          this.heartbeatTimer = undefined;
+          this.scheduleHeartbeat(); // soon: the replacement may be waiting already
           return;
         }
       }

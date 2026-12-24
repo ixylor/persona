@@ -503,3 +503,65 @@ it('a lost failover answer and a longer drop do not end the call ', async () => 
   await wait(10);
   expect([calls, session.getState()]).toEqual([2, 'live']);
 });
+
+it.each([false, true])(
+  'rejoins when a late frame came before the provider connection closed, page hidden: %s',
+  async (hide) => {
+    await connect();
+    await wait(1);
+    const events: string[] = [];
+    session.on('network', (event) => events.push(event.state));
+    const failover = vi.fn(() => {
+      adapter = new FakeAdapter();
+      return { body: { ...grant, attempt: 2 } };
+    });
+    answerFailover = failover;
+    online.mockReturnValue(false);
+    window.dispatchEvent(new Event('offline'));
+    await wait(0.3);
+    adapter.emit('videoFrame', undefined); // the jitter buffer runs out
+    await wait(5);
+    adapter.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
+      transport: true,
+    });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(hide);
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    await wait(hide ? 600 : 20);
+    const result = [session.getState(), failover.mock.calls.length, events];
+    hidden.mockRestore();
+    expect(result).toEqual(['live', 1, ['lost', 'rejoining', 'back']]);
+  },
+);
+
+it('a lost failover answer is repeated within 3 s', async () => {
+  await connect();
+  await wait(1);
+  const at: number[] = [];
+  answerFailover = () => {
+    at.push(Date.now());
+    return at.length === 1 ? Promise.reject(new Error('lost')) : { body: nextGrant };
+  };
+  adapter.emit('failure', { provider: 'anam', kind: 'replica_left' });
+  await wait(12);
+  expect((at[1] ?? Infinity) - (at[0] ?? 0)).toBeLessThanOrEqual(3000);
+});
+
+it('leaves a connection alone that plays again after the provider reported it lost', async () => {
+  await connect();
+  await wait(1);
+  const failover = vi.fn(() => ({ body: { ...grant, attempt: 2 } }));
+  answerFailover = failover;
+  online.mockReturnValue(false);
+  window.dispatchEvent(new Event('offline'));
+  await wait(1);
+  adapter.emit('failure', { provider: 'anam', kind: 'disconnect', transport: true });
+  await wait(1);
+  adapter.emit('videoFrame', undefined);
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event('online'));
+  await wait(3);
+  expect([session.getState(), failover.mock.calls.length]).toEqual(['live', 0]);
+});
