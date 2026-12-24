@@ -363,3 +363,44 @@ async def test_setup_refuses_conflicting_deployment_pal_assignment(
     )
     with pytest.raises(SystemExit, match="Conflicting setup settings for Tavus PAL 'p1'"):
         await setup(args)
+
+
+@pytest.fixture
+def no_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "ANAM_API_KEY",
+        "ANAM_LLM_ID",
+        "PERSONA_BRAIN_MODE",
+        "PERSONA_BRAIN_SECRET",
+        "PERSONA_PROVIDER_ORDER",
+        "TAVUS_API_KEY",
+        "TAVUS_DEFAULT_FACE_ID",
+        "TAVUS_PAL_ID",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.usefixtures("no_provider_keys")
+async def test_setup_dry_run_without_keys_previews_every_provider(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = argparse.Namespace(
+        personas=None, prefix="/persona", public_base_url="https://host", dry_run=True
+    )
+    await setup(args)
+    output = capsys.readouterr().out
+    assert ANAM_LLMS in output and TAVUS_PALS in output
+    assert "ANAM_API_KEY or TAVUS_API_KEY" in output
+    assert '"default_face_id": "<TAVUS_DEFAULT_FACE_ID>"' in output
+
+
+@pytest.mark.usefixtures("no_provider_keys")
+async def test_setup_dry_run_with_a_tavus_key_still_requires_a_face(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAVUS_API_KEY", "key")
+    args = argparse.Namespace(
+        personas=None, prefix="/persona", public_base_url="https://host", dry_run=True
+    )
+    with pytest.raises(SystemExit, match="variables: TAVUS_DEFAULT_FACE_ID$"):
+        await setup(args)

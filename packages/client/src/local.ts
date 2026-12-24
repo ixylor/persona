@@ -43,7 +43,7 @@ class LocalAdapter implements ClientAdapter {
     this.input.setAttribute('aria-label', 'What you say');
     this.input.placeholder = 'Type what you say';
     this.panel.style.cssText =
-      'display:grid;place-content:center;gap:8px;min-height:240px;height:100%;text-align:center';
+      'display:grid;place-content:center;gap:8px;min-height:240px;height:100%;text-align:center;color:#fff';
     this.panel.append(this.hint, this.input);
     this.panel.addEventListener('submit', (event) => {
       event.preventDefault();

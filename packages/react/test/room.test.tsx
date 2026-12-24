@@ -962,6 +962,40 @@ it('shows a failover overlay until the next provider is live and tracks a manual
   await userEvent.click(screen.getByRole('button', { name: 'End' }));
 });
 
+it('hides Switch provider until a failover leaves another provider to switch to', async () => {
+  fetcher.mockImplementation(async (url: string, init?: RequestInit) => ({
+    ok: true,
+    status: 200,
+    json: async () =>
+      url.endsWith('/failover')
+        ? tavus
+        : url.endsWith('/sessions')
+          ? { ...anam, remaining: [] }
+          : answer(url, init),
+  }));
+  mount({ showProviderSwitch: true });
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await screen.findByRole('button', { name: 'End' });
+  expect(screen.queryByRole('button', { name: 'Switch provider' })).not.toBeInTheDocument();
+
+  first.emit('failure', { provider: 'anam', kind: 'simulated_failure' });
+
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+  expect(screen.getByRole('button', { name: 'Switch provider' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
+it('keeps Switch provider on the last fallback, to return to the first provider', async () => {
+  mount();
+  await userEvent.click(screen.getByRole('button', { name: 'Start' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Switch provider' }));
+
+  await waitFor(() => expect(screen.getByText('Tavus')).toBeVisible());
+
+  expect(screen.getByRole('button', { name: 'Switch provider' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'End' }));
+});
+
 it('supports initial push to talk mode, audio scroll, and control failures', async () => {
   const scroll = vi.fn();
   HTMLElement.prototype.scrollIntoView = scroll;
