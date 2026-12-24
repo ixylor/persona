@@ -158,7 +158,7 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
 | `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
 | `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
-| `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events. |
+| `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events: a `SessionEvent`, which is a plain string with `reason` (for `ended`) and `ends_in_seconds` (for `idle`). |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
 | `prefix` | `str` | `'/persona'` | Public mount path. Match the prefix passed to include_router. |
 | `http_client` | `httpx.AsyncClient \| None` | `None` | Inject a caller-owned async HTTP client for provider requests. |
@@ -199,6 +199,7 @@ There is no retry option: a failed model is replaced by the next model in `brain
 | `create_session` | Method | Start a session for a validated persona from your own endpoint. See below. |
 | `list_sessions` | Method | `await server.list_sessions()` returns a `RunningSession` for every session that may still cost money. It does not check who asks. See below. |
 | `end_session` | Method | End one session from your own server code, exactly as the browser's end does. It does not check who asks. See below. |
+| `say` | Method | Have the avatar of a running call say exact words, without the LLM. It does not check who asks. See below. |
 | `validate_persona` | Method | Run pre-flight checks without starting a paid session. See below. |
 | `set_persona` | Method | Validate and register a persona for the SDK start route, replacing one with the same name. Returns a validated copy. Raises `ValueError` for an invalid persona. |
 | `remove_persona` | Method | Remove a registered persona by name. Returns whether it existed. Running sessions keep their own copy. |
@@ -246,6 +247,7 @@ Reads the provider API keys and deployment IDs, `PERSONA_PUBLIC_BASE_URL`, `PERS
 | `camera` | `CameraMode \| None` | `None` | `"off"`, `"optional"` or `"required"`. None derives it from `camera_to_provider`. See [Camera](#camera). |
 | `language` | `str \| None` | `None` | Language of the whole call, such as `"es"` or `"pt-BR"`. See [Language](#language). |
 | `language_instruction` | `str \| None` | `None` | Replaces the text added to the prompt for `language`. `""` adds nothing and speaks the greeting exactly as written. |
+| `idle` | `bool \| IdleConfig` | `False` | Report a call nobody speaks in, and end it if the silence goes on. `True` uses the defaults of [`IdleSettings`](#idlesettings). |
 
 The returned `Persona` exposes the effective camera requirement as `persona.camera`.
 
@@ -294,6 +296,15 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `voice_detection` | `VoiceDetection \| None` | `None` | Voice activity and silence settings. |
 | `data_retention` | `AnamDataRetention` | `AnamDataRetention()` | Anam recording and transcript settings. |
 
+### `IdleSettings`
+
+Passed as `idle` to `build_persona`. See [End quiet calls](https://ixylor-persona.vercel.app/docs/cost-safety#end-quiet-calls).
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `after_seconds` | `float` | `180` | Silence before `on_session_event` receives `idle`, 10 to 3600 seconds. |
+| `end_after_seconds` | `float \| None` | `120` | Further silence before the call is ended, 10 to 3600 seconds. `None` never ends it. |
+
 ### `VoiceSource`
 
 | Name | Type | Default | Purpose |
@@ -308,7 +319,7 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | --- | --- | --- | --- |
 | `end_of_speech_sensitivity` | `float \| None` | `None` | Turn detection sensitivity from 0 to 1. |
 | `silence_before_auto_end_turn_seconds` | `float \| None` | `None` | Silence before ending a turn, 0.5 to 10 seconds. |
-| `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180. |
+| `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180, or 0 (no limit) with `idle`. |
 | `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. PTT sends zero. |
 
 ### `AnamDataRetention`
@@ -369,6 +380,15 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `reason` | `str` | `'ended'` | Recorded by the call that ends the session, up to 200 characters. The session's own browser can read it. |
 
 Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while the server keeps retrying, or `None` when this server has no such session. It is safe to repeat. The browser ends on its next heartbeat, up to 10 seconds later. Call both methods only from code your application protects.
+
+### `await server.say(...)`
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `session_id` | `str` | Required | The running call. |
+| `text` | `str` | Required | The exact words, up to 1,000 characters. |
+
+Returns `True` once the words wait for the call's browser, and `False` when the call is over, 8 lines are waiting or the browser's SDK is older than 0.4.5. Raises `ValueError` for an empty or too long text. `on_transcript` receives the words when they were spoken, with `said_by="server"`. See [Have the avatar say something](https://ixylor-persona.vercel.app/docs/browser-client#have-the-avatar-say-something).
 
 ### `await server.validate_persona(...) → ValidationReport`
 

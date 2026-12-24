@@ -13,6 +13,7 @@ from pydantic_core import PydanticUndefined
 
 from ixylor_persona import (
     AnamSettings,
+    IdleSettings,
     PersonaConfigError,
     PersonaServer,
     RunningSession,
@@ -67,12 +68,14 @@ _CALLABLES: tuple[tuple[str, Callable[..., object]], ...] = (
     ("`build_persona(...) → Persona`", build_persona),
     ("`await server.create_session(...) → SessionGrant`", PersonaServer.create_session),
     ("`await server.end_session(...)`", PersonaServer.end_session),
+    ("`await server.say(...)`", PersonaServer.say),
     ("`await server.validate_persona(...) → ValidationReport`", PersonaServer.validate_persona),
     ("`SessionStartError`", SessionStartError.__init__),
     ("`PersonaConfigError`", PersonaConfigError.__init__),
 )
 _MODELS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("`AnamSettings`", AnamSettings),
+    ("`IdleSettings`", IdleSettings),
     ("`VoiceSource`", VoiceSource),
     ("`VoiceDetection`", VoiceDetection),
     ("`AnamDataRetention`", AnamDataRetention),

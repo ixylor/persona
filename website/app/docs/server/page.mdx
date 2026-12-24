@@ -147,9 +147,13 @@ The server does not notify the browser. The browser learns about the end in one 
 - Its next heartbeat, up to 10 seconds later, gets `410 session_ended`. The client then releases the microphone and camera and its state becomes `ended`. A heartbeat that fails on the network is tried again 10 seconds later.
 - The provider closes the connection and the client asks for a failover. The server refuses with `410 session_ended` and starts no new provider. The client releases the microphone and camera, its state becomes `error` and the error code is `session_ended`. Show this code as a normal end.
 
+## Have the avatar say something
+
+`await server.say(session_id, text)` makes the avatar of a running call say exactly these words, for example from `on_session_event` when the call is idle. The LLM is not asked. See [how it works and what it returns](/docs/browser-client#have-the-avatar-say-something). Like the methods above, it does not check who calls it.
+
 ## Session storage
 
-`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Implement the async `SessionStore` protocol to retain sessions across restarts.
+`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Implement the async `SessionStore` protocol to retain sessions across restarts. Save every field of the session and its turns, including fields added by later versions.
 
 | Method                                          | Contract                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------- |

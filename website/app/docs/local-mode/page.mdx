@@ -96,6 +96,8 @@ npm run dev
 
 Open `http://localhost:5173`, select **Start** and allow the microphone. The room still asks for one, as it does before a real call, but nothing listens to it. Type a sentence and press Enter. With push to talk, type first, then hold the talk button.
 
+Local mode also has [idle detection](/docs/cost-safety#end-quiet-calls) and [`say`](/docs/browser-client#have-the-avatar-say-something). Pass `idle=IdleSettings(after_seconds=10, end_after_seconds=10)` to `build_persona` and stop typing to see both events within half a minute.
+
 ## Test your server without keys
 
 Local mode also runs in automated tests. `POST /persona/local/say` takes `call`, the `session_token` from the start response, and `text`, what the user says. The answer is the reply as a stream. For a Tavus-only persona, `call` is the `conversation_id`.

@@ -14,23 +14,95 @@ Anam and Tavus sessions can accrue charges while they are open. The SDK limits b
 
 ## Limits and cleanup
 
-| Layer                | Default and behaviour                                                                                                                                                                                                                                                                                                                                |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Provider caps        | `max_session_seconds` defaults to 900 seconds and accepts 30–3,600. Each provider attempt gets at most the time left on the same absolute deadline. Anam tokens allow one session and expire after 120 seconds. Anam's default silence limit is 180 seconds. Tavus sets a 60-second participant absence timeout and a participant-left timeout of 0. |
-| Explicit stop        | End the session from the room or call `session.end()`. The SDK detaches local media and asks the server to stop the provider. On page exit it attempts a beacon or keepalive request. Failover attempts to stop the old provider before starting its replacement.                                                                                    |
-| End from your server | `server.list_sessions()` shows the running calls and `server.end_session(session_id)` ends one, with the same effect as the browser's end.                                                                                                                                                                                                           |
-| Stop confirmation    | `/end` reports `confirmed` or `pending`. Pending stops are retried by the watchdog and continue to count against the budget while an attempt may still be running.                                                                                                                                                                                   |
-| Heartbeat watchdog   | The browser sends a heartbeat every 10 seconds. The server checks every 10 seconds and ends active sessions whose heartbeat age exceeds `heartbeat_timeout_seconds`, 30 seconds by default, or whose deadline has passed.                                                                                                                            |
-| Orphan sweeper       | Runs at startup and every 5 minutes. Startup allows up to 30 seconds for the first sweep. Untracked owned sessions are eligible for a stop once older than the global cap of 3,600 seconds plus 120 seconds. Tracked attempts are reconciled against stored state.                                                                                   |
-| Concurrency budget   | `max_concurrent_sessions` defaults to 3. It reserves capacity for each provider attempt that may still cost money, including starts and unconfirmed stops. Exhaustion returns HTTP 429 with `budget_exceeded`.                                                                                                                                       |
-| Per-user budget      | Set `max_sessions_per_user` to limit simultaneous sessions for a string `user_id` returned by `authorize`. Exhaustion returns `429 user_session_limit`.                                                                                                                                                                                              |
-| Manual switches      | `max_switches_per_session` defaults to 3 and returns `429 switch_limit_reached` when spent. Automatic failover is unaffected.                                                                                                                                                                                                                        |
-| Graceful shutdown    | The lifespan cancels brain work and drains tracked sessions with a 10-second drain budget. Incomplete stops are logged and still subject to provider caps.                                                                                                                                                                                           |
-| Development mode     | `dev_mode` defaults to `False`. Enabling it sends `test_mode` to Tavus, which prevents the conversation from connecting. Anam still uses its normal session path.                                                                                                                                                                                    |
+| Layer                | Default and behaviour                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider caps        | `max_session_seconds` defaults to 900 seconds and accepts 30–3,600. Each provider attempt gets at most the time left on the same absolute deadline. Anam tokens allow one session and expire after 120 seconds. Anam's default silence limit is 180 seconds, or none with [idle detection](#end-quiet-calls). Tavus sets a 60-second participant absence timeout and a participant-left timeout of 0. |
+| Explicit stop        | End the session from the room or call `session.end()`. The SDK detaches local media and asks the server to stop the provider. On page exit it attempts a beacon or keepalive request. Failover attempts to stop the old provider before starting its replacement.                                                                                                                                     |
+| End from your server | `server.list_sessions()` shows the running calls and `server.end_session(session_id)` ends one, with the same effect as the browser's end.                                                                                                                                                                                                                                                            |
+| Stop confirmation    | `/end` reports `confirmed` or `pending`. Pending stops are retried by the watchdog and continue to count against the budget while an attempt may still be running.                                                                                                                                                                                                                                    |
+| Heartbeat watchdog   | The browser sends a heartbeat every 10 seconds. The server checks every 10 seconds and ends active sessions whose heartbeat age exceeds `heartbeat_timeout_seconds`, 30 seconds by default, or whose deadline has passed.                                                                                                                                                                             |
+| Idle detection       | Off by default. Reports a call nobody speaks in, and ends it if the silence goes on. See [End quiet calls](#end-quiet-calls).                                                                                                                                                                                                                                                                         |
+| Orphan sweeper       | Runs at startup and every 5 minutes. Startup allows up to 30 seconds for the first sweep. Untracked owned sessions are eligible for a stop once older than the global cap of 3,600 seconds plus 120 seconds. Tracked attempts are reconciled against stored state.                                                                                                                                    |
+| Concurrency budget   | `max_concurrent_sessions` defaults to 3. It reserves capacity for each provider attempt that may still cost money, including starts and unconfirmed stops. Exhaustion returns HTTP 429 with `budget_exceeded`.                                                                                                                                                                                        |
+| Per-user budget      | Set `max_sessions_per_user` to limit simultaneous sessions for a string `user_id` returned by `authorize`. Exhaustion returns `429 user_session_limit`.                                                                                                                                                                                                                                               |
+| Manual switches      | `max_switches_per_session` defaults to 3 and returns `429 switch_limit_reached` when spent. Automatic failover is unaffected.                                                                                                                                                                                                                                                                         |
+| Graceful shutdown    | The lifespan cancels brain work and drains tracked sessions with a 10-second drain budget. Incomplete stops are logged and still subject to provider caps.                                                                                                                                                                                                                                            |
+| Development mode     | `dev_mode` defaults to `False`. Enabling it sends `test_mode` to Tavus, which prevents the conversation from connecting. Anam still uses its normal session path.                                                                                                                                                                                                                                     |
 
 After a hard crash (SIGKILL or OOM), `InMemoryStore` loses its records and reservations. Previously started calls can keep running under provider-side caps while a replacement process admits new work. A persistent `SessionStore` lets a replacement reconcile tracked attempts. Run one process per store and avoid overlapping deployments.
 
 Apply a session creation rate limit per user or IP in your application's `authorize` hook. The hook has 10 seconds to complete. Request limits also cap session metadata at 8 KiB, client transcript batches at 50 turns of 4,000 characters each and Tavus webhook bodies at 256 KiB. `InMemoryStore` keeps up to 500 brain turns and up to 500 additional client and provider transcript turns. See the [authorization example](/docs/security#authorise-paid-work).
+
+## End quiet calls
+
+Someone starts a call and walks away. Without idle detection the call runs, and costs money, until `max_session_seconds`. Switch it on for a persona and your application hears when nobody has spoken for a while. If the silence goes on, the server ends the call.
+
+```python title="Backend · switch it on"
+from ixylor_persona import IdleSettings, build_persona
+
+persona = build_persona(
+    prompt="Coach sales calls.",
+    idle=True,  # after 180 seconds of silence, and the end 120 seconds later
+    # idle=IdleSettings(after_seconds=60, end_after_seconds=60)
+    # idle=IdleSettings(after_seconds=60, end_after_seconds=None)  # only tell me, never end
+    # ...
+)
+```
+
+In a persona file write `idle: true`, or `idle: { after_seconds: 60, end_after_seconds: 60 }`. Both times accept 10 to 3,600 seconds.
+
+You can react on either side. A typical reaction is to have the avatar [say something](/docs/browser-client#have-the-avatar-say-something). Do it on one side only, or it asks twice.
+
+```python title="Backend · ask, and notice the end"
+async def on_session_event(session_id, event):
+    if event == "idle":  # event.ends_in_seconds: how long is left, None without an end
+        await server.say(session_id, "Are you still there?")
+    elif event == "active":
+        ...  # somebody spoke again, and the clock starts anew
+    elif event == "ended" and event.reason == "idle_timeout":
+        ...  # the call was ended because nobody spoke
+```
+
+```tsx title="Frontend · the same in the browser"
+const { say } = usePersonaSession();
+
+<PersonaRoom
+  persona="coach"
+  onIdle={({ state, ends_in_seconds }) => {
+    if (state === 'idle') void say('Are you still there?');
+    if (state === 'ended') showNotice('The call ended because nobody was speaking.');
+  }}
+/>;
+```
+
+### What counts as silence
+
+There is one clock for each call, on the server. The browser knows who is speaking, so it tells the server with every heartbeat how long the call has been quiet. `idle` can therefore come up to 10 seconds late and the end up to 2, but neither comes early.
+
+| What happens                                                               | The clock                                                                                                      |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| The user says words, or holds push to talk                                 | Starts anew. It stands still for as long as push to talk is held.                                              |
+| The avatar answers the user, or greets                                     | Stands still, and starts anew when the avatar has finished. A greeting nobody answers is silence from its end. |
+| Your brain is still working on an answer                                   | Nothing is reported or ended meanwhile.                                                                        |
+| Noise without words                                                        | Stands still while it lasts, then goes on.                                                                     |
+| The avatar says something by itself: `say()`, or a prompt sent by Anam     | Stands still while it speaks, then goes on. Asking "Are you still there?" does not keep an empty call alive.   |
+| The microphone is muted, the tab is in the background, or audio is blocked | Runs. Listening without a word is silence too.                                                                 |
+| The provider is being switched                                             | Stands still. If the switch was asked for, it starts anew.                                                     |
+
+Noise and words the avatar says by itself can hold the clock for 5 minutes in all between two turns of the conversation. After that it runs regardless.
+
+- `max_session_seconds` always wins. A browser that claims somebody is speaking cannot get a longer call.
+- A call whose heartbeats stop is ended by the heartbeat watchdog, as without idle detection.
+- After a restart the clock goes on if your [session store](/docs/server#session-storage) keeps every field of the session.
+- Browsers with an SDK before 0.4.5 do not report silence. Their calls are never idle, and the server logs `idle.browser_too_old`. Anam's own limit is off for them too, so only `max_session_seconds` ends a forgotten call.
+
+### Together with the provider's own timeouts
+
+Use idle detection or Anam's silence limit, not both. The limit that is reached first wins.
+
+- **Anam** `voice_detection.silence_before_session_end_seconds`: with idle detection on, the SDK switches Anam's limit off unless you set this field. If you do and Anam ends the call first, the SDK sees a lost provider and switches to the next one. A saved Anam persona may keep its own value: set it to 0 in Anam Lab.
+- **Anam** `voice_detection.silence_before_skip_turn_seconds`: after 15 seconds of silence Anam has the avatar prompt the user, in hands-free mode. That stays as it is. Set it to 0 if only your application should ask.
+- **Tavus** has no silence limit in the SDK's settings. Its absence timeout of 60 seconds and participant-left timeout of 0 are about people who are not in the call.
 
 ## End calls from your server
 

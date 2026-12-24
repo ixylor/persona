@@ -209,6 +209,7 @@ With an SDK brain, `committed` means the local adapter send completed. `accepted
 | `interrupt`             | `() → void`                                                                                | —       | Interrupt current avatar speech.                                                                                                                                |
 | `resumeAudio`           | `() → Promise<void>`                                                                       | —       | Resume playback after browser autoplay blocking.                                                                                                                |
 | `end`                   | `() → Promise<EndResult>`                                                                  | —       | Release local media and request server cleanup. Returns stop: confirmed, pending or unknown.                                                                    |
+| `say`                   | `(text: string) → Promise<boolean>`                                                        | —       | Have the avatar say exact words when nobody else is speaking. False if the call ended first or the provider refused.                                            |
 | `getStopState`          | `() → StopState`                                                                           | —       | Last known server cleanup status.                                                                                                                               |
 | `id`                    | `string`                                                                                   | —       | Stable SDK session ID.                                                                                                                                          |
 | `getRemainingProviders` | `() → ProviderName[]`                                                                      | —       | Remaining automatic failover candidates.                                                                                                                        |
@@ -220,18 +221,19 @@ With an SDK brain, `committed` means the local adapter send completed. `accepted
 
 ### Session events
 
-| Name         | Type                                                                      | Default | Purpose                                                     |
-| ------------ | ------------------------------------------------------------------------- | ------- | ----------------------------------------------------------- |
-| `state`      | `SessionState`                                                            | —       | Session state transition.                                   |
-| `transcript` | `TranscriptEvent`                                                         | —       | New or updated transcript segment.                          |
-| `failover`   | `{ from: string; to: string; reason: string; manual: boolean }`           | —       | Provider switch and reason.                                 |
-| `provider`   | `ProviderName`                                                            | —       | Active provider has changed.                                |
-| `speaking`   | `{ role: 'user' \| 'assistant'; speaking: boolean }`                      | —       | Speech started or stopped for a role.                       |
-| `error`      | `PersonaError`                                                            | —       | A typed session error.                                      |
-| `turn`       | `TurnEvent`                                                               | —       | Push-to-talk turn state or timing update.                   |
-| `talk`       | `{ available: boolean }`                                                  | —       | Whether a new talk hold is available.                       |
-| `metrics`    | `{ turn_id: string; release_to_first_audio_ms: number; source?: string }` | —       | Estimated push-to-talk latency and its speech-onset signal. |
-| `end`        | `EndResult`                                                               | —       | Result of the session cleanup request.                      |
+| Name         | Type                                                                        | Default | Purpose                                                     |
+| ------------ | --------------------------------------------------------------------------- | ------- | ----------------------------------------------------------- |
+| `state`      | `SessionState`                                                              | —       | Session state transition.                                   |
+| `transcript` | `TranscriptEvent`                                                           | —       | New or updated transcript segment.                          |
+| `failover`   | `{ from: string; to: string; reason: string; manual: boolean }`             | —       | Provider switch and reason.                                 |
+| `provider`   | `ProviderName`                                                              | —       | Active provider has changed.                                |
+| `speaking`   | `{ role: 'user' \| 'assistant'; speaking: boolean }`                        | —       | Speech started or stopped for a role.                       |
+| `error`      | `PersonaError`                                                              | —       | A typed session error.                                      |
+| `turn`       | `TurnEvent`                                                                 | —       | Push-to-talk turn state or timing update.                   |
+| `talk`       | `{ available: boolean }`                                                    | —       | Whether a new talk hold is available.                       |
+| `metrics`    | `{ turn_id: string; release_to_first_audio_ms: number; source?: string }`   | —       | Estimated push-to-talk latency and its speech-onset signal. |
+| `idle`       | `{ state: 'idle' \| 'active' \| 'ended'; ends_in_seconds: number \| null }` | —       | Idle detection, when the persona has it on.                 |
+| `end`        | `EndResult`                                                                 | —       | Result of the session cleanup request.                      |
 
 ### `new PersonaError(...)`
 
@@ -260,6 +262,7 @@ The SDK also preserves stable error codes returned by your server, including Fas
 | `no_provider_left`                                                                                                                                                                                      | No eligible provider remains.                                                                          |
 | `autoplay_blocked`                                                                                                                                                                                      | Browser playback could not resume.                                                                     |
 | `turn_too_long`, `turn_mode_failed`, `turn_mode_mismatch`, `turn_commit_failed`, `turn_send_failed`                                                                                                     | Provider text limit or a turn-control failure.                                                         |
+| `say_empty`, `say_too_long`, `say_unsupported`, `say_timeout`, `say_failed`                                                                                                                             | The words given to `say` are empty or too long, or the provider did not speak them. The call goes on.  |
 | `anam_channel_closed`, `daily_call_conflict`, `daily_error`, `left_meeting`, `replica_left`                                                                                                             | Provider data channel or room failure.                                                                 |
 
 ## Going to production

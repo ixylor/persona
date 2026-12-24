@@ -703,6 +703,8 @@ export class PersonaSession {
       if (value.role === 'assistant') {
         this.speaking = value.speaking;
         const said = this.says.avatar(value.speaking);
+        // An answer means that the user has finished, also when the provider never says so.
+        if (value.speaking && !said) this.quiet.userSpeaking(false);
         this.quiet.avatarSpeaking(value.speaking, said);
         if (value.speaking && !said) this.says.answered();
         if (!value.speaking) this.setGreetingGate(false);

@@ -336,6 +336,17 @@ describe('say()', () => {
     expect(says()).toHaveLength(1);
   });
 
+  it('is not held up by speech whose end the provider never reports', async () => {
+    await connect();
+    user(true);
+    heard('What is new?');
+    void session.say('By the way.');
+    avatar(true);
+    avatar(false);
+    await wait(0);
+    expect(says()).toHaveLength(1);
+  });
+
   it('does not wait for ever for an answer that never comes', async () => {
     await connect();
     heard('Hm');

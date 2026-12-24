@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.4.5 — unreleased
+
+Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Both new features need 0.4.5 on both sides.
+
+### Idle detection
+
+- New `idle` on a persona, off by default. With `idle=True` your application hears `idle` after 180 seconds in which nobody spoke, and the call ends after 120 more. `IdleSettings` changes both times, and `end_after_seconds=None` only reports. See [End quiet calls](https://ixylor-persona.vercel.app/docs/cost-safety#end-quiet-calls).
+- `on_session_event` receives `idle`, with the time left in `event.ends_in_seconds`, and `active` when somebody speaks again. Events are still plain strings.
+- `event.reason` says why a call `ended`, for example `idle_timeout`, `deadline` or `heartbeat_lost`.
+- The browser session has an `idle` event, `PersonaRoom` and `usePersonaSession` have `onIdle`, and the room shows a notice before a quiet call ends.
+- With `idle` on, Anam's own silence limit is switched off unless you set `silence_before_session_end_seconds`.
+
+### Words for the avatar
+
+- New `session.say(text)`, `say` in `usePersonaSession` and `await server.say(session_id, text)`: the avatar says exactly these words, without asking the LLM. See [Have the avatar say something](https://ixylor-persona.vercel.app/docs/browser-client#have-the-avatar-say-something).
+- The words are part of the transcript, the stored history and `on_transcript`, with the new field `said_by`.
+- A custom browser adapter needs the new optional method `say` for this.
+- Custom session stores have to keep the new fields of `Session` and `TranscriptTurn`.
+
 ## 0.4.4 — 2026-12-24
 
 Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers and servers work with 0.4.4 ones.
