@@ -63,6 +63,7 @@ let fetcher: ReturnType<typeof vi.fn>;
 let turnPosts: Array<{ body: unknown; auth: string | undefined }>;
 let session: PersonaSession | undefined;
 let refuseTurn: boolean;
+let refuseStatus: number;
 let firstGrant: SessionGrant;
 let nextGrant: SessionGrant;
 beforeEach(() => {
@@ -82,13 +83,14 @@ beforeEach(() => {
   nextGrant = tavus;
   turnPosts = [];
   refuseTurn = false;
+  refuseStatus = 403;
   fetcher = vi.fn((url: string, init?: RequestInit) => {
     if (url.endsWith('/turn')) {
       turnPosts.push({ body: JSON.parse(init?.body as string), auth: authOf(init) });
       if (refuseTurn)
         return Promise.resolve({
           ok: false,
-          status: 403,
+          status: refuseStatus,
           json: () => Promise.resolve({}),
         } as Response);
     }
@@ -297,6 +299,33 @@ describe('push to talk session', () => {
       },
     });
   });
+  it.each([
+    [422, 1], // a server before 0.4.3 does not know the message: ask once
+    [403, 2],
+  ])('announces a new hold; after a %s answer it does so %s time(s)', async (status, times) => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    refuseTurn = true;
+    refuseStatus = status;
+    for (let hold = 0; hold < 2; hold++) {
+      expect(current.pushToTalk(true)).toBe(true);
+      await flush();
+      expect(current.cancelTalk()).toBe(true);
+    }
+    const holds = turnPosts.filter((post) => (post.body as { action: string }).action === 'hold');
+    expect(holds).toHaveLength(times);
+    expect(current.getState()).toBe('live');
+  });
+  it('keeps a one-word answer whose transcript arrives well after release', async () => {
+    const a = new FakeAdapter();
+    const current = await connect(a);
+    current.pushToTalk(true);
+    current.pushToTalk(false);
+    await vi.advanceTimersByTimeAsync(1600);
+    a.emit('transcript', user('u1', 'Yes.', true));
+    await until(() => sent(a).length > 0);
+    expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual(['user:Yes.']);
+  });
   it('interrupts a speaking avatar on press, opens the mic while held and closes it on release', async () => {
     const a = new FakeAdapter();
     const current = await connect(a);
@@ -419,7 +448,10 @@ describe('push to talk session', () => {
     current.pushToTalk(false);
     await current.end();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(turnPosts.map((post) => (post.body as { action: string }).action)).toEqual(['mode']);
+    expect(turnPosts.map((post) => (post.body as { action: string }).action)).toEqual([
+      'mode',
+      'hold',
+    ]);
     expect(a.calls.filter((call) => call.startsWith('user:'))).toEqual([]);
   });
   it('surfaces a refused mode change as a non-fatal error', async () => {

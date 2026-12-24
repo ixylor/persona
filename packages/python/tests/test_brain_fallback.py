@@ -260,7 +260,7 @@ async def test_outcome_sequences(turns):
                 result = name
                 break
             if kind in ("content_filter", "refusal"):
-                start = i + 1
+                start = min(i + 1, 2)  # the last model is asked again next time
             scripts[name].append(
                 []
                 if kind == "empty"
@@ -293,3 +293,12 @@ async def test_continuation_that_adds_nothing_completes_without_the_exhausted_li
     chain = FallbackBrain({"a": a, "b": b}, ["a", "b"], hold_back_words=0)
     assert await answer(chain, context()) == ["All done. "]
     assert "All done." in b.requests[0].system
+
+
+async def test_one_refused_message_does_not_silence_the_only_model():
+    only = FakeLLM([Finished("refusal")], [TextDelta("Happy to help.")])
+    chain = FallbackBrain({"only": only}, ["only"], exhausted_line="Sorry.")
+    with pytest.raises(BrainExhaustedError):
+        async for _ in chain(context()):
+            pass
+    assert await answer(chain, context()) == ["Happy to help."]

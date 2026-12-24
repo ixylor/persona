@@ -347,7 +347,27 @@ class _CancelAction(BaseModel):
     turn_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
-_TurnAction = Annotated[_ModeAction | _CommitAction | _CancelAction, Field(discriminator="action")]
+def _never_opened(session: Session) -> bool:
+    """True for an ended session whose provider call nobody opened, as far as we know.
+
+    It holds its place in the global budget until that is certain, but must not lock its user
+    out: starting, cancelling and starting again is normal. A call that turns up is stopped.
+    """
+    return session.status == "ended" and all(
+        attempt.provider_session_id is None or attempt.stop_state in ("confirmed", "abandoned")
+        for attempt in session.attempts
+    )
+
+
+class _HoldAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["hold"]
+
+
+_TurnAction = Annotated[
+    _ModeAction | _CommitAction | _CancelAction | _HoldAction, Field(discriminator="action")
+]
 
 
 AuthHook = Callable[[Request], Awaitable[Mapping[str, object] | None]]
@@ -555,6 +575,9 @@ class PersonaServer:
         self._webhook_progress: OrderedDict[str, int] = OrderedDict()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._anam_lookups: OrderedDict[str, _AnamLookup] = OrderedDict()
+        self._claims: set[str] = set()
+        """Sessions whose reported Anam call is still being verified in the background."""
+        self._claim_delays: tuple[float, ...] = (2.0, 2.0, 3.0, 5.0, 8.0, 15.0)
         self.router = APIRouter(route_class=_BoundedRoute)
 
         self._routes()
@@ -1020,6 +1043,8 @@ class PersonaServer:
                 manual = payload.reason == "manual"
                 if manual and session.manual_switches >= self._max_switches_per_session:
                     raise HTTPException(429, detail={"error": "switch_limit_reached"})
+                if self._seconds_left(session) < _MIN_PROVIDER_SECONDS:
+                    raise HTTPException(409, detail={"error": "deadline_reached"})
                 order = session.persona.failover.order
                 assert order is not None
                 index = order.index(session.provider)
@@ -1038,8 +1063,6 @@ class PersonaServer:
                     remaining = [target]
                 if not remaining:
                     raise HTTPException(409, detail={"error": "no_provider_left"})
-                if self._seconds_left(session) < _MIN_PROVIDER_SECONDS:
-                    raise HTTPException(409, detail={"error": "deadline_reached"})
                 if manual:
                     session.manual_switches += 1
                     await self.store.update(session)
@@ -1098,47 +1121,12 @@ class PersonaServer:
             if not _ANAM_SESSION_ID.fullmatch(provider_id):
                 raise HTTPException(422, detail={"error": "invalid_provider_session_id"})
             async with self._locks.hold(sid):
-                session = await self.store.get(sid)
-                if session is None:
-                    raise HTTPException(404, detail={"error": "session_not_found"})
-                anam_attempts = [a for a in session.attempts if a.provider == "anam"]
-                if any(a.provider_session_id == provider_id for a in anam_attempts):
-                    return {"ok": True}
-                if not any(a.provider_session_id is None for a in anam_attempts):
-                    raise HTTPException(409, detail={"error": "provider_mismatch"})
-                # The provider's marker ties even a late registration to its original attempt.
-                key = await self._lookup_anam_attempt(session, provider_id)
-                if key is None:
-                    self._log(
-                        "security.provider_session.foreign_rejected",
-                        session,
-                        provider="anam",
-                        level=logging.WARNING,
-                    )
-                    raise HTTPException(403, detail={"error": "not_owned"})
-                target = next((a for a in anam_attempts if a.key == key), None)
-                if target is None:
-                    # Ours by both marks, yet no attempt of this session carries the key, so
-                    # it cannot be the live attempt: stop it (the sweeper retries on failure).
-                    self._log("provider_session.unknown_attempt", session, provider="anam")
-                    await self._stop_stray(session.id, "anam", provider_id)
-                    return {"ok": True}
-                if target.provider_session_id is not None:
-                    self._log(
-                        "provider_session.binding_conflict",
-                        session,
-                        provider="anam",
-                        level=logging.WARNING,
-                    )
-                    raise HTTPException(409, detail={"error": "provider_mismatch"})
-                target.provider_session_id = provider_id
-                if target.stop_state == "abandoned":
-                    target.stop_state = "pending"  # it exists after all: stop it
-                is_current = target is session.attempts[-1] and session.status != "ended"
-                if not is_current or target.stop_state != "none":
-                    await self._stop_attempt(session, target, target.end_reason or "superseded")
-                self._refresh_cleanup(session)
-                await self.store.update(session)
+                try:
+                    await self._bind_anam(sid, provider_id)
+                except HTTPException as exc:
+                    if exc.status_code == 503:
+                        self._keep_claim(sid, provider_id)
+                    raise
                 return {"ok": True}
 
         @router.post("/sessions/{sid}/transcript")
@@ -1162,6 +1150,10 @@ class PersonaServer:
                     session.input_mode = payload.mode
                     if payload.mode == "hands_free":
                         session.ptt_commits = []
+                elif isinstance(payload, _HoldAction):
+                    # What the provider hears from now on is new speech, not an echo.
+                    self._runs.hold_started(sid)
+                    return {"ok": True, "mode": session.input_mode}
                 elif isinstance(payload, _CancelAction):
                     # The browser withdrew a commit it could not deliver: it must admit nothing.
                     session.ptt_commits = [
@@ -1368,10 +1360,10 @@ class PersonaServer:
     async def _body_token(request: Request) -> str:
         try:
             data = json.loads(await request.body() or b"null")
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             return ""
         token = data.get("client_token") if isinstance(data, dict) else None
-        return token if isinstance(token, str) else ""
+        return token if isinstance(token, str) and token.isascii() else ""
 
     async def _authorized(self, sid: str, token: str) -> Session:
         """Return the session if ``token`` is its capability token; otherwise 401/404.
@@ -1436,6 +1428,82 @@ class PersonaServer:
             raise HTTPException(410, detail={"error": "session_ended"})
         return session
 
+    async def _bind_anam(self, sid: str, provider_id: str) -> None:
+        """Bind a reported Anam call to the attempt it proves to be. The caller holds the lock."""
+        session = await self.store.get(sid)
+        if session is None:
+            raise HTTPException(404, detail={"error": "session_not_found"})
+        anam_attempts = [a for a in session.attempts if a.provider == "anam"]
+        if any(a.provider_session_id == provider_id for a in anam_attempts):
+            return
+        if not any(a.provider_session_id is None for a in anam_attempts):
+            raise HTTPException(409, detail={"error": "provider_mismatch"})
+        # The provider's marker ties even a late registration to its original attempt.
+        key = await self._lookup_anam_attempt(session, provider_id)
+        if key is None:
+            self._log(
+                "security.provider_session.foreign_rejected",
+                session,
+                provider="anam",
+                level=logging.WARNING,
+            )
+            raise HTTPException(403, detail={"error": "not_owned"})
+        target = next((a for a in anam_attempts if a.key == key), None)
+        if target is None:
+            # Ours by both marks, yet no attempt of this session carries the key, so
+            # it cannot be the live attempt: stop it (the sweeper retries on failure).
+            self._log("provider_session.unknown_attempt", session, provider="anam")
+            await self._stop_stray(session.id, "anam", provider_id)
+            return
+        if target.provider_session_id is not None:
+            self._log(
+                "provider_session.binding_conflict",
+                session,
+                provider="anam",
+                level=logging.WARNING,
+            )
+            raise HTTPException(409, detail={"error": "provider_mismatch"})
+        target.provider_session_id = provider_id
+        if target.stop_state == "abandoned":
+            target.stop_state = "pending"  # it exists after all: stop it
+        is_current = target is session.attempts[-1] and session.status != "ended"
+        if not is_current or target.stop_state != "none":
+            await self._stop_attempt(session, target, target.end_reason or "superseded")
+        self._refresh_cleanup(session)
+        await self.store.update(session)
+        return
+
+    def _keep_claim(self, sid: str, provider_id: str) -> None:
+        """Go on verifying a reported call that Anam does not show yet.
+
+        The browser retries too, but it may be gone: without this, a call that ended within
+        seconds would keep the user's place until its token expired.
+        """
+        if sid in self._claims:
+            return
+        self._claims.add(sid)
+
+        async def verify() -> None:
+            try:
+                for delay in self._claim_delays:
+                    await asyncio.sleep(delay)
+                    try:
+                        async with self._locks.hold(sid):
+                            self._anam_lookups.pop(sid, None)
+                            await self._bind_anam(sid, provider_id)
+                    except HTTPException as exc:
+                        if exc.status_code == 503:
+                            continue
+                    except Exception as exc:  # noqa: BLE001 - the sweeper still covers the attempt
+                        self._log_failure("provider_session.claim_failed", exc, session_id=sid)
+                    return
+            finally:
+                self._claims.discard(sid)
+
+        task = asyncio.create_task(verify())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     async def _lookup_anam_attempt(self, session: Session, provider_id: str) -> str | None:
         # The session lock joins lookups for the same session. Keep the most recent result
         # (including failures) for the cooldown, bound to the exact id sent to the provider.
@@ -1487,7 +1555,10 @@ class PersonaServer:
         async with self._budget_lock:
             active = await self.store.list_active()
             if self._max_sessions_per_user is not None and isinstance(user_id, str):
-                count = sum(s.auth is not None and s.auth.get("user_id") == user_id for s in active)
+                count = sum(
+                    s.auth is not None and s.auth.get("user_id") == user_id and not _never_opened(s)
+                    for s in active
+                )
                 if count >= self._max_sessions_per_user:
                     return "user_session_limit"
             # _reserve repeats this check when it records each attempt.

@@ -2,7 +2,9 @@
 
 ## 0.4.3 — 2026-12-24
 
-Applications on 0.4.2 can upgrade without code changes.
+Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and servers work with 0.4.3 ones.
+
+**Upgrade if you use Tavus:** in 0.4.2 a Tavus call without a chosen camera could not connect.
 
 ### Conversations
 
@@ -10,10 +12,22 @@ Applications on 0.4.2 can upgrade without code changes.
 - Turns of a call reach `on_transcript` one at a time and in order. `on_session_event` reports `ended` after the last turn. A slow or stuck callback no longer loses the turn after it.
 - **Changed:** a user turn is sent as soon as it is stored, before its answer is generated. Until now both were sent together after the answer.
 - What the avatar already said is kept, marked as interrupted, also when a brain ignores the cancellation.
+- **Fixed:** in push to talk, Anam sometimes stayed silent after a turn, because it asks for one answer several times and speaks only the last. Every request of one turn now gets the answer, and a new hold never gets the previous one.
+- **Fixed:** a very short push-to-talk answer such as "Yes" could be lost when its text arrived late.
+- Anam's `**Inaudible**` marks no longer reach your brain, `on_transcript` or the room.
 - Shutdown waits up to 5 seconds for callbacks and logs `hook.abandoned` with the number it had to drop.
+
+### LLMs
+
+- **Fixed:** one refused or filtered message no longer silences the only or last LLM for the rest of the call.
+- **Fixed:** Gemini `-latest` model names returned 404.
+- `AnthropicBrain` allows 4,096 output tokens by default instead of 1,024, so thinking no longer cuts answers off. Pass `max_tokens` to change it.
 
 ### Reliability
 
+- **Fixed:** Tavus calls connect again without a chosen camera (broken in 0.4.2).
+- A user can start again right after a very short or cancelled Anam call when `max_sessions_per_user` is set.
+- When the time limit is reached, the call ends normally instead of showing a failover error.
 - An Anam call the browser never opened frees its place in the budgets after three to four minutes instead of up to the full session limit.
 - A provider switch waits at most 5 seconds for an unreachable old provider, and a slow switch no longer counts as a lost browser.
 - Push to talk: a provider that drops a request and repeats it gets the answer, once, instead of silence.
@@ -29,8 +43,20 @@ Applications on 0.4.2 can upgrade without code changes.
 
 - New local mode: `local_persona_server` in `ixylor_persona.local` and `localAdapters` in `@ixylor/persona/local` run a whole call on your computer with no provider and no cost. See [Try it without keys](https://ixylor-persona.vercel.app/docs/local-mode).
 
+### Security
+
+- The quick start's demo key check refuses everyone when no key is set. If you copied it from 0.4.2 docs, add `not expected or` to the check.
+- One user message is cut at 16,000 characters. Malformed `/end` requests get `401` instead of `500`. Provider settings no longer show secrets when printed.
+
+### Room
+
+- **Fixed:** with push to talk, Space talks right after Start. It could press End and hang up, or switch back to hands-free.
+- Microphones and cameras show their names as soon as permission is given, and "Default" can be chosen again during a call.
+- `onEnd` runs also when the server confirms the end late.
+
 ### Other
 
+- The CLI accepts `export NAME=value` lines in `.env` files.
 - The room shows "Switch provider" only when the call has another provider to switch to.
 - `ixylor-persona setup --dry-run` works without provider keys.
 - New docs page on saving and continuing conversations in your application. The quick start works from an empty folder.

@@ -211,7 +211,8 @@ it('tells the user when a hold caught nothing, then clears the notice', async ()
   fireEvent.keyDown(window, { code: 'Space' });
   fireEvent.keyUp(window, { code: 'Space' });
   const caption = screen.getByRole('status', { name: 'Push to talk' });
-  await waitFor(() => expect(caption).toHaveTextContent("Didn't catch that"));
+  // The room first waits up to two seconds for text that arrives late.
+  await waitFor(() => expect(caption).toHaveTextContent("Didn't catch that"), { timeout: 4000 });
   await waitFor(() => expect(caption).toHaveTextContent(''), { timeout: 3000 });
   expect(turnBodies.filter((body) => (body as { action: string }).action === 'commit')).toEqual([]);
 });
@@ -261,7 +262,7 @@ it('discards a released turn when Escape is pressed while settling', async () =>
   expect(fireEvent.keyDown(window, { code: 'Escape' })).toBe(false);
   heard('late final', true);
   expect(screen.getByRole('log', { name: 'Transcript' })).not.toHaveTextContent('late final');
-  expect(turnBodies).toEqual([{ action: 'mode', mode: 'push_to_talk' }]);
+  expect(turnBodies).toEqual([{ action: 'mode', mode: 'push_to_talk' }, { action: 'hold' }]);
 });
 it('announces that a rejected user message can be tried again', async () => {
   vi.spyOn(adapter, 'sendUserMessage').mockRejectedValueOnce(new Error('send failed'));
@@ -273,4 +274,29 @@ it('announces that a rejected user message can be tried again', async () => {
     expect(screen.getByRole('status', { name: 'Push to talk' })).toHaveTextContent('Try again'),
   );
   expect(screen.getByRole('log', { name: 'Transcript' })).not.toHaveTextContent('try again');
+});
+
+it('talks with Space right after Start instead of pressing End', async () => {
+  const hold = await startRoom();
+  const user = userEvent.setup();
+  expect(screen.getByRole('button', { name: 'End' })).not.toHaveFocus();
+  await user.keyboard('[Space>]');
+  expect(hold).toHaveAttribute('aria-pressed', 'true');
+  await user.keyboard('[/Space]');
+  expect(screen.getByRole('button', { name: 'End' })).toBeVisible();
+  expect(micCommands()).toEqual(['mute:false', 'mute:true']);
+});
+it('talks with Space right after choosing push to talk instead of switching back', async () => {
+  await startRoom();
+  await userEvent.click(screen.getByRole('button', { name: 'Use hands free' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Use push to talk' }));
+  await act(async () => {});
+  const user = userEvent.setup();
+  await user.keyboard('[Space>]');
+  expect(screen.getByRole('button', { name: 'Hold to talk' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await user.keyboard('[/Space]');
+  expect(screen.getByRole('button', { name: 'Use hands free' })).toBeVisible();
 });

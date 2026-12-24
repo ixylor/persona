@@ -34,11 +34,14 @@ export interface TurnEvent {
 export type TurnRequest =
   | { action: 'mode'; mode: InputMode }
   | { action: 'commit'; turn_id: string; text_sha256: string }
-  | { action: 'cancel'; turn_id: string };
+  | { action: 'cancel'; turn_id: string }
+  | { action: 'hold' };
 /** Collaborators of the turn controller; injected so tests need no network or real timers. */
 export interface TurnDeps {
   clock: Clock;
   logger: Logger;
+  /** Called when a new hold begins, before any of its speech can reach the provider. */
+  holdStarted?(): void;
   /** Send a turn request to the SDK server; resolves with the input mode the server applied. */
   post(body: TurnRequest, signal: AbortSignal): Promise<unknown>;
   /** Hand the committed text to the active provider as one user message. */
@@ -68,7 +71,10 @@ export interface TurnDeps {
 const QUIET_MS = 300;
 /** Longest wait after release for trailing transcript pieces. */
 const SETTLE_CAP_MS = 800;
-/** Longest wait after release while the provider still hears speech it has not transcribed. */
+/**
+ * Longest wait after release while the provider still hears speech it has not transcribed, or
+ * has sent nothing yet: a single word said just before release is transcribed that late.
+ */
 const SPEECH_CAP_MS = 2000;
 /** Upper bound for each `/turn` request. */
 const REQUEST_TIMEOUT_MS = 2000;
@@ -297,6 +303,7 @@ export class TurnController {
     };
     for (const pending of this.queue.splice(0)) this.carry(turn, pending);
     this.turn = turn;
+    this.deps.holdStarted?.();
     this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text: this.text(turn) });
     return true;
   }
@@ -315,7 +322,7 @@ export class TurnController {
       () => {
         this.finish(turn);
       },
-      turn.speechOpen ? SPEECH_CAP_MS : SETTLE_CAP_MS,
+      turn.speechOpen || !turn.pieces.size ? SPEECH_CAP_MS : SETTLE_CAP_MS,
     );
     this.restartQuiet(turn);
   }
@@ -471,7 +478,7 @@ export class TurnController {
     if (turn.quiet) this.deps.clock.clearTimeout(turn.quiet);
     turn.quiet = this.deps.clock.setTimeout(() => {
       // Speech the provider has not transcribed yet: wait for it (the cap still bounds it).
-      if (!turn.speechOpen) this.finish(turn);
+      if (!turn.speechOpen && turn.pieces.size) this.finish(turn);
     }, QUIET_MS);
   }
   private clearTimers(turn: Turn): void {

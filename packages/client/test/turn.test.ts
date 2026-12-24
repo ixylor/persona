@@ -191,7 +191,7 @@ describe('push to talk turn buffer', () => {
   it('emits empty and sends nothing for a silent hold', async () => {
     controller.press();
     controller.release();
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(2000);
     await settle();
     expect(last(turns)).toEqual({ state: 'empty', turn_id: 't1' });
     expect(posts).toEqual([]);

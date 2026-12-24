@@ -104,5 +104,5 @@ Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `
 
 - No video, sound, speech recognition or spoken greeting. Test those with a real provider.
 - `local_persona_server` refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
-- The route that carries your typed text, `POST /persona/local/say`, answers only requests from the same computer. Do not deploy a local mode server.
+- The route that carries your typed text, `POST /persona/local/say`, answers only requests made from the same computer to `localhost`, and refuses requests that a proxy forwards for someone else. Some proxies do not say that they forward, so do not deploy a local mode server or expose it through a tunnel.
 - If your brain calls a paid LLM, that LLM still bills you.

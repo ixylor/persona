@@ -21,7 +21,7 @@ def _http(server: PersonaServer, host: str = "127.0.0.1") -> httpx.AsyncClient:
     app = FastAPI(lifespan=server.lifespan)
     app.include_router(server.router, prefix="/persona")
     transport = httpx.ASGITransport(app=app, client=(host, 1234))
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+    return httpx.AsyncClient(transport=transport, base_url="http://localhost")
 
 
 async def _start(server: PersonaServer, mode: str = "hands_free") -> dict:
@@ -126,3 +126,28 @@ async def test_tavus_personas_run_locally_too() -> None:
         call = grant["credentials"]["conversation_id"]
         answer = await http.post("/persona/local/say", json={"call": call, "text": "Hi"})
     assert "You said: Hi" in answer.text
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"Host": "evil.example"}, {"X-Forwarded-For": "203.0.113.7"}],
+)
+async def test_a_proxy_on_this_computer_does_not_let_others_in(headers: dict[str, str]) -> None:
+    server = local_persona_server()
+    async with _http(server) as http, server.lifespan(FastAPI()):
+        grant = await _start(server)
+        say = {"call": _call(grant), "text": "Hi"}
+        refused = await http.post("/persona/local/say", json=say, headers=headers)
+        own = await http.post("/persona/local/say", json=say, headers={"X-Forwarded-For": "::1"})
+    assert (refused.status_code, own.status_code) == (403, 200)
+
+
+async def test_local_mode_takes_built_in_models() -> None:
+    async def model(_ctx: BrainContext) -> AsyncIterator[str]:
+        yield "From the model"
+
+    server = local_persona_server(brains={"mine": model}, brain_order=["mine"])
+    async with _http(server) as http, server.lifespan(FastAPI()):
+        grant = await _start(server)
+        answer = await http.post("/persona/local/say", json={"call": _call(grant), "text": "Hi"})
+    assert "From the model" in answer.text
