@@ -54,8 +54,8 @@ export interface SessionEvents {
   /** The server's answer to ending the session: provider stop `confirmed` or `pending`. */
   end: EndResult;
 }
-/** A provider start needs this much time left; the server refuses a later switch and ends the call. */
-const MIN_SWITCH_MS = 15_000;
+/** A manual switch needs this much time left; the server refuses a later one. */
+const MIN_SWITCH_MS = 30_000;
 /**
  * Refusals the server sends before it stops the current provider, so the call can go on. After
  * any other failure the provider may already be stopped.
@@ -65,6 +65,7 @@ const REJECTED_BEFORE_SWITCH = new Set([
   'provider_mismatch',
   'switch_limit_reached',
   'no_provider_left',
+  'deadline_reached',
 ]);
 /** One browser session, including provider failover and local controls. */
 export class PersonaSession {
@@ -79,6 +80,7 @@ export class PersonaSession {
   private queue: Promise<void> = Promise.resolve();
   private ended = false;
   private connecting?: Promise<void>;
+  private holds = 0;
   private holdUnsupported = false;
   private sessionDeadline?: ReturnType<typeof setTimeout>;
   /** When the session's time is used up, on this browser's clock. */
@@ -232,8 +234,8 @@ export class PersonaSession {
         logger,
         post: (body, signal) =>
           this.api.turn(this.grant.session_id, body, signal, this.clientToken),
-        holdStarted: () => {
-          this.announceHold();
+        holdStarted: (turnId) => {
+          this.announceHold(turnId);
         },
         deliver: (text) => this.deliver(text),
         record: (text, turnId) => this.prepareTranscriptTurn(text, turnId),
@@ -273,10 +275,15 @@ export class PersonaSession {
    * Tell the server that new speech begins, so no late provider request gets the previous
    * answer. Best effort: a server before 0.4.3 refuses the action and is not asked again.
    */
-  private announceHold(): void {
+  private announceHold(turnId: string): void {
     if (this.holdUnsupported || this.hosted()) return;
     this.api
-      .turn(this.grant.session_id, { action: 'hold' }, undefined, this.clientToken)
+      .turn(
+        this.grant.session_id,
+        { action: 'hold', turn_id: turnId, seq: ++this.holds },
+        undefined,
+        this.clientToken,
+      )
       .catch((cause: unknown) => {
         if (cause instanceof PersonaError && cause.status === 422) this.holdUnsupported = true;
       });
@@ -521,6 +528,9 @@ export class PersonaSession {
       )
         return;
       if (this.transcript.upsert(turn, attemptNumber)) this.events.emit('transcript', turn);
+    });
+    adapter.events.on('noise', () => {
+      if (!this.isAttemptCancelled(token) && !this.hosted()) this.turns.handleNoise();
     });
     adapter.events.on('speaking', (value) => {
       if (this.isAttemptCancelled(token)) return;
@@ -951,7 +961,11 @@ export class PersonaSession {
         this.events.emit('error', error);
         throw error;
       }
-      if (error instanceof PersonaError && error.code === 'deadline_reached' && !this.isEnded()) {
+      if (
+        error instanceof PersonaError &&
+        (error.code === 'deadline_reached' || error.code === 'switch_out_of_time') &&
+        !this.isEnded()
+      ) {
         // The session's time is used up: end normally instead of reporting a failure.
         this.endReason = 'max_session';
         void this.end();
@@ -1144,13 +1158,16 @@ export class PersonaSession {
   async setMicDevice(id: string): Promise<void> {
     this.devices.mic = id;
     await this.media.setMicDevice(id);
-    await this.adapter?.setMicDevice(id);
+    // Providers need a real id: '' (the default) is the device the browser has just opened.
+    const chosen = id || this.media.deviceId('audio');
+    if (chosen) await this.adapter?.setMicDevice(chosen);
   }
   /** Select a camera. */
   async setCameraDevice(id: string): Promise<void> {
     this.devices.camera = id;
     if (this.cameraEnabled) await this.media.requestCamera(id, true);
-    await this.adapter?.setCameraDevice(id);
+    const chosen = id || (this.cameraEnabled ? this.media.deviceId('video') : undefined);
+    if (chosen) await this.adapter?.setCameraDevice(chosen);
   }
   /** Select an output speaker when supported by the browser. */
   async setSpeakerDevice(id: string): Promise<void> {

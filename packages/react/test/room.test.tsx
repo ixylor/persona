@@ -1257,3 +1257,15 @@ it('calls onEnd although the server confirms late', async () => {
   fireEvent.click(end);
   await waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
 });
+
+it('calls onEnd once however often End is pressed', async () => {
+  const onEnd = vi.fn();
+  mount({ onEnd });
+  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  const end = await screen.findByRole('button', { name: 'End' });
+  fireEvent.click(end);
+  fireEvent.click(end);
+  await waitFor(() => expect(onEnd).toHaveBeenCalled());
+  await act(async () => {});
+  expect(onEnd).toHaveBeenCalledOnce();
+});

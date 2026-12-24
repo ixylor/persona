@@ -50,6 +50,42 @@
       "title": "_TurnCommit",
       "type": "object"
     },
+    "_TurnHold": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "hold",
+          "title": "Action",
+          "type": "string"
+        },
+        "seq": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Counts the holds, so a delayed one is recognised.",
+          "title": "Seq"
+        },
+        "turn_id": {
+          "description": "The user began this turn; earlier answers are not for what is heard now.",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "title": "Turn Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "turn_id"
+      ],
+      "title": "_TurnHold",
+      "type": "object"
+    },
     "_TurnMode": {
       "additionalProperties": false,
       "properties": {
@@ -79,6 +115,7 @@
     "mapping": {
       "cancel": "#/$defs/_TurnCancel",
       "commit": "#/$defs/_TurnCommit",
+      "hold": "#/$defs/_TurnHold",
       "mode": "#/$defs/_TurnMode"
     },
     "propertyName": "action"
@@ -92,6 +129,9 @@
     },
     {
       "$ref": "#/$defs/_TurnCancel"
+    },
+    {
+      "$ref": "#/$defs/_TurnHold"
     }
   ],
   "title": "_TurnRequest"

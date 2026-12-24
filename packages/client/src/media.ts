@@ -229,6 +229,11 @@ export class DeviceManager {
     if (!this.stream) this.stream = next;
     else next.getAudioTracks().forEach((track) => this.stream?.addTrack(track));
   }
+  /** The device a kind of track really comes from, when the browser tells. */
+  deviceId(kind: 'audio' | 'video'): string | undefined {
+    const track = this.stream?.getTracks().find((item) => item.kind === kind);
+    return track?.getSettings().deviceId;
+  }
   /**
    * Release owned media. Device-change subscriptions stay until their own unsubscribe runs
    * (the last one removes the browser listener), so a stop() scheduled by an unmount never

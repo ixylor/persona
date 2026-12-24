@@ -78,6 +78,8 @@ class AnamAdapter:
         self._key = api_key
         self._llm_id = llm_id
         self._api_key_id = api_key_id
+        self.filtered_listing = api_key_id is not None
+        """True when listings hold only the sessions of one configured key."""
         self._sleep = sleep
         self._stop_deadline_seconds = stop_deadline_seconds
         self._owns_client = client is None

@@ -12,8 +12,10 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import deepcopy
@@ -27,9 +29,9 @@ from .config import ProviderName
 from .marker import (
     _perception_blocks,
     canonical_turn_text,
+    cut_perception,
     find_all_markers,
     strip_noise,
-    strip_perception,
 )
 from .models import BrainContext, PerceptionItem, Session, SessionEvent, TranscriptTurn, utcnow
 from .store import SessionStore
@@ -45,6 +47,10 @@ _RETRY_WINDOW_SECONDS = 2.0
 """A repeated identical user turn within this window is a provider retry, not a new turn."""
 _FINALIZE_TIMEOUT_SECONDS = 5.0
 _HANDS_FREE_CUTOFF_SECONDS = 0.5
+_UNSPACED = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]"
+)
+"""Thai, Lao, Burmese, Khmer, Japanese and Chinese: written without spaces between words."""
 _ANAM_COMPLAINT = "Validation feedback:\n"
 _MAX_USER_TEXT = 16_000
 """Longest user text of one turn, in characters: far beyond speech, but not unlimited."""
@@ -146,6 +152,8 @@ class _Generation:
         self._cancel_requested = False
         self._running = False
         self._answer_closed = False
+        self._complete = False
+        """True once the brain has finished: only saving the answer is left."""
         self.before_hold = False
         """True once the user pressed to talk again: later requests are new speech."""
         self.persisting = asyncio.Lock()
@@ -156,6 +164,11 @@ class _Generation:
     def changed(self) -> asyncio.Event:
         """Event set at the next new chunk or at completion (capture it before checking)."""
         return self._changed
+
+    @property
+    def complete(self) -> bool:
+        """True when the whole answer is there, also while it is still being saved."""
+        return self._complete and not self.interrupted and not self.failed
 
     def _notify(self) -> None:
         previous, self._changed = self._changed, asyncio.Event()
@@ -176,6 +189,9 @@ class _Generation:
         if self.done or self._cancel_requested:
             return
         self._cancel_requested = True
+        if self._complete:
+            self.before_hold = True  # nothing left to cut off: let it be saved, then retire it
+            return
         self.context.cancelled.set()
         if not self._running:
             self.interrupted = True
@@ -216,6 +232,11 @@ class _Generation:
                         async with timer:
                             piece = await anext(generator)
                     except StopAsyncIteration:
+                        if timer.expired() and not self._cancel_requested:
+                            raise TimeoutError from None  # the brain hid it and gave up
+                        # A brain may swallow its cancellation and end as if it had finished.
+                        self.interrupted = self._cancel_requested
+                        self._complete = not self._cancel_requested
                         break
                     if self.context.cancelled.is_set():
                         self.interrupted = True
@@ -268,17 +289,34 @@ class _Generation:
             self._notify()
 
     async def close_answer(self) -> None:
-        """Store what was said so far as a cut-off answer; anything later is ignored."""
+        """Store what was said so far, cut off unless it is complete; ignore anything later."""
         async with self.persisting:
             if self._answer_closed:
                 return
             self._answer_closed = True
             if self.chunks:
                 said = "".join(self.chunks)
-                await self._store.append_turn(
-                    self.sid, TranscriptTurn("assistant", said, self.provider, "brain", True)
-                )
+                turn = TranscriptTurn("assistant", said, self.provider, "brain", not self.complete)
+                await self._store.append_turn(self.sid, turn)
+                if not turn.interrupted:
+                    _dispatch_transcript(self._hooks, self._on_transcript, self.sid, turn)
         self._notify()
+
+    async def _try_close_answer(self) -> None:
+        """Close the answer, bounded; a failing store must not stop whoever is waiting."""
+        try:
+            await asyncio.wait_for(self.close_answer(), _FINALIZE_TIMEOUT_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - calls still have to be stopped after this
+            _log.error(
+                "brain.finalize.failed",
+                extra=_extra(
+                    self.sid,
+                    self.provider,
+                    self.attempt,
+                    event="brain.finalize.failed",
+                    error_class=type(exc).__name__,
+                ),
+            )
 
     async def _finalize(self, generator: AsyncIterator[str] | None) -> None:
         if self.interrupted:
@@ -364,9 +402,10 @@ def _repeats(text: str, committed: str) -> bool:
     def words(value: str) -> str:
         return " ".join("".join(c if c.isalnum() else " " for c in value.casefold()).split())
 
-    return f" {words(strip_noise(text))} " in f" {words(committed)} " or not words(
-        strip_noise(text)
-    )
+    part, whole = words(strip_noise(text)), words(committed)
+    if not part or f" {part} " in f" {whole} ":
+        return True
+    return _UNSPACED.search(part) is not None and part in whole
 
 
 class BrainRuns:
@@ -381,6 +420,12 @@ class BrainRuns:
         self._active: dict[str, list[_Generation]] = {}
         self._recent: dict[str, _Generation] = {}
         self._dropped: dict[str, _Generation] = {}
+        self._announcing: dict[str, int] = {}
+        """Newest announced hold of each session whose browser announces them (0.4.3 on)."""
+        self._overtaken: dict[str, frozenset[str]] = {}
+        """Turns committed before the newest hold: too late to be answered now."""
+        self._commits: dict[str, deque[str]] = {}
+        """Newest committed turn ids of each session, to recognise a late announcement."""
         """Committed push-to-talk answer whose request the provider dropped, per session."""
 
     def in_flight(self, sid: str, user_text: str) -> _Generation | None:
@@ -406,13 +451,28 @@ class BrainRuns:
         ):
             self._dropped[generation.sid] = generation
 
-    def hold_started(self, sid: str) -> None:
+    def turn_committed(self, sid: str, turn_id: str) -> None:
+        """Remember that this turn is over, see :meth:`hold_started`."""
+        self._commits.setdefault(sid, deque(maxlen=8)).append(turn_id)
+        # Committed again, e.g. after the hold that overtook it was cancelled: answer it.
+        self._overtaken[sid] = self._overtaken.get(sid, frozenset()) - {turn_id}
+
+    def hold_started(self, sid: str, turn_id: str, seq: int | None = None) -> None:
         """The user began a new hold: no late request may get an earlier answer any more."""
+        newest = self._announcing.get(sid, -1)
+        self._announcing[sid] = max(newest, -1 if seq is None else seq)
+        if turn_id in self._commits.get(sid, ()) or seq is not None and seq < newest:
+            return  # it was delayed on the way: this turn, or a newer one, is already answered
+        self._overtaken[sid] = frozenset(self._commits.get(sid, ()))
         self._dropped.pop(sid, None)
         for generation in self._active.get(sid, []):
             generation.before_hold = True
         if (recent := self._recent.get(sid)) is not None:
             recent.before_hold = True
+
+    def overtaken(self, sid: str, turn_id: str) -> bool:
+        """True when the user began to speak again before this turn's request arrived."""
+        return turn_id in self._overtaken.get(sid, ())
 
     def committed(self, sid: str) -> _Generation | None:
         """Return the running or just finished answer to a committed push-to-talk turn."""
@@ -435,19 +495,27 @@ class BrainRuns:
             return recent
         return None
 
-    def trails(self, answer: _Generation) -> bool:
-        """True so soon after the turn that a new hold cannot have been heard yet."""
-        return time.monotonic() - answer.created <= _TRAILING_SPEECH_SECONDS
+    def belongs(self, text: str, answer: _Generation, *, complaint: bool) -> bool:
+        """True when an uncommitted Anam request is about the turn ``answer`` belongs to.
 
-    def repeated(self, sid: str, user_text: str | None) -> _Generation | None:
-        """Take the dropped turn a provider now asks for again, once and only while fresh.
-
-        ``None`` matches whatever turn was dropped.
+        Its own words, or a part of them, always are. Other text can be the last sound of that
+        turn or the first of a new hold. Only a browser that announces holds settles which: its
+        new hold has already retired the answer.
         """
+        if strip_noise(text) and _repeats(text, answer.user_text):
+            return True
+        return answer.sid in self._announcing and (
+            complaint
+            or not strip_noise(text)
+            or time.monotonic() - answer.created <= _TRAILING_SPEECH_SECONDS
+        )
+
+    def repeated(self, sid: str, belongs: Callable[[_Generation], bool]) -> _Generation | None:
+        """Take the dropped turn a provider now asks for again, once and only while fresh."""
         dropped = self._dropped.get(sid)
         if (
             dropped is None
-            or user_text not in (None, dropped.user_text)
+            or not belongs(dropped)
             or self._clock() - dropped.created > _DROPPED_TURN_SECONDS
         ):
             return None
@@ -497,6 +565,7 @@ class BrainRuns:
         self.discard(generation)
         if (
             not generation.context.cancelled.is_set()
+            and not generation._cancel_requested
             and not generation.interrupted
             and not generation.failed
         ):
@@ -504,14 +573,12 @@ class BrainRuns:
 
     async def cancel_session(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Cancel every generation of a session and wait (bounded) until each is persisted."""
-        self._recent.pop(sid, None)
-        self._dropped.pop(sid, None)
-        generations = list(self._active.pop(sid, []))
-        for generation in generations:
-            generation.cancel()
-        tasks = {g.task for g in generations if g.task is not None and not g.task.done()}
-        if tasks:
-            await asyncio.wait(tasks, timeout=timeout)
+        if (recent := self._recent.pop(sid, None)) is not None:
+            recent.before_hold = True  # its stream may still be open and report a lost request
+        self._announcing.pop(sid, None)
+        self._overtaken.pop(sid, None)
+        self._commits.pop(sid, None)
+        await self.supersede(sid, timeout)
 
     async def supersede(self, sid: str, timeout: float = _FINALIZE_TIMEOUT_SECONDS) -> None:
         """Retire every generation of a session that a newer committed turn replaces.
@@ -527,9 +594,13 @@ class BrainRuns:
         tasks = {g.task for g in generations if g.task is not None and not g.task.done()}
         if tasks:
             await asyncio.wait(tasks, timeout=timeout)
-        for generation in generations:
-            if generation.task in tasks and not generation.task.done():
-                await generation.close_answer()
+        await asyncio.gather(
+            *(
+                generation._try_close_answer()
+                for generation in generations
+                if generation.task in tasks and not generation.task.done()
+            )
+        )
 
     async def supersede_hands_free(self, sid: str) -> None:
         """Retire older answers when the user speaks again in hands-free mode."""
@@ -673,10 +744,11 @@ async def handle_brain(
             spoken = [text for text in spoken if not text.startswith(_ANAM_COMPLAINT)]
         if not spoken:
             return JSONResponse({"error": "missing_user_turn"}, status_code=400)
-        raw_text = spoken[-1][:_MAX_USER_TEXT]
-        # Only Tavus inserts perception blocks into user text.
-        heard = strip_perception(raw_text) if provider == "tavus" else raw_text.strip()
-        user_text = strip_noise(heard) or heard
+        raw_text = spoken[-1]
+        # Only Tavus inserts perception blocks into user text. Remove them before any cut: half
+        # a block would pass for something the user said.
+        heard = cut_perception(raw_text) if provider == "tavus" else raw_text.strip()
+        user_text = (strip_noise(heard) or heard)[:_MAX_USER_TEXT]
         if not user_text:  # e.g. only what the camera saw: nobody said anything
             return _empty_completion(model, streaming)
         committed = False
@@ -694,16 +766,26 @@ async def handle_brain(
             )
             # A provider may drop a committed request and ask again, e.g. when its own end-of-turn
             # detection and the SDK's message both start one. The user is still owed the answer.
-            repeated = None
+            asked = user_text
+            anam = provider == "anam"
             if turn_id is None:
-                repeated = runs.repeated(sid, None if complaint else user_text)
-            if repeated is not None:
+                repeated = runs.repeated(
+                    sid,
+                    lambda turn: (
+                        turn.user_text == asked
+                        or anam
+                        and runs.belongs(asked, turn, complaint=complaint)
+                    ),
+                )
+            if repeated is not None and repeated.complete:
+                generation, repeated = repeated, None  # say it again, do not make it up again
+            elif repeated is not None:
                 turn_id, user_text = repeated.turn_id, repeated.user_text
             elif (
                 turn_id is None
-                and provider == "anam"
+                and anam
                 and (answer := runs.committed(sid)) is not None
-                and (complaint or runs.trails(answer) or _repeats(user_text, answer.user_text))
+                and runs.belongs(user_text, answer, complaint=complaint)
             ):
                 # Anam speaks only the answer to its newest request. Its complaint, its late
                 # transcript of the same words or the last sound before the button came up
@@ -714,6 +796,12 @@ async def handle_brain(
                 committed = True
                 generation = None
                 await runs.supersede(sid)
+                if turn_id is not None and repeated is None and runs.overtaken(sid, turn_id):
+                    # Keep what was said, but do not talk over what the user is saying now.
+                    user_turn = TranscriptTurn("user", user_text, provider, "brain")
+                    await store.append_turn(sid, user_turn)
+                    _dispatch_transcript(hooks, on_transcript, sid, user_turn)
+                    return _empty_completion(model, streaming)
             elif generation is None or not generation.committed:
                 _log.info(
                     "ptt.suppressed",
@@ -859,7 +947,8 @@ async def handle_brain(
                 else:
                     # The generation task persists the partial turn even if this request
                     # is cancelled again while waiting; the wait only keeps ordering tidy.
-                    shared.cancel()
+                    if not shared.complete:
+                        shared.cancel()
                     await shared.wait_finished(_FINALIZE_TIMEOUT_SECONDS)
 
     if streaming:

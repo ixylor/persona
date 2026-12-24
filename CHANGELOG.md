@@ -14,7 +14,10 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 - What the avatar already said is kept, marked as interrupted, also when a brain ignores the cancellation.
 - **Fixed:** in push to talk, Anam sometimes stayed silent after a turn, because it asks for one answer several times and speaks only the last. Every request of one turn now gets the answer, and a new hold never gets the previous one.
 - **Fixed:** a very short push-to-talk answer such as "Yes" could be lost when its text arrived late.
-- Anam's `**Inaudible**` marks no longer reach your brain, `on_transcript` or the room.
+- Anam's `**Inaudible**` marks are removed from what the user said. In hands-free mode a turn that holds nothing else still reaches your brain, so it can ask the user to repeat.
+- **Fixed:** an answer cut off while your brain ignores or hides the cancellation is stored as interrupted, also when the call ends or switches provider. A finished answer is no longer lost when the user speaks while it is being saved.
+- In push to talk, a turn whose request arrives after the user began to speak again is recorded but not answered.
+- A callback that ignores its cancellation no longer blocks later callbacks or shutdown.
 - Shutdown waits up to 5 seconds for callbacks and logs `hook.abandoned` with the number it had to drop.
 
 ### LLMs
@@ -25,15 +28,18 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 
 ### Reliability
 
+- **Fixed:** when a provider cannot be reached, ending the call no longer delays stopping the other one. Before, the running call could go on and cost money.
+- "Switch provider" in the last 30 seconds is refused and leaves the call running.
+- `on_session_event` reports `ended` once the session store works again, if it failed when the call ended.
 - **Fixed:** Tavus calls connect again without a chosen camera (broken in 0.4.2).
 - A user can start again right after a very short or cancelled Anam call when `max_sessions_per_user` is set.
 - When the time limit is reached, the call ends normally instead of showing a failover error.
+- With `ANAM_API_KEY_ID` set, an unused call is given up early only after Anam has listed a call for that key.
 - An Anam call the browser never opened frees its place in the budgets after three to four minutes instead of up to the full session limit.
 - A provider switch waits at most 5 seconds for an unreachable old provider, and a slow switch no longer counts as a lost browser.
 - Push to talk: a provider that drops a request and repeats it gets the answer, once, instead of silence.
 - Shutdown cancels all answers together, so slow ones do not keep provider calls from being stopped.
 - Ending a call stops the provider even when the session store fails.
-- "Switch provider" in the last 15 seconds is refused instead of ending the call.
 
 ### Control over running calls
 
@@ -50,9 +56,9 @@ Applications on 0.4.2 can upgrade without code changes, and 0.4.2 browsers and s
 
 ### Room
 
-- **Fixed:** with push to talk, Space talks right after Start. It could press End and hang up, or switch back to hands-free.
+- **Fixed:** with push to talk, Space talks right after Start and does not press End, Cancel or the mode button, also while the provider is switched.
 - Microphones and cameras show their names as soon as permission is given, and "Default" can be chosen again during a call.
-- `onEnd` runs also when the server confirms the end late.
+- `onEnd` runs once, also when the server confirms the end late.
 
 ### Other
 

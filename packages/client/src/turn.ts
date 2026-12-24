@@ -35,13 +35,13 @@ export type TurnRequest =
   | { action: 'mode'; mode: InputMode }
   | { action: 'commit'; turn_id: string; text_sha256: string }
   | { action: 'cancel'; turn_id: string }
-  | { action: 'hold' };
+  | { action: 'hold'; turn_id: string; seq: number };
 /** Collaborators of the turn controller; injected so tests need no network or real timers. */
 export interface TurnDeps {
   clock: Clock;
   logger: Logger;
   /** Called when a new hold begins, before any of its speech can reach the provider. */
-  holdStarted?(): void;
+  holdStarted?(turnId: string): void;
   /** Send a turn request to the SDK server; resolves with the input mode the server applied. */
   post(body: TurnRequest, signal: AbortSignal): Promise<unknown>;
   /** Hand the committed text to the active provider as one user message. */
@@ -181,6 +181,8 @@ export class TurnController {
   private modeRetry?: ReturnType<typeof setTimeout>;
   private readonly hash: (text: string) => Promise<string>;
   private readonly newId: () => string;
+  /** Holds begun so far. */
+  private holds = 0;
   constructor(
     private readonly deps: TurnDeps,
     mode: InputMode,
@@ -303,7 +305,8 @@ export class TurnController {
     };
     for (const pending of this.queue.splice(0)) this.carry(turn, pending);
     this.turn = turn;
-    this.deps.holdStarted?.();
+    this.holds++;
+    this.deps.holdStarted?.(turn.id);
     this.deps.emitTurn({ state: 'listening', turn_id: turn.id, text: this.text(turn) });
     return true;
   }
@@ -351,6 +354,14 @@ export class TurnController {
     if (this.disposed || !speaking || this.turn?.phase !== 'holding') return;
     // Newer speech has begun: earlier finals no longer mean the hold is complete.
     this.turn.speechOpen = true;
+  }
+  /** The speech that began was only noise: it will not get a transcript. */
+  handleNoise(): void {
+    const turn = this.turn;
+    if (this.disposed || !turn) return;
+    turn.speechOpen = false;
+    // A hold without any text goes on waiting: a word can still follow the noise.
+    if (turn.phase === 'settling' && this.complete(turn)) this.finish(turn);
   }
   /** A provider became live (or the hold ended): deliver turns that were waiting. */
   resume(): void {
@@ -543,6 +554,7 @@ export class TurnController {
     // made right before delivery, so it never waits behind a failover and never expires.
     const commit = this.serverMode === 'push_to_talk';
     const resets = this.resets;
+    const holds = this.holds;
     try {
       // Before anything is committed or recorded: a turn the provider cannot take as one
       // message is refused whole, never split into several responses.
@@ -588,7 +600,10 @@ export class TurnController {
       return;
     }
     const hold = this.turn;
-    if (hold || !(this.deps.isReady?.() ?? true)) {
+    // Also when that hold was cancelled again: the server no longer answers the older turn, so
+    // it has to be committed anew.
+    const overtaken = commit && holds !== this.holds;
+    if (hold || overtaken || !(this.deps.isReady?.() ?? true)) {
       // A new hold began, or the provider went away, while committing: do not send now.
       if (commit) this.withdraw(item.id);
       if (hold) this.carry(hold, item);

@@ -826,6 +826,10 @@ export function PersonaRoom({
   const root = useRef<HTMLElement>(null);
   /** Whether keyboard/pointer focus was in this room (kept when the focused control unmounts). */
   const hadFocus = useRef(false);
+  /** Whether this call was live before, so "connecting" now means a provider switch. */
+  const wasLive = useRef(false);
+  /** The call whose End was pressed; pressing it again changes nothing. */
+  const ending = useRef(false);
   const [localError, setLocalError] = useState('');
   /** Stream measured by the pre-join level meter, set by Test microphone. */
   const [meterStream, setMeterStream] = useState<MediaStream | null>(null);
@@ -851,7 +855,12 @@ export function PersonaRoom({
     // With push to talk, Space talks. On a focused button it would press that button instead,
     // and End would hang up on the first word: focus the room itself. The mode can arrive just
     // after End got the focus here.
-    if (endButton.current && mode === 'push_to_talk') {
+    if (state === 'live' || state === 'needs_user_gesture') wasLive.current = true;
+    else if (state !== 'connecting' && state !== 'failing_over') wasLive.current = false;
+    if (
+      mode === 'push_to_talk' &&
+      (endButton.current || (cancelButton.current && wasLive.current))
+    ) {
       if (hadFocus.current && (lost || active === endButton.current)) root.current?.focus();
       return;
     }
@@ -898,7 +907,7 @@ export function PersonaRoom({
     };
   }, [meterStream, prejoin]);
   useEffect(() => {
-    if (!session || state !== 'live') return;
+    if (!session || (state !== 'live' && state !== 'needs_user_gesture')) return;
     const chosen = chosenMode.current;
     // The session was created in the chosen mode; only a change made since needs sending.
     if (chosen && session.getInputMode() !== chosen) void session.setInputMode(chosen);
@@ -926,7 +935,14 @@ export function PersonaRoom({
   };
   const finish = () => {
     // The call is over here even when the server's confirmation is late.
-    act(room.end().finally(() => callObserver(onEnd, undefined)));
+    if (ending.current) return;
+    ending.current = true;
+    act(
+      room.end().finally(() => {
+        ending.current = false;
+        callObserver(onEnd, undefined);
+      }),
+    );
   };
   const cameraToggle = () => {
     const next = !camera;
@@ -939,6 +955,8 @@ export function PersonaRoom({
         else if (next)
           await room.client.prepareCamera({ deviceId: devices.selected.camera || undefined });
         else room.client.releaseCamera();
+        // Browsers name the cameras only once one was allowed.
+        if (next) devices.refresh();
         if (action === cameraAction.current) refreshPreview((old) => old + 1);
       } catch (cause) {
         if (action !== cameraAction.current) return;

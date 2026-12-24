@@ -150,7 +150,11 @@ export class AnamAdapter implements ClientAdapter {
           role === 'assistant'
             ? (this.chunks.get(id) ?? '') + message.content
             : withoutNoise(message.content);
-        if (!text && message.content) return; // nothing but a noise mark
+        if (!text && message.content) {
+          // Nothing but a noise mark: there is no text to show or to wait for.
+          if (message.endOfSpeech) this.events.emit('noise', undefined);
+          return;
+        }
         if (role === 'assistant') {
           if (message.endOfSpeech) this.chunks.delete(id);
           else this.chunks.set(id, text);

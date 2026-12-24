@@ -21,6 +21,10 @@ HOOK_TIMEOUT_SECONDS = 10.0
 """Longest time one application hook call may run before it is cancelled."""
 
 
+_CANCEL_GRACE_SECONDS = 1.0
+"""Time a cancelled call gets to clean up before the session's next call starts."""
+
+
 class _HookDispatcher:
     """Run application hook calls in tracked background tasks, bounded and isolated.
 
@@ -30,6 +34,7 @@ class _HookDispatcher:
     def __init__(self, timeout: float = HOOK_TIMEOUT_SECONDS) -> None:
         self.timeout = timeout
         self._tasks: set[asyncio.Task[None]] = set()
+        self._running: set[asyncio.Task[None]] = set()
         self._last: dict[str, asyncio.Task[None]] = {}
         """Newest call of each session, which the session's next call waits for."""
 
@@ -59,6 +64,11 @@ class _HookDispatcher:
 
         task.add_done_callback(finished)
 
+    def _left(self, done: asyncio.Task[None]) -> None:
+        self._running.discard(done)
+        if not done.cancelled():
+            done.exception()  # retrieved: reported by _run, or too late to matter
+
     async def _run(
         self,
         hook: str,
@@ -75,10 +85,21 @@ class _HookDispatcher:
             "attempt": None,
             "hook": hook,
         }
+        # Its own task: a call that ignores its cancellation is left behind, never waited for.
+        running = asyncio.create_task(_awaited(call))
+        self._running.add(running)
+        running.add_done_callback(self._left)
         try:
-            await asyncio.wait_for(_awaited(call), self.timeout)
-        except TimeoutError:
-            _log.warning("hook.timeout", extra={"event": "hook.timeout", **extra})
+            await asyncio.wait({running}, timeout=self.timeout)
+            if not running.done():
+                _log.warning("hook.timeout", extra={"event": "hook.timeout", **extra})
+                running.cancel()
+                await asyncio.wait({running}, timeout=min(self.timeout, _CANCEL_GRACE_SECONDS))
+            elif not running.cancelled():
+                running.result()
+        except asyncio.CancelledError:
+            running.cancel()
+            raise
         except Exception as exc:  # noqa: BLE001 - application code must never break the SDK
             _log.error(
                 failure_event,
@@ -89,6 +110,7 @@ class _HookDispatcher:
         """Wait until every dispatched call (including ones dispatched meanwhile) finished."""
         while self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+            await asyncio.sleep(0)  # finished tasks leave the set in their callbacks
 
     async def close(self, timeout: float) -> None:
         """Wait up to ``timeout`` for running calls, then cancel the rest (shutdown)."""
@@ -98,7 +120,8 @@ class _HookDispatcher:
             _log.warning(
                 "hook.abandoned", extra={"event": "hook.abandoned", "count": len(self._tasks)}
             )
-        for task in list(self._tasks):
+        # Including calls that ignored their own timeout and were left behind.
+        for task in [*self._tasks, *self._running]:
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
