@@ -16,7 +16,7 @@ import {
 interface FakeCall {
   sessionId: string;
   attemptKey: string | null;
-  createdAt: Date;
+  createdAt: Date | null;
 }
 
 /** Records starts and stops, without any network. */

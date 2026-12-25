@@ -73,7 +73,7 @@ export async function check(io: Io, options: CheckOptions): Promise<number> {
   }
   const secrets = secretProblem(
     { brain: settings.brainSecret ?? '', callback: settings.tavusCallbackSecret ?? '' },
-    { brain: false, callback: false },
+    { brain: false, callback: configured.includes('tavus') },
   );
   if (secrets) problems.push(`PERSONA_TAVUS_CALLBACK_SECRET ${secrets.problem}.`);
   collect(problems, () => {

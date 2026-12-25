@@ -244,7 +244,7 @@ export class Generation {
               this.stop.signal,
             );
           } catch (error) {
-            if (error instanceof TimeoutError && deadline !== null && monotonic() >= deadline - 1)
+            if (error instanceof TimeoutError)
               this.timeoutReason = this.firstTokenMs === null ? 'first_token' : 'idle';
             throw error;
           }

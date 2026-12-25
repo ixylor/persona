@@ -144,8 +144,8 @@ function plan(io: Io, options: SetupOptions): Plan | null {
       for (const name of order) missing.add(PROVIDERS[name].keyEnv);
     if (!variable(env, 'PERSONA_BRAIN_SECRET')) missing.add('PERSONA_BRAIN_SECRET');
   }
-  const existingPal = env.TAVUS_PAL_ID ?? null;
-  const existingLlm = env.ANAM_LLM_ID ?? null;
+  const existingPal = env.TAVUS_PAL_ID || null;
+  const existingLlm = env.ANAM_LLM_ID || null;
   const face =
     variable(env, 'TAVUS_DEFAULT_FACE_ID') ||
     (personas.find(({ failover }) => failover.order?.includes('tavus'))?.providers.tavus?.faceId ??
@@ -162,8 +162,8 @@ function plan(io: Io, options: SetupOptions): Plan | null {
     personas,
     targets,
     face,
-    existingLlm: existingLlm || null,
-    existingPal: existingPal || null,
+    existingLlm,
+    existingPal,
   };
 }
 
