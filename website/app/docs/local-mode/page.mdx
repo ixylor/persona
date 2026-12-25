@@ -9,7 +9,7 @@ export const metadata = {
 
 Local mode runs your server, your brain function and the React room on your computer. A text box takes the place of the avatar: what you type is what the user says. You need no provider account, tunnel or keys, and nothing is billed.
 
-Everything else is the real SDK: sessions, push to talk, interruptions, limits, `on_transcript` and `on_session_event` behave as they do in a real call.
+Everything else is the real SDK: sessions, push to talk, interruptions, limits, <ServerName python={"on_transcript"} node={"onTranscript"} /> and <ServerName python={"on_session_event"} node={"onSessionEvent"} /> behave as they do in a real call.
 
 ## 1. The server
 
@@ -176,7 +176,7 @@ npm run dev
 
 Open `http://localhost:5173`, select **Start** and allow the microphone. The room still asks for one, as it does before a real call, but nothing listens to it. Type a sentence and press Enter. With push to talk, type first, then hold the talk button.
 
-Local mode also has [idle detection](/docs/cost-safety#end-quiet-calls) and [`say`](/docs/browser-client#have-the-avatar-say-something). Pass `idle=IdleSettings(after_seconds=10, end_after_seconds=10)` to `build_persona` and stop typing to see both events within half a minute.
+Local mode also has [idle detection](/docs/cost-safety#end-quiet-calls) and [`say`](/docs/browser-client#have-the-avatar-say-something). Pass <ServerName python={"idle=IdleSettings(after_seconds=10, end_after_seconds=10)"} node={"idle: { afterSeconds: 10, endAfterSeconds: 10 }"} /> to <ServerName python={"build_persona"} node={"buildPersona"} /> and stop typing to see both events within half a minute.
 
 ## Test your server without keys
 
@@ -257,7 +257,7 @@ npx tsx --test app.test.ts
 
 ## Move to a real avatar
 
-Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as `user_id`, as the [security page](/docs/security#authorise-paid-work) shows.
+Replace <ServerName python={"local_persona_server(...)"} node={"localPersonaServer({ ... })"} /> with <ServerName python={"PersonaServer.from_env(...)"} node={"PersonaServer.fromEnv({ ... })"} />, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as <ServerName python={"user_id"} node={"userId"} />, as the [security page](/docs/security#authorise-paid-work) shows.
 
 ### Keep both in one app
 
@@ -301,6 +301,6 @@ Local mode uses the same heartbeat, rejoin and time limit as a call with an avat
 ## Limits
 
 - No video, sound, speech recognition or spoken greeting. Test those with a real provider.
-- `local_persona_server` refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
+- <ServerName python={"local_persona_server"} node={"localPersonaServer"} /> refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
 - The route that carries your typed text, `POST /persona/local/say`, answers only requests made from the same computer to `localhost`, and refuses requests that a proxy forwards for someone else. Some proxies do not say that they forward, so do not deploy a local mode server or expose it through a tunnel.
 - If your brain calls a paid LLM, that LLM still bills you.

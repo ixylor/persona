@@ -2,6 +2,8 @@
 
 Add real-time Anam or Tavus avatar conversations to your app. Use your own LLM with SDK model fallback or let the avatar provider run its own LLM. The SDK manages provider failover, browser media, session limits and cleanup.
 
+The backend comes in Python (FastAPI) and Node.js. Both use the same routes and browser packages. Choose Python if you need several servers with Redis. Node.js runs as one process for now.
+
 Browser Start prepares a working microphone, calls your authenticated endpoint to create a session grant, then connects. For a direct grant, call `await client.prepareMicrophone()` before the endpoint request and `await client.connect({ grant })` afterward. `connect({ createSession })` and `<PersonaRoom createSession={...} />` perform that order automatically.
 
 | Package                  | Runs in          | Guide                                               |

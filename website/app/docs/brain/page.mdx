@@ -1,6 +1,6 @@
 export const metadata = {
   title: 'Your brain',
-  description: 'Stream an LLM response to Anam or Tavus with an async Python generator.',
+  description: 'Stream an LLM response to Anam or Tavus with an async generator.',
 };
 
 # Your brain
@@ -18,18 +18,18 @@ Your brain function receives one conversation turn and yields text chunks. The S
 | Field                  | Type                           | Contents                                                                                                                                                                                        |
 | ---------------------- | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `persona`              | `Persona`                      | The session's persona, including `prompt`, `language` and provider settings. With a `language`, `prompt` ends with the instruction to speak it.                                                 |
-| `session_id`           | `str`                          | The same ID throughout failover.                                                                                                                                                                |
-| `messages`             | `list[dict[str, str]]`         | Ordered brain history with `role` and `content`. The last item is the user turn to answer. The greeting is not included: add `ctx.persona.greeting` to your prompt if the model should know it. |
-| `metadata`             | `dict[str, object]`            | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped.                                                                                   |
-| `provider`             | `Literal["anam", "tavus"]`     | Provider requesting this reply.                                                                                                                                                                 |
-| `cancelled`            | `asyncio.Event`                | Set when the SDK cancels the current generation.                                                                                                                                                |
-| `auth`                 | `Mapping[str, object] or None` | Read-only copy of the authorisation result, separate from metadata.                                                                                                                             |
-| `generation_id`        | `str`                          | One UUID per reply, shared by joined retries.                                                                                                                                                   |
-| `attempt`              | `int`                          | The current avatar provider attempt number.                                                                                                                                                     |
-| `first_token_deadline` | `float or None`                | Absolute event-loop time. Call `remaining_first_token_seconds()` for the time left.                                                                                                             |
-| `perception`           | `tuple or None`                | Ordered Tavus blocks with `kind` and `content` when `input.perception_to_brain` is enabled. Excluded from history and built-in model requests.                                                  |
-| `brain_order`          | `tuple or None`                | Persona override for the model order.                                                                                                                                                           |
-| `brain_exhausted_line` | `str or None`                  | Persona override for the final line.                                                                                                                                                            |
+| <ServerName python={"session_id"} node={"sessionId"} />           | <ServerName python={"str"} node={"string"} />                          | The same ID throughout failover.                                                                                                                                                                |
+| `messages`             | <ServerName python={"list[dict[str, str]]"} node={"Message[]"} />         | Ordered brain history with `role` and `content`. The last item is the user turn to answer. The greeting is not included: add `ctx.persona.greeting` to your prompt if the model should know it. |
+| `metadata`             | <ServerName python={"dict[str, object]"} node={"Record<string, unknown>"} />            | Untrusted client values merged with persona metadata. Persona values win. The reserved `auth` key is dropped.                                                                                   |
+| `provider`             | <ServerName python={"Literal[\"anam\", \"tavus\"]"} node={"ProviderName"} />     | Provider requesting this reply.                                                                                                                                                                 |
+| `cancelled`            | <ServerName python={"asyncio.Event"} node={"boolean"} /> (<ServerName python={"ctx.cancelled.is_set()"} node={"ctx.signal.aborted"} />)                | Set when the SDK cancels the current generation.                                                                                                                                                |
+| `auth`                 | <ServerName python={"Mapping[str, object] or None"} node={"Readonly<Record<string, unknown>> or null"} /> | Read-only copy of the authorisation result, separate from metadata.                                                                                                                             |
+| <ServerName python={"generation_id"} node={"generationId"} />        | <ServerName python={"str"} node={"string"} />                          | One UUID per reply, shared by joined retries.                                                                                                                                                   |
+| `attempt`              | <ServerName python={"int"} node={"number"} />                          | The current avatar provider attempt number.                                                                                                                                                     |
+| <ServerName python={"first_token_deadline"} node={"firstTokenDeadline"} /> | <ServerName python={"float or None"} node={"number or null"} />                | Absolute time on the <ServerName python={"asyncio event-loop clock in seconds"} node={"performance.now() clock in milliseconds"} />. Call <ServerName python={"remaining_first_token_seconds()"} node={"remainingFirstTokenSeconds()"} /> for the time left.                                                                                                             |
+| `perception`           | <ServerName python={"tuple or None"} node={"readonly array or null"} />                | Ordered Tavus blocks with `kind` and `content` when <ServerName python={"input.perception_to_brain"} node={"input.perceptionToBrain"} /> is enabled. Excluded from history and built-in model requests.                                                  |
+| <ServerName python={"brain_order"} node={"brainOrder"} />          | <ServerName python={"tuple or None"} node={"readonly array or null"} />                | Persona override for the model order.                                                                                                                                                           |
+| <ServerName python={"brain_exhausted_line"} node={"brainExhaustedLine"} /> | <ServerName python={"str or None"} node={"string or null"} />                  | Persona override for the final line.                                                                                                                                                            |
 
 ## Use a built-in LLM instead
 
@@ -37,7 +37,7 @@ You don't have to write a brain. Azure OpenAI, Claude and Gemini are built in, w
 
 ## Write an async generator
 
-`BrainChunk` is a public alias for `str`. Yield plain text as it becomes available. The example assumes a server-side OpenAI-compatible client named `my_llm`, configured with your model and credentials.
+Yield plain text as it becomes available. The example assumes a server-side OpenAI-compatible client configured with your model and credentials.
 
 <ServerCode>
 <InPython>
@@ -98,12 +98,12 @@ Pass `ctx.signal` to your client. It stops the model when the user interrupts, s
 
 </InNode>
 
-Pass this function as `brain=brain` to [PersonaServer](/docs/server). Keep upstream credentials server-side. Close upstream streams in `finally` and let task cancellation propagate so an abandoned reply stops consuming model tokens. The SDK cancels generation on downstream disconnect, session end or failover, and when a newer turn supersedes it. An interrupted partial answer can remain in the transcript.
+Pass this function as <ServerName python={"brain=brain"} node={"{ brain }"} /> to [PersonaServer](/docs/server). Keep upstream credentials server-side. Close upstream streams in `finally` and let task cancellation propagate so an abandoned reply stops consuming model tokens. The SDK cancels generation on downstream disconnect, session end or failover, and when a newer turn supersedes it. An interrupted partial answer can remain in the transcript.
 
 ## WebSocket upstreams and tools
 
-Map each `ctx.generation_id` to the upstream response ID. Discard late frames from older
-generations and cancel the matching response when `ctx.cancelled` is set. Keep an
+Map each <ServerName python={"ctx.generation_id"} node={"ctx.generationId"} /> to the upstream response ID. Discard late frames from older
+generations and cancel the matching response on <ServerName python={"ctx.cancelled"} node={"ctx.signal"} /> cancellation. Keep an
 independent heartbeat on the upstream socket. Run tool calls and their result loop
 inside the brain and yield only the text the avatar should speak.
 
@@ -113,11 +113,11 @@ The SDK builds `ctx.messages` from its stored brain turns and passes the persona
 
 ## Provider endpoint and keepalive
 
-Providers call `POST /persona/brain/v1/chat/completions` (shown with the default mount prefix) and send the configured brain secret as a bearer token. You don't call this endpoint yourself: `ixylor-persona setup` registers it with Anam and Tavus.
+Providers call `POST /persona/brain/v1/chat/completions` (shown with the default mount prefix) and send the configured brain secret as a bearer token. You don't call this endpoint yourself: <ServerName python={"ixylor-persona setup"} node={"npx ixylor-persona setup"} /> registers it with Anam and Tavus.
 
 Two aliases answer the same way, because providers build the URL differently from the base URL they are given:
 
 - `/persona/brain/chat/completions`, for a provider that adds only `/chat/completions`.
 - `/persona/brain/v1/v1/chat/completions`, for a provider that adds `/v1/chat/completions` to a base URL already ending in `/v1`. The doubled `/v1` is intentional.
 
-For streaming calls, the server sends OpenAI-format SSE chunks and ends with `[DONE]`. While waiting for text, it emits a `: keepalive` comment every 10 seconds by default. Set `brain_keepalive_seconds` to change the interval. Configure any reverse proxy to stream SSE promptly.
+For streaming calls, the server sends OpenAI-format SSE chunks and ends with `[DONE]`. While waiting for text, it emits a `: keepalive` comment every 10 seconds by default. Set <ServerName python={"brain_keepalive_seconds"} node={"brainKeepaliveSeconds"} /> to change the interval. Configure any reverse proxy to stream SSE promptly.

@@ -11,7 +11,7 @@ Start with the browser's `PersonaError.code` and the HTTP status where available
 
 ## Session and provider errors
 
-The API uses either `{"error":"code"}` or FastAPI's `{"detail":{"error":"code"}}`. In the browser, a server error may be wrapped by a session error, so also check its `cause`.
+The API uses either `{"error":"code"}` or `{"detail":{"error":"code"}}`. In the browser, a server error may be wrapped by a session error, so also check its `cause`.
 
 | HTTP | Code                                                       | Cause and action                                                                                                                                                |
 | ---- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,9 +56,9 @@ If the state is `needs_user_gesture` or you see `autoplay_blocked`, use the room
 
 ## Setup and tunnel errors
 
-For SDK brain deployments, run `ixylor-persona check` to verify the required environment, public health route and brain authentication without an avatar session. Use `ixylor-persona check --brain` to make one test call to the configured primary built-in LLM. For Azure, set `AZURE_OPENAI_API_VERSION` when the check names it as missing. For provider-only deployments, set `PERSONA_BRAIN_MODE=provider` and run `ixylor-persona check` to verify provider keys and order; the public brain URL and setup registration are unnecessary.
+For SDK brain deployments, run <ServerName python={"ixylor-persona check"} node={"npx ixylor-persona check"} /> to verify the required environment, public health route and brain authentication without an avatar session. Use <ServerName python={"ixylor-persona check --brain"} node={"npx ixylor-persona check --brain"} /> to make one test call to the configured primary built-in LLM. For Azure, set `AZURE_OPENAI_API_VERSION` when the check names it as missing. For provider-only deployments, set `PERSONA_BRAIN_MODE=provider` and run <ServerName python={"ixylor-persona check"} node={"npx ixylor-persona check"} /> to verify provider keys and order; the public brain URL and setup registration are unnecessary.
 
-For a new tunnel, start FastAPI and verify that the tunnel sends `GET /persona/health` to it. Setup retries DNS and HTTPS readiness for up to `--wait-seconds` (60 by default). If the public URL changed, update your environment, run setup with `--replace`, save any new `ANAM_LLM_ID` or `TAVUS_PAL_ID` and restart FastAPI. For a provider HTTP error, use the operation, status and masked provider response in setup output to diagnose the registration. [Provider setup](/docs/provider-setup) · [CLI](/docs/cli#check-a-deployment)
+For a new tunnel, start the backend and verify that the tunnel sends `GET /persona/health` to it. Setup retries DNS and HTTPS readiness for up to `--wait-seconds` (60 by default). If the public URL changed, update your environment, run <ServerName python={"ixylor-persona setup --replace"} node={"npx ixylor-persona setup --replace"} />, save any new `ANAM_LLM_ID` or `TAVUS_PAL_ID` and restart the backend. For a provider HTTP error, use the operation, status and masked provider response in setup output to diagnose the registration. [Provider setup](/docs/provider-setup) · [CLI](/docs/cli#check-a-deployment)
 
 ## React
 

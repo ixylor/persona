@@ -32,7 +32,7 @@ export async function connectRoom(container: HTMLElement, signal: AbortSignal) {
 
 `connect` also accepts `metadata`, `inputMode`, preselected `devices` and `camera`. Only one connect runs at a time: calling it again while one is in progress, without a grant or with the same grant, returns the same promise. A different grant rejects with `connect_in_progress`, and the client ends that grant's session with its own token. If a connect fails or is aborted, the client releases the microphone and camera that connect prepared, unless a newer pre-flight or connect has already claimed them. The page must be served over HTTPS or from localhost, or microphone pre-flight rejects with `media_unsupported`. Use `onSession` to attach observers before the first connection. `session.on(name, listener)` returns an unsubscribe function. Remove subscriptions when the UI goes away and call `await session.end()`, or abort an in-progress connection with the signal.
 
-For runtime personas, prepare a working microphone before calling your endpoint. This helper uses the same-origin sign-in cookie for the runtime-persona example's `require_user` dependency.
+For runtime personas, prepare a working microphone before calling your endpoint. This helper uses the same-origin sign-in cookie for the runtime-persona example's authentication check.
 
 ```ts
 async function requestGrant(preset: 'coach' | 'guide', signal?: AbortSignal): Promise<unknown> {
@@ -59,7 +59,7 @@ try {
 }
 ```
 
-On cancellation before connect, call `client.releaseMicrophone()`. A supplied grant without a prepared mic rejects with `microphone_not_ready` and the browser ends that session through the SDK route. `connect({ createSession })` and `connect({ persona })` run the same microphone pre-flight automatically before creating a session. Active sessions send heartbeats during adapter startup. Nothing billable starts during the browser permission prompt. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to `create_session`. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
+On cancellation before connect, call `client.releaseMicrophone()`. A supplied grant without a prepared mic rejects with `microphone_not_ready` and the browser ends that session through the SDK route. `connect({ createSession })` and `connect({ persona })` run the same microphone pre-flight automatically before creating a session. Active sessions send heartbeats during adapter startup. Nothing billable starts during the browser permission prompt. Include `input_mode` and any application metadata in the request body so your endpoint can forward them to <ServerName python={"create_session"} node={"createSession"} />. Both forms require a complete SDK grant with its session capability. An explicit push-to-talk request starts the provider muted. Use `persona` when starting through the SDK route. [Runtime personas](/docs/runtime-personas)
 
 Provider startup and failover can exhaust their options and return an `error`-state session from `connect()`. Check `getState()` for `live` or `needs_user_gesture`. A single client can return multiple sessions from successive connections. Those sessions share the client's device manager.
 
@@ -135,15 +135,15 @@ export async function warn(sessionId: string): Promise<boolean> {
 | The user has just spoken                      | The avatar answers first. After 10 seconds without an answer the words are spoken.                                                       |
 | Several calls in a row                        | Spoken one after the other, in order.                                                                                                    |
 | Connecting, or switching provider             | The words wait until the avatar is live. Words that were being spoken when a provider failed are marked as interrupted and not repeated. |
-| Empty text, or more than 1,000 characters     | Refused: the browser's promise rejects, the server method raises `ValueError`.                                                           |
+| Empty text, or more than 1,000 characters     | Refused: the browser's promise rejects, the server method raises <ServerName python={"ValueError"} node={"RangeError"} />.                                                           |
 | The call ends first                           | The browser's promise resolves to `false`. The server logs `say.not_spoken`.                                                             |
 | The provider refuses the words                | The browser's promise resolves to `false` and an `error` event says why. The call goes on. The server logs `say.failed`.                 |
 
-The words appear once in the transcript, in the stored history and in `on_transcript`, with `said_by` set to `browser` or `server`. They do not count as activity for [idle detection](/docs/cost-safety#end-quiet-calls). With an LLM hosted by the provider, the SDK cannot tell that LLM what was said.
+The words appear once in the transcript, in the stored history and in <ServerName python={"on_transcript"} node={"onTranscript"} />, with <ServerName python={"said_by"} node={"saidBy"} /> set to `browser` or `server`. They do not count as activity for [idle detection](/docs/cost-safety#end-quiet-calls). With an LLM hosted by the provider, the SDK cannot tell that LLM what was said.
 
-**From your server.** Providers let only the browser speak through both of them, so the server hands the words to the call's browser with its next heartbeat: within 2 seconds while the call is idle or once your server has used `say` in it, otherwise within 10. `True` means that the words are waiting, and `on_transcript` tells you when they were spoken. `False` means that the call is over, that 8 lines are waiting already, or that the browser's SDK is older than 0.4.5. Words asked for while the call was idle are dropped when somebody speaks again first.
+**From your server.** Providers let only the browser speak through both of them, so the server hands the words to the call's browser with its next heartbeat: within 2 seconds while the call is idle or once your server has used `say` in it, otherwise within 10. <ServerName python={"True"} node={"true"} /> means that the words are waiting, and <ServerName python={"on_transcript"} node={"onTranscript"} /> tells you when they were spoken. <ServerName python={"False"} node={"false"} /> means that the call is over, that 8 lines are waiting already, or that the browser's SDK is older than 0.4.5. Words asked for while the call was idle are dropped when somebody speaks again first.
 
-**From the browser.** A page can make its own avatar speak, in its own call only. Whoever controls the browser controls these words, so your LLM gets them as a note from the user, never as something it said itself. They have `source="client"` in `on_transcript`. The history takes 50 of them for each call. A server before 0.4.5 does not record them. If the words matter, send them from your server.
+**From the browser.** A page can make its own avatar speak, in its own call only. Whoever controls the browser controls these words, so your LLM gets them as a note from the user, never as something it said itself. They have `source="client"` in <ServerName python={"on_transcript"} node={"onTranscript"} />. The history takes 50 of them for each call. A server before 0.4.5 does not record them. If the words matter, send them from your server.
 
 ## Network problems
 
@@ -154,7 +154,7 @@ session.on('network', ({ state, side }) => showConnection(state, side));
 session.on('ending_soon', ({ ends_in_seconds }) => showTimeLeft(ends_in_seconds));
 ```
 
-A weak warning comes from a provider quality signal or two heartbeats in a row that each took over two seconds. Warnings are at least 10 seconds apart. The time warning comes once, if the persona sets `ending_soon_seconds`.
+A weak warning comes from a provider quality signal or two heartbeats in a row that each took over two seconds. Warnings are at least 10 seconds apart. The time warning comes once, if the persona sets <ServerName python={"ending_soon_seconds"} node={"endingSoonSeconds"} />.
 
 ## Session events
 

@@ -4,7 +4,7 @@ import type { ComponentProps } from 'react';
 import { Callout } from '@/components/callout';
 import { DocsToc } from '@/components/docs-toc';
 import { MdxPre } from '@/components/mdx-pre';
-import { InNode, InPython, ServerCode } from '@/components/server-code';
+import { InNode, InPython, ServerCode, ServerName } from '@/components/server-code';
 import { SideBadge } from '@/components/side-badge';
 
 function Anchor({ href = '', ...props }: ComponentProps<'a'>) {
@@ -25,6 +25,7 @@ const components: MDXComponents = {
   InNode,
   InPython,
   ServerCode,
+  ServerName,
   SideBadge,
 };
 

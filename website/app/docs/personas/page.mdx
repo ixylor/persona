@@ -1,7 +1,7 @@
 export const metadata = {
   title: 'Personas',
   description:
-    'Define a persona in JSON, YAML or Python and configure its voice, providers and input.',
+    'Define a persona in JSON, YAML or code and configure its voice, providers and input.',
 };
 
 # Personas
@@ -12,7 +12,7 @@ A persona defines the prompt, provider voices and input settings for a conversat
 
 Build personas per session in application code. Files are optional presets for static apps, tests and demos. [How configuration works](/docs/quick-start#how-configuration-works)
 
-## Files and Python objects
+## Files and objects
 
 Pass a JSON or YAML file, a directory, or a sequence of `Persona` models and mappings as `personas`. Each `.json`, `.yaml` or `.yml` file may contain one object or a top-level list of objects. Directories are read in filename order, with no recursion. Names must be unique across the loaded set.
 
@@ -85,7 +85,7 @@ server.setPersona({
 </InNode>
 </ServerCode>
 
-`set_persona(config)` accepts the mapping directly. `load_personas(source)` returns a list of validated models. For database-backed personas, pass `persona_loader` to [PersonaServer](/docs/server). It accepts the same model or mapping as its result.
+<ServerName python={"set_persona(config)"} node={"setPersona(config)"} /> accepts the mapping directly. <ServerName python={"load_personas(source)"} node={"loadPersonas(source)"} /> returns a list of validated models. For database-backed personas, pass <ServerName python={"persona_loader"} node={"personaLoader"} /> to [PersonaServer](/docs/server). It accepts the same model or mapping as its result.
 
 ## Language
 
@@ -139,6 +139,8 @@ Set `language_instruction: ""` to turn it off. The SDK then adds nothing to the 
 - A saved Anam persona keeps its own prompt and speech recognition language. Set both in Anam Lab. If you use `prompt_override`, the instruction is added to it.
 
 ## Persona fields
+
+The field tables below use the shared JSON and YAML names. For runtime options, see [Runtime personas](/docs/runtime-personas).
 
 | Field                    | Type                         | Default             | Rules                                                                                                                                                                                                  |
 | ------------------------ | ---------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

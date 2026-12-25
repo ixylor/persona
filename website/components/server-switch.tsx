@@ -18,7 +18,7 @@ export function ServerSwitch({ className }: { className?: string }) {
   return (
     <div
       role="group"
-      aria-label="Language of the server examples"
+      aria-label="Server backend"
       className={cn('not-prose flex w-fit gap-1 rounded-full bg-fill p-1', className)}
     >
       {languages.map(({ id, label }) => (
@@ -30,7 +30,7 @@ export function ServerSwitch({ className }: { className?: string }) {
             chooseServerLanguage(id);
           }}
           className={cn(
-            'min-h-9 rounded-full px-3.5 text-[0.875rem] font-medium transition-colors',
+            'min-h-9 rounded-full px-3.5 text-[0.875rem] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground',
             id === active
               ? 'bg-background text-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground',

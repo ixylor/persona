@@ -7,7 +7,7 @@ export const metadata = {
 
 <SideBadge side={['backend', 'frontend']} />
 
-The Python server holds provider keys and authorises session creation. The browser receives scoped credentials for the provider connection and a bearer token for its own SDK session.
+The backend holds provider keys and authorises session creation. The browser receives scoped credentials for the provider connection and a bearer token for its own SDK session.
 
 ![A sign-in form protected by a lock](/illustrations/authentication.svg)
 
@@ -19,7 +19,7 @@ Keep provider API keys, LLM API keys, the brain secret, the Tavus callback secre
 
 ## Authorise paid work
 
-Use the async `authorize` hook to check your app's authentication and access policy before creating a session. Return `None` to deny it. An allowed request's authorisation metadata is available to the brain and excluded from the browser's session response. Session and persona metadata is not secret: the browser of that session can read it. With real provider keys and no hook, the SDK logs `security.authorize_missing` and the creation route is open to callers who can reach it.
+Use the async `authorize` hook to check your app's authentication and access policy before creating a session. Return <ServerName python={"None"} node={"null"} /> to deny it. An allowed request's authorisation metadata is available to the brain and excluded from the browser's session response. Session and persona metadata is not secret: the browser of that session can read it. With real provider keys and no hook, the SDK logs `security.authorize_missing` and the creation route is open to callers who can reach it.
 
 Session creation rate limits per user or IP are the application's responsibility. Use your own authentication and rate limiter in `authorize`, for example:
 
@@ -59,7 +59,7 @@ export const authorize: Authorize = async (request) => {
 </InNode>
 </ServerCode>
 
-Pass the hook to `PersonaServer(authorize=authorize, ...)`. It has 10 seconds to complete before session creation returns `503 authorize_timeout`. Set `max_sessions_per_user` to limit concurrent sessions for the string `user_id` from the hook (`429 user_session_limit`). If the per-user cap is enabled and an admitted request has no string user ID, the server logs one warning and applies the global budget. Convert a numeric ID with `str(...)`. The SDK allows three manual provider switches per session by default (`max_switches_per_session`, `429 switch_limit_reached`).
+Pass the hook to <ServerName python={"PersonaServer(authorize=authorize, ...)"} node={"new PersonaServer({ authorize, ... })"} />. It has 10 seconds to complete before session creation returns `503 authorize_timeout`. Set <ServerName python={"max_sessions_per_user"} node={"maxSessionsPerUser"} /> to limit concurrent sessions for the string `user_id` from the hook (`429 user_session_limit`). If the per-user cap is enabled and an admitted request has no string user ID, the server logs one warning and applies the global budget. Convert a numeric ID with <ServerName python={"str(...)"} node={"String(...)"} />. The SDK allows three manual provider switches per session by default (<ServerName python={"max_switches_per_session"} node={"maxSwitchesPerSession"} />, `429 switch_limit_reached`).
 
 Session metadata is capped at 8 KiB of compact UTF-8 JSON. A transcript submission can include up to 50 turns of 4,000 characters each. Oversized fields return 422. Invalid request bodies on SDK routes return a bounded `422 invalid_request` with the field path only and never echo the submitted values. `InMemoryStore` retains the latest 500 turns per session. The Tavus webhook returns 413 for a body over 256 KiB before parsing it. One user message to the brain is cut at 16,000 characters. The SDK does not limit how many turns a call may have or how much your LLM costs: set a spending limit at your LLM provider.
 

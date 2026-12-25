@@ -20,3 +20,13 @@ export function InPython({ children }: { children: ReactNode }) {
 export function InNode({ children }: { children: ReactNode }) {
   return <div data-for="node">{children}</div>;
 }
+
+/** The name or syntax for the selected backend, within prose or a table cell. */
+export function ServerName({ python, node }: { python: string; node: string }) {
+  return (
+    <code>
+      <span data-for="python">{python}</span>
+      <span data-for="node">{node}</span>
+    </code>
+  );
+}

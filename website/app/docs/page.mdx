@@ -11,6 +11,8 @@ Ixylor Persona runs real-time conversations with talking avatars on **Anam** and
 **your own LLM or the provider's LLM** writing each reply. If one provider fails, the conversation moves to the next one in
 the same room, and the transcript, input mode and devices come along.
 
+The backend comes in Python (FastAPI) and Node.js. Both use the same routes and browser packages. Choose Python if you need several servers with Redis. Node.js runs as one process for now.
+
 ![Two people on a video call](/illustrations/video-call.svg)
 
 ## What you install
@@ -45,7 +47,7 @@ npm install @ixylor/persona-server
 npm install @ixylor/persona @ixylor/persona-react
 ```
 
-Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI, Claude or Gemini for you, add the matching backend extra, such as `pip install 'ixylor-persona[azure]'`. See [Built-in LLMs and fallback](/docs/llm-fallback).
+Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI, Claude or Gemini for you, install the matching backend package, such as <ServerName python={"pip install 'ixylor-persona[azure]'"} node={"npm install openai"} />. See [Built-in LLMs and fallback](/docs/llm-fallback).
 
 <Callout kind="cost">
   Provider sessions are billed by the minute. Every session the SDK starts has a hard length cap and

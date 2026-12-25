@@ -8,7 +8,7 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
-The Python package installs the `ixylor-persona` command. Run it in the environment containing your server-side provider keys.
+Run <ServerName python={"ixylor-persona"} node={"npx ixylor-persona"} /> from your backend project with access to the server-side provider keys.
 
 Set up provider resources once for the SDK brain. Build and start each persona in your application code. [How configuration works](/docs/quick-start#how-configuration-works)
 
@@ -69,7 +69,7 @@ npx ixylor-persona check --brain
 
 `check` validates the configured providers' environment, checks the public HTTPS `/health` response and verifies that the SDK brain endpoint returns `401` for an invalid bearer secret. It uses `PERSONA_PUBLIC_BASE_URL` unless `--public-base-url` is supplied, and `--prefix` defaults to `/persona`. It opens no avatar session. Use `--verify-brain-secret` for a deployment you control. It sends the configured secret over HTTPS with an empty request, which verifies that the route accepts it without invoking an LLM. This tests the server credential. Use setup to update the provider registrations. With `--brain`, it sends a short test message through the configured primary built-in brain in `PERSONA_BRAIN_ORDER` and prints the first tokens and latency. That flag makes one model request. Exit code `0` means the checks passed and `2` means a problem was found.
 
-For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on `validate_persona` or session start.
+For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on <ServerName python={"validate_persona"} node={"validatePersona"} /> or session start.
 
 ## Inspect open sessions
 
