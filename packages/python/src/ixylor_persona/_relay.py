@@ -17,6 +17,7 @@ import logging
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi.responses import Response, StreamingResponse
@@ -42,7 +43,7 @@ _REMEMBERED = 2000
 _INLINE_BYTES = 32 * 1024
 """Larger bodies are laid down in the store: Redis cuts off a listener with too much waiting."""
 _MAX_LARGE = 4
-"""Large bodies one server passes on at a time."""
+"""Large bodies of one call that one server passes on at a time."""
 
 
 class OwnerUnavailableError(RuntimeError):
@@ -146,7 +147,7 @@ class Relay:
         self._taken = taken
         self._lost = lost
         self._look = look
-        self._large = asyncio.Semaphore(_MAX_LARGE)
+        self._large: dict[str, tuple[asyncio.Semaphore, int]] = {}
         self._answers: dict[str, _Answer] = {}
         self._serving: dict[str, asyncio.Event] = {}
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -248,13 +249,27 @@ class Relay:
         except Exception as exc:  # noqa: BLE001 - the owner notices the silence of a dead store itself
             _failed("relay.gone_not_sent", exc)
 
+    @asynccontextmanager
+    async def _place(self, sid: str) -> AsyncIterator[None]:
+        places, users = self._large.get(sid, (asyncio.Semaphore(_MAX_LARGE), 0))
+        self._large[sid] = (places, users + 1)
+        try:
+            async with places:
+                yield
+        finally:
+            places, users = self._large[sid]
+            if users <= 1:
+                del self._large[sid]
+            else:
+                self._large[sid] = (places, users - 1)
+
     async def request(
         self, sid: str, path: str, headers: Mapping[str, str], body: bytes
     ) -> Response | None:
         """Return the owner's answer to a request, or ``None`` when it belongs here."""
         header = {"kind": "http", "path": path, "headers": dict(headers)}
         if len(body) > _INLINE_BYTES:
-            async with self._large:
+            async with self._place(sid):
                 asked = await self._ask(sid, header, body)
         else:
             asked = await self._ask(sid, header, body)

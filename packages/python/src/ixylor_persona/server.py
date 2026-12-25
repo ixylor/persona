@@ -215,6 +215,10 @@ class _SessionLocks:
     def __len__(self) -> int:
         return len(self._entries)
 
+    def held(self, sid: str) -> bool:
+        """True while someone holds or waits for the session's lock."""
+        return sid in self._entries
+
     @asynccontextmanager
     async def hold(self, sid: str) -> AsyncIterator[None]:
         lock, users = self._entries.get(sid, (asyncio.Lock(), 0))
@@ -640,6 +644,8 @@ class PersonaServer:
         self._several = SeveralServersWarning(self._ids, clock)
         self._running_calls: dict[str, set[tuple[ProviderName, str]]] = {}
         """Provider calls of this server's sessions, kept with a shared store only."""
+        self._missing_records: set[str] = set()
+        """Sessions with a running provider call whose record the last sweep did not find."""
         self._store_failed = False
         self._store_back: datetime | None = None
         """When the store answered again after it had failed."""
@@ -975,7 +981,7 @@ class PersonaServer:
             return await self._say(sid, values["text"])
         return await self._end_by_id(sid, values["reason"])
 
-    async def _pass_on_call(self, request: Request) -> None:
+    async def _pass_on_call(self, request: Request, response: Response) -> None:
         """Have the call's owner answer a browser's request, if that is another server."""
         sid = request.path_params.get("sid")
         if (
@@ -997,6 +1003,8 @@ class PersonaServer:
             return
         answer = await self._pass_on(request, sid, f"/sessions/{sid}/{action}")
         if answer is not None:
+            # What the application's own dependencies set, as on the owner.
+            answer.raw_headers.extend(response.raw_headers)
             raise _PassedOn(answer)
 
     def _store_down(self, exc: BaseException, sid: str) -> HTTPException:
@@ -1051,13 +1059,22 @@ class PersonaServer:
                 if again:
                     await self._check_replies()
                 else:
-                    await self._own_calls()
+                    await self._take_calls()
             except Exception as exc:  # noqa: BLE001 - the next sweep does the same
                 self._log_failure("cluster.look_failed", exc)
 
         task = asyncio.create_task(look())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+
+    async def _take_calls(self) -> list[str]:
+        """Return the ids of this server's active calls, with those nobody looked after."""
+        if self._shared is None or self._relay is None:
+            return []
+        sids, taken = await self._shared.take_calls()
+        for sid, before in taken:
+            await self._relay.announce(sid, before)
+        return sids
 
     async def _check_replies(self) -> None:
         """Cut off replies for calls that another server took without our hearing of it."""
@@ -2357,7 +2374,7 @@ class PersonaServer:
                 await self._save_start_cleanup(session)
             else:
                 await self._compensate_start(session, attempt, attempt.provider_session_id)
-            if isinstance(exc, asyncio.CancelledError):
+            if isinstance(exc, (asyncio.CancelledError, NotOwnerError)):
                 raise
             self._log_failure("session.grant_failed", exc, session_id=session.id)
             raise SessionStartError(
@@ -2446,7 +2463,7 @@ class PersonaServer:
                 provider=attempt.provider,
                 level=logging.WARNING,
             )
-            await self._stop_attempt(session, attempt, "start_failed")
+            await self._stop_attempt(session, attempt, "start_failed", just_started=True)
         else:
             self._log(
                 "provider.start.unreconciled",
@@ -2463,7 +2480,7 @@ class PersonaServer:
         except Exception as exc:  # noqa: BLE001 - still attempt the provider stop
             self._log_failure("session.start_cleanup_save_failed", exc, session_id=session.id)
 
-    async def _stop_stray(self, sid: str, provider: ProviderName, provider_session_id: str) -> None:
+    async def _stop_stray(self, sid: str, provider: ProviderName, provider_session_id: str) -> bool:
         """Stop a provider session proven ours that matches no attempt of its session.
 
         Not recorded as an attempt (attempt numbers stay stable); a failed stop is logged and
@@ -2476,9 +2493,10 @@ class PersonaServer:
             )
         except Exception as exc:  # noqa: BLE001 - retried by the next listing
             self._log_failure("sweeper.orphan_stop_failed", exc, session_id=sid, provider=provider)
-            return
+            return False
         _log.warning("sweeper.orphan_ended", extra={"event": "sweeper.orphan_ended", **extra})
         self._notify(None, SessionEvent("orphan_ended"))
+        return True
 
     def _notify(self, sid: str | None, event: SessionEvent) -> None:
         """Send ``on_session_event`` in the background: bounded, isolated, never blocking."""
@@ -2515,7 +2533,13 @@ class PersonaServer:
             return False
 
     async def _stop_attempt(
-        self, session: Session, attempt: Attempt, reason: str, deadline: float | None = None
+        self,
+        session: Session,
+        attempt: Attempt,
+        reason: str,
+        deadline: float | None = None,
+        *,
+        just_started: bool = False,
     ) -> bool:
         """Stop one provider attempt with bounded retries; True once the stop is confirmed.
 
@@ -2527,7 +2551,7 @@ class PersonaServer:
         """
         if attempt.stop_state in ("confirmed", "abandoned"):
             return True
-        if await self._is_elsewhere(session.id):
+        if not just_started and await self._is_elsewhere(session.id):
             raise NotOwnerError(session.id)
         attempt.end_reason = attempt.end_reason or reason
         if attempt.provider_session_id is None:
@@ -2803,22 +2827,40 @@ class PersonaServer:
         """
         if self._shared is None or self._relay is None:
             return await self.store.list_active()
-        sids, taken = await self._shared.take_calls()
-        for sid, before in taken:
-            await self._relay.announce(sid, before)
-        sessions = []
-        for sid in sids:
+        remembered = set(self._running_calls)
+        sids = await self._take_calls()
+        sessions: list[Session] = []
+
+        async def read(sid: str) -> None:
             try:
                 session = await self.store.get(sid)
             except (ValueError, TypeError, KeyError) as exc:
                 self._log_failure("cluster.unreadable_record", exc, session_id=sid)
-                continue
+                await self._end_unreadable(sid)
+                return
             if session is not None:
                 sessions.append(session)
-        await self._stop_forgotten(set(sids))
-        for session in sessions:
-            self._remember(session)
+                self._remember(session)
+
+        await self._bounded(sids, read)
+        await self._stop_forgotten(remembered.difference(sids))
         return sessions
+
+    async def _end_unreadable(self, sid: str) -> None:
+        """Stop a call at its limits although a later version wrote its record."""
+        assert self._shared is not None
+        remains = await self._shared.salvage(sid)
+        now, silence = self._clock(), self._heartbeat_timeout_seconds + self._reconnect_seconds
+        if remains is not None and (
+            (remains.deadline_at is None or now < remains.deadline_at)
+            and remains.last_heartbeat_at is not None
+            and (now - remains.last_heartbeat_at).total_seconds() < silence
+        ):
+            return
+        if remains is not None:
+            self._running_calls[sid] = set(remains.running)
+        if await self._stop_remembered(sid):
+            await self._shared.forget(sid)
 
     def _remember(self, session: Session) -> None:
         """Keep the provider calls of a session in mind, in case its record is lost."""
@@ -2832,19 +2874,34 @@ class PersonaServer:
         else:
             self._running_calls.pop(session.id, None)
 
-    async def _stop_forgotten(self, known: set[str]) -> None:
-        """Stop provider calls whose record the store has lost: nobody else would."""
-        for sid in self._running_calls.keys() - known:
-            if await self.store.get(sid) is None:
-                self._log_failure("cluster.record_lost", KeyError(sid), session_id=sid)
-                await self._stop_remembered(sid)
-            else:
-                self._running_calls.pop(sid, None)  # over, or with another server
+    async def _stop_forgotten(self, sids: set[str]) -> None:
+        """Stop provider calls whose record the store has lost: nobody else would.
 
-    async def _stop_remembered(self, sid: str) -> None:
-        await self._runs.cancel_session(sid)
-        for provider, provider_session_id in self._running_calls.pop(sid, set()):
-            await self._stop_stray(sid, provider, provider_session_id)
+        Two sweeps have to miss it, so that a moment with the wrong Redis costs no call.
+        """
+        assert self._shared is not None
+        missing = set()
+        for sid in sids:
+            if await self._shared.known(sid):
+                self._running_calls.pop(sid, None)  # over, or with another server
+            elif sid in self._missing_records:
+                self._log_failure("cluster.record_lost", KeyError(sid), session_id=sid)
+                self._lost_call(sid)
+                if not await self._stop_remembered(sid):
+                    missing.add(sid)
+            else:
+                missing.add(sid)
+        self._missing_records = missing
+
+    async def _stop_remembered(self, sid: str) -> bool:
+        """Stop the provider calls remembered for a session; ``False`` when one may still run."""
+        for call in list(self._running_calls.get(sid, ())):
+            if await self._stop_stray(sid, *call):
+                self._running_calls[sid].discard(call)
+        if self._running_calls.get(sid):
+            return False
+        self._running_calls.pop(sid, None)
+        return True
 
     async def _discover_unbound(self) -> None:
         now = self._clock()
@@ -3099,63 +3156,90 @@ class PersonaServer:
         With a shared store another running server takes the calls instead: the user keeps
         talking, and only a reply that is being spoken is cut off.
         """
-        await self._runs.cancel_all()
-
-        async def end_one(session: Session) -> None:
-            try:
-                await self._end_for_shutdown(session.id)
-            except Exception as exc:  # noqa: BLE001 - keep draining the others
-                self._log_failure("shutdown.session.failed", exc, session_id=session.id)
-
         if self._shared is not None:
-            await self._hand_calls_over(self._shared, end_one)
+            await self._hand_calls_over(self._shared)
             return
+        await self._runs.cancel_all()
         # All at once: there is no time to wait for a provider that cannot be reached.
-        await asyncio.gather(*(end_one(session) for session in await self.store.list_active()))
+        await asyncio.gather(
+            *(self._end_one_for_shutdown(session.id) for session in await self.store.list_active())
+        )
 
-    async def _hand_calls_over(
-        self, shared: SharedStore, end_one: Callable[[Session], Awaitable[None]]
-    ) -> None:
-        """Give every call to another server, or end it. A store that fails must not prevent that."""
+    async def _end_one_for_shutdown(self, sid: str) -> None:
+        try:
+            await self._end_for_shutdown(sid)
+        except Exception as exc:  # noqa: BLE001 - keep draining the others
+            self._log_failure("shutdown.session.failed", exc, session_id=sid)
 
-        async def move_one(session: Session) -> None:
-            try:
-                async with self._locks.hold(session.id), asyncio.timeout(_STORE_SECONDS):
-                    if await shared.hand_over(session.id):
-                        self._running_calls.pop(session.id, None)
-                        self._log("cluster.call_handed_over", session)
-                        return
-            except Exception as exc:  # noqa: BLE001 - then the call ends here
-                self._log_failure("cluster.hand_over_failed", exc, session_id=session.id)
-            await end_one(session)
-            if session.id in self._running_calls and not await self._is_elsewhere(session.id):
-                try:
-                    async with asyncio.timeout(_STORE_SECONDS):
-                        current = await self.store.get(session.id)
-                except Exception:  # noqa: BLE001 - nothing to go by but our own memory
-                    current = None
-                if current is None:
-                    await self._stop_remembered(session.id)
+    async def _hand_calls_over(self, shared: SharedStore) -> None:
+        """Give every call to another server, or end it. A store that fails must not prevent that.
 
+        Each step has its own short limit, so that enough of the shutdown's time is left to stop
+        what runs at the providers.
+        """
         with suppress(TimeoutError):
             async with asyncio.timeout(_STORE_SECONDS):
+                await self._runs.cancel_all()
+        with suppress(TimeoutError):
+            async with asyncio.timeout(1):
                 await self._hooks.idle()  # the next server's callbacks come after ours
         try:
             async with asyncio.timeout(_STORE_SECONDS):
                 await shared.leaving()
-                sessions = await self._own_calls()
-        except Exception as exc:  # noqa: BLE001 - stop what we know of, without the store
+                sids = await self._take_calls()
+            async with asyncio.timeout(_STORE_SECONDS):
+                # A call somebody is working on waits for its lock; the others move together.
+                free = [sid for sid in sids if not self._locks.held(sid)]
+                kept = await shared.hand_over(free) if free else []
+        except Exception as exc:  # noqa: BLE001 - go by our own memory, without the store
             self._log_failure("cluster.hand_over_failed", exc)
+            if shared.may_have_lost_calls():
+                return  # another server took them while this one was cut off
             await asyncio.gather(*(self._stop_remembered(sid) for sid in [*self._running_calls]))
             return
-        await asyncio.gather(*(move_one(session) for session in sessions))
 
-    async def _left_calls(self) -> list[Session]:
+        async def move_one(sid: str) -> None:
+            stays = [sid]
+            try:
+                async with asyncio.timeout(2 * _STORE_SECONDS), self._locks.hold(sid):
+                    stays = await shared.hand_over([sid])
+            except Exception as exc:  # noqa: BLE001 - then the call ends here
+                self._log_failure("cluster.hand_over_failed", exc, session_id=sid)
+            if stays:
+                await end_one(sid)
+            else:
+                self._running_calls.pop(sid, None)
+
+        async def end_one(sid: str) -> None:
+            await self._end_one_for_shutdown(sid)
+            try:
+                async with asyncio.timeout(_STORE_SECONDS):
+                    session = await self.store.get(sid)
+                    if session is not None:
+                        self._remember(session)
+            except Exception:  # noqa: BLE001 - what we remember is all there is
+                session = None
+            if session is None and not await self._is_elsewhere(sid):
+                await self._stop_remembered(sid)
+
+        moved = set(free) - set(kept)
+        for sid in moved:
+            self._running_calls.pop(sid, None)
+        if moved:
+            _log.info(
+                "cluster.calls_handed_over",
+                extra={"event": "cluster.calls_handed_over", "count": len(moved)},
+            )
+        await asyncio.gather(
+            *(end_one(sid) for sid in kept), *(move_one(sid) for sid in set(sids) - set(free))
+        )
+
+    async def _left_calls(self) -> list[str]:
         if self._shared is None:
-            return await self.store.list_active()
+            return [session.id for session in await self.store.list_active()]
+        # Only this server's calls: the others are not ours to report. Ids say enough.
         async with asyncio.timeout(_STORE_SECONDS):
-            active = await self.store.list_active()
-        return [session for session in active if await self._shared.own(session.id)]
+            return await self._shared.owned()
 
     async def _shutdown(self) -> None:
         # A verification holds its session's lock while it waits for Anam; the drain needs it.
@@ -3169,7 +3253,7 @@ class PersonaServer:
         except Exception as exc:  # noqa: BLE001 - includes the bounded-time TimeoutError
             self._log_failure("shutdown.drain.failed", exc)
         try:
-            left = [s.id for s in await self._left_calls()]
+            left = await self._left_calls()
         except Exception as exc:  # noqa: BLE001 - report and finish shutting down
             self._log_failure("shutdown.drain.failed", exc)
             left = []

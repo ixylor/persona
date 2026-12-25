@@ -441,11 +441,11 @@ async def test_a_call_is_handed_over_only_to_a_running_server(backend: str) -> N
     session = new_session()
     await one.create(session)
     await two.leaving()
-    assert not await one.hand_over(session.id)
+    assert await one.hand_over([session.id]) == [session.id]
     assert await one.own(session.id)
     two._state = "up"
     await two._renew()
-    assert await one.hand_over(session.id)
+    assert await one.hand_over([session.id]) == []
     assert not await one.own(session.id) and not await one.owned_elsewhere(session.id)
     assert await two.take_calls() == ([session.id], [(session.id, "")])
     assert await one.owned_elsewhere(session.id)
@@ -462,7 +462,7 @@ async def test_a_call_is_not_handed_to_a_server_that_nobody_can_reach(backend: s
     await two._renew()  # its name is fresh, but it has no connection
     session = new_session()
     await one.create(session)
-    assert not await one.hand_over(session.id)
+    assert await one.hand_over([session.id]) == [session.id]
     assert await one.own(session.id)
 
 

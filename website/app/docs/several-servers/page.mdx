@@ -68,7 +68,7 @@ A server does not start without Redis. If Redis goes away later, running calls s
 </Callout>
 
 - Use a Redis that keeps its data: `maxmemory-policy noeviction`, and persistence or a replica if calls should survive its restart. When the record of a running call is lost, the server that owns the call stops it at the provider and logs `cluster.record_lost`.
-- One Redis, or one with a replica behind a single address. Redis Cluster is not supported.
+- One Redis, or one with a replica behind a single address. Redis Cluster is not supported. With `client=`, allow it at least 60 connections.
 - The clocks of your servers should agree to within a few seconds.
 - The result of `authorize` and the metadata must be plain JSON values. A date or a tuple is refused with a `TypeError`, because it would come back as something else.
 - During an update, old and new versions can run side by side. An older server leaves out persona settings it does not know when it takes a call over.

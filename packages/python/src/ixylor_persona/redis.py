@@ -29,8 +29,10 @@ except ImportError as exc:  # pragma: no cover - depends on the installation
     ) from exc
 
 from ._shared import (
+    LIVE_STOP_STATES,
     NotOwnerError,
     Place,
+    Remains,
     SharedStore,
     held_units,
     may_cost_money,
@@ -63,6 +65,9 @@ _DEAF_SECONDS = 5.0
 _COMMAND_SECONDS = 5.0
 _RECONNECT_SECONDS = 0.5
 _BODY_SECONDS = 60
+_CONNECTIONS = 60
+_PARALLEL = 40
+"""Session commands at a time: a client of the application may have few connections."""
 _KEPT_TURNS = 500
 """Brain turns, and other turns, kept of each session."""
 _MIN_TTL_SECONDS = 2 * 3600
@@ -180,22 +185,50 @@ end
 return {mine, taken}
 """
 
-_HAND_OVER = """
-local prefix, me, sid, missed, wake = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4]), ARGV[5]
-local owner_key = prefix .. 'owner:' .. sid
-local owner = redis.call('GET', owner_key)
-if owner and owner ~= me then return 1 end
+_RENEW = """
+local prefix, me, state, alive = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+redis.call('SET', prefix .. 'server:' .. me, state, 'EX', alive)
+redis.call('SADD', prefix .. 'servers', me)
+local others = 0
 for _, id in ipairs(redis.call('SMEMBERS', prefix .. 'servers')) do
-  local state = redis.call('GET', prefix .. 'server:' .. id)
-  if not state then
+  local found = redis.call('GET', prefix .. 'server:' .. id)
+  if not found then
     redis.call('SREM', prefix .. 'servers', id)
-  elseif id ~= me and state == 'up' and redis.call('PTTL', prefix .. 'server:' .. id) >= missed
-    and redis.call('PUBLISH', prefix .. 'to:' .. id, wake) > 0 then
-    redis.call('DEL', owner_key)
-    return 1
+  elseif id ~= me and found == 'up' then
+    others = others + 1
   end
 end
-return 0
+return others
+"""
+
+_HAND_OVER = """
+local prefix, me, missed, wake = ARGV[1], ARGV[2], tonumber(ARGV[3]), ARGV[4]
+local mine = {}
+for i = 5, #ARGV do
+  local owner = redis.call('GET', prefix .. 'owner:' .. ARGV[i])
+  if not owner or owner == me then mine[#mine + 1] = ARGV[i] end
+end
+if #mine == 0 then return {} end
+for _, id in ipairs(redis.call('SMEMBERS', prefix .. 'servers')) do
+  local name = prefix .. 'server:' .. id
+  if id ~= me and redis.call('GET', name) == 'up' and redis.call('PTTL', name) >= missed
+    and redis.call('PUBLISH', prefix .. 'to:' .. id, wake) > 0 then
+    for _, sid in ipairs(mine) do redis.call('DEL', prefix .. 'owner:' .. sid) end
+    return {}
+  end
+end
+return mine
+"""
+
+_FORGET = """
+local prefix, me, sid = ARGV[1], ARGV[2], ARGV[3]
+if redis.call('GET', prefix .. 'owner:' .. sid) ~= me then return 0 end
+redis.call('SREM', prefix .. 'active', sid)
+redis.call('HDEL', prefix .. 'units', sid)
+local user = redis.call('HGET', prefix .. 'users', sid)
+if user then redis.call('HDEL', prefix .. 'user:' .. user, sid) end
+redis.call('HDEL', prefix .. 'users', sid)
+return 1
 """
 
 _SAVE_PAL = """
@@ -261,9 +294,16 @@ def _bytes(value: object) -> bytes:
 def _persona(data: dict[str, Any]) -> Persona:
     """Read a persona, without the settings of a later version that this one does not know."""
     context = {"injected_providers": set((data.get("failover") or {}).get("order") or ())}
+    dropped: set[str] = set()
     while True:
         try:
-            return Persona.model_validate(data, context=context)
+            persona = Persona.model_validate(data, context=context)
+            if dropped:
+                _log.warning(
+                    "cluster.settings_dropped",
+                    extra={"event": "cluster.settings_dropped", "settings": sorted(dropped)},
+                )
+            return persona
         except ValidationError as exc:
             before = json.dumps(data, sort_keys=True)
             for error in exc.errors(include_context=False, include_url=False):
@@ -271,8 +311,9 @@ def _persona(data: dict[str, Any]) -> Persona:
                 parent: Any = data
                 for step in path:
                     parent = parent.get(step) if isinstance(parent, dict) else None
-                if isinstance(parent, dict):
-                    parent.pop(last, None)
+                if isinstance(parent, dict) and last in parent:
+                    del parent[last]
+                    dropped.add(".".join(map(str, error["loc"])))
             if json.dumps(data, sort_keys=True) == before:
                 raise
 
@@ -346,12 +387,16 @@ class RedisStore(SharedStore):
             raise ValueError(f"ttl_seconds must be at least {_MIN_TTL_SECONDS}")
         self._owns_client = client is None
         if client is None:
-            client = aioredis.from_url(
+            # Requests wait for a connection: the usual pool refuses them above its limit.
+            pool = aioredis.BlockingConnectionPool.from_url(
                 cast(str, url),
+                max_connections=_CONNECTIONS,
+                timeout=_COMMAND_SECONDS,
                 socket_connect_timeout=5,
                 socket_timeout=5,
                 health_check_interval=15,
             )
+            client = aioredis.Redis(connection_pool=pool)
         elif client.connection_pool.connection_kwargs.get("decode_responses"):
             raise ValueError("RedisStore needs a client without decode_responses")
         self._redis = client
@@ -359,15 +404,33 @@ class RedisStore(SharedStore):
         self._ttl = ttl_seconds
         self.server_id = uuid.uuid4().hex
         self._state = "up"
+        self._slots = asyncio.Semaphore(_PARALLEL)
         self._heard = 0.0
+        self._renewed = 0.0
+        self._others = 0
+        """Other servers that were up when this one last renewed its name."""
         self._tasks: set[asyncio.Task[None]] = set()
         self._scripts = {
             source: client.register_script(source)
-            for source in (_SAVE, _APPEND, _PLACE, _TAKE, _HAND_OVER, _SAVE_PAL)
+            for source in (
+                _SAVE,
+                _APPEND,
+                _PLACE,
+                _TAKE,
+                _RENEW,
+                _HAND_OVER,
+                _FORGET,
+                _SAVE_PAL,
+            )
         }
 
+    async def _limited(self, command: Any) -> Any:
+        async with self._slots:
+            return await command
+
     async def _run(self, script: str, *args: object) -> Any:
-        return await self._scripts[script](args=[self._prefix, *args])  # type: ignore[list-item]
+        async with self._slots:
+            return await self._scripts[script](args=[self._prefix, *args])  # type: ignore[list-item]
 
     async def _save(
         self, session: Session, *, limit: int = -1, user_limit: int = -1, create: bool = False
@@ -426,7 +489,7 @@ class RedisStore(SharedStore):
 
     async def get(self, session_id: str) -> Session | None:
         """Get a copy of a session with its history."""
-        async with self._redis.pipeline(transaction=True) as pipe:
+        async with self._slots, self._redis.pipeline(transaction=True) as pipe:
             self._read(pipe, session_id)
             record, brain, other = await pipe.execute()
         return _decode(record, brain + other) if record is not None else None
@@ -450,12 +513,12 @@ class RedisStore(SharedStore):
 
     async def find_by_provider_session(self, provider_session_id: str) -> Session | None:
         """Find a session by provider conversation id."""
-        sid = await self._redis.get(f"{self._prefix}provider:{provider_session_id}")
+        sid = await self._limited(self._redis.get(f"{self._prefix}provider:{provider_session_id}"))
         return await self.get(cast(bytes, sid).decode()) if sid is not None else None
 
     async def list_active(self) -> list[Session]:
         """Return the sessions of all servers that may still cost money."""
-        sids = await cast(Any, self._redis.smembers(f"{self._prefix}active"))
+        sids = await self._limited(self._redis.smembers(f"{self._prefix}active"))
         if not sids:
             return []
         async with self._redis.pipeline(transaction=False) as pipe:
@@ -476,7 +539,7 @@ class RedisStore(SharedStore):
 
     async def load_tavus_pals(self) -> dict[str, str]:
         """Read the content hashes and IDs of cached runtime Tavus PALs."""
-        pals = await cast(Any, self._redis.hgetall(f"{self._prefix}pals"))
+        pals = await self._limited(self._redis.hgetall(f"{self._prefix}pals"))
         return {digest.decode(): pal.decode() for digest, pal in pals.items()}
 
     async def save_tavus_pal(self, digest: str, pal_id: str) -> None:
@@ -486,10 +549,9 @@ class RedisStore(SharedStore):
     # Several servers
 
     async def _renew(self) -> None:
-        async with asyncio.timeout(_COMMAND_SECONDS), self._redis.pipeline() as pipe:
-            pipe.set(f"{self._prefix}server:{self.server_id}", self._state, ex=_ALIVE_SECONDS)
-            pipe.sadd(f"{self._prefix}servers", self.server_id)
-            await pipe.execute()
+        async with asyncio.timeout(_COMMAND_SECONDS):
+            self._others = await self._run(_RENEW, self.server_id, self._state, _ALIVE_SECONDS)
+        self._renewed = asyncio.get_running_loop().time()
 
     async def open(self, receive: Callable[[bytes], None]) -> None:
         """Join the other servers. Raises when Redis cannot be reached."""
@@ -576,11 +638,12 @@ class RedisStore(SharedStore):
         """Leave the other servers and close the connections this store opened."""
         await self._stop_tasks()
         try:
-            await self._redis.delete(f"{self._prefix}server:{self.server_id}")
+            await self._limited(self._redis.delete(f"{self._prefix}server:{self.server_id}"))
             await cast(Any, self._redis.srem(f"{self._prefix}servers", self.server_id))
         finally:
             if self._owns_client:
                 await self._redis.aclose()
+                await self._redis.connection_pool.disconnect()
 
     async def place(self, session_id: str, *, gone: str = "") -> Place:
         """Find the call's owner, and take it over when that server is gone."""
@@ -591,18 +654,21 @@ class RedisStore(SharedStore):
 
     async def own(self, session_id: str) -> bool:
         """True while this server owns the call."""
-        owner = await self._redis.get(f"{self._prefix}owner:{session_id}")
+        owner = await self._limited(self._redis.get(f"{self._prefix}owner:{session_id}"))
         return bool(owner == self.server_id.encode())
 
     async def owned_elsewhere(self, session_id: str) -> bool:
         """True when another server owns the call."""
-        owner = await self._redis.get(f"{self._prefix}owner:{session_id}")
+        owner = await self._limited(self._redis.get(f"{self._prefix}owner:{session_id}"))
         return owner is not None and owner != self.server_id.encode()
 
     async def token_hash(self, session_id: str) -> str | None:
         """Return the hash of the call's access token."""
-        found = await self._redis.get(f"{self._prefix}token:{session_id}")
-        return cast(bytes, found).decode() if found is not None else None
+        found = await self._limited(self._redis.get(f"{self._prefix}token:{session_id}"))
+        if found is not None:
+            return cast(bytes, found).decode()
+        record = await self._limited(self._redis.get(f"{self._prefix}session:{session_id}"))
+        return json.loads(record).get("client_token_hash") if record is not None else None
 
     async def take_calls(self) -> tuple[list[str], list[tuple[str, str]]]:
         """Return this server's active calls, after taking over those nobody looks after."""
@@ -610,26 +676,79 @@ class RedisStore(SharedStore):
         names = [item.decode() for item in taken]
         return [sid.decode() for sid in mine], list(zip(names[::2], names[1::2], strict=True))
 
-    async def hand_over(self, session_id: str) -> bool:
-        """Give up a call when another server is there to take it."""
-        return bool(await self._run(_HAND_OVER, self.server_id, session_id, _MISSED_MS, _WAKE))
+    async def owned(self) -> list[str]:
+        """Return the active calls this server owns."""
+        sids = [
+            sid.decode()
+            for sid in await self._limited(self._redis.smembers(f"{self._prefix}active"))
+        ]
+        if not sids:
+            return []
+        owners = await self._limited(
+            self._redis.mget([f"{self._prefix}owner:{sid}" for sid in sids])
+        )
+        me = self.server_id.encode()
+        return [sid for sid, owner in zip(sids, owners, strict=True) if owner == me]
+
+    async def hand_over(self, session_ids: list[str]) -> list[str]:
+        """Give up calls when another server is there to take them; return those that stay."""
+        kept = await self._run(_HAND_OVER, self.server_id, _MISSED_MS, _WAKE, *session_ids)
+        return [sid.decode() for sid in kept]
+
+    def may_have_lost_calls(self) -> bool:
+        """True when other servers were up and this one's name has run out since."""
+        silent = asyncio.get_running_loop().time() - self._renewed
+        return self._others > 0 and silent >= _ALIVE_SECONDS
+
+    async def known(self, session_id: str) -> bool:
+        """True while Redis has a record of the session."""
+        return bool(await self._limited(self._redis.exists(f"{self._prefix}session:{session_id}")))
+
+    async def salvage(self, session_id: str) -> Remains | None:
+        """Return what is needed to stop a call whose record cannot be read."""
+        raw = await self._limited(self._redis.get(f"{self._prefix}session:{session_id}"))
+        try:
+            data = json.loads(cast(bytes, raw))
+            running = [
+                (item["provider"], item["provider_session_id"])
+                for item in data["attempts"]
+                if item["provider_session_id"] and item["stop_state"] in LIVE_STOP_STATES
+            ]
+            deadline, heartbeat = data["deadline_at"], data["last_heartbeat_at"]
+            return Remains(
+                datetime.fromisoformat(deadline) if deadline else None,
+                datetime.fromisoformat(heartbeat) if heartbeat else None,
+                tuple(running),
+            )
+        except (ValueError, TypeError, KeyError):
+            return None
+
+    async def forget(self, session_id: str) -> None:
+        """Take a session out of the active ones and the limits."""
+        await self._run(_FORGET, self.server_id, session_id)
 
     async def send(self, server: str, message: bytes) -> bool:
         """Send a message to a server; ``False`` when it is not listening."""
-        return bool(await self._redis.publish(f"{self._prefix}to:{server}", message))
+        return bool(await self._limited(self._redis.publish(f"{self._prefix}to:{server}", message)))
 
     async def put(self, name: str, body: bytes) -> None:
         """Lay down a large body for another server."""
-        await self._redis.set(f"{self._prefix}body:{name}", body, ex=_BODY_SECONDS)
+        await self._limited(self._redis.set(f"{self._prefix}body:{name}", body, ex=_BODY_SECONDS))
 
     async def fetch(self, name: str) -> bytes | None:
         """Return a body laid down by another server."""
-        return cast("bytes | None", await self._redis.get(f"{self._prefix}body:{name}"))
+        return cast(
+            "bytes | None", await self._limited(self._redis.get(f"{self._prefix}body:{name}"))
+        )
 
     async def drop(self, name: str) -> None:
         """Remove a body that is not needed any more."""
-        await self._redis.delete(f"{self._prefix}body:{name}")
+        await self._limited(self._redis.delete(f"{self._prefix}body:{name}"))
 
     async def first(self, name: str, seconds: int) -> bool:
         """True for the first server that asks for ``name`` within this time."""
-        return bool(await self._redis.set(f"{self._prefix}first:{name}", 1, nx=True, ex=seconds))
+        return bool(
+            await self._limited(
+                self._redis.set(f"{self._prefix}first:{name}", 1, nx=True, ex=seconds)
+            )
+        )

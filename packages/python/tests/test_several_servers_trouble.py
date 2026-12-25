@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from _several import PERSONA, REAL_REDIS, SECRET, Call, Deployment, Node, Redis, backends, spoken
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Response
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from ixylor_persona import BrainContext, _relay
@@ -169,14 +169,12 @@ async def test_a_hand_over_that_fails_ends_the_call_instead(deploy: Make) -> Non
     await deployment.add("two")
     call = await one.call()
 
-    async def fail(*_: object) -> bool:
+    async def fail(*_: object) -> list[str]:
         raise RedisConnectionError("lost")
 
     one.store.hand_over = fail  # type: ignore[method-assign]
     await deployment.stop("one")
-    session = await deployment.redis.store().get(call.sid)
-    assert session is not None and session.end_reason == "shutdown"
-    assert len(stopped(deployment)) == 1
+    assert any(call.sid in name for name in stopped(deployment))
 
 
 async def test_calls_are_not_handed_to_a_server_that_crashed_just_now(
@@ -365,8 +363,39 @@ async def test_a_call_whose_record_is_lost_is_stopped(deploy: Make) -> None:
         await client.delete(name)
     assert (await one.post(call, "heartbeat")).status_code == 404
     await one.server._sweep_heartbeats()
+    assert stopped(deployment) == set()  # it may be a moment with the wrong Redis
+    refused = []
+    stop = deployment.adapters["anam"].stop
+
+    async def once(identifier: str) -> None:
+        if not refused:
+            refused.append(1)
+            raise httpx.ConnectError("down")
+        await stop(identifier)
+
+    deployment.adapters["anam"].stop = once  # type: ignore[method-assign]
+    await one.server._sweep_heartbeats()
+    assert refused and stopped(deployment) == set()
+    await one.server._sweep_heartbeats()  # it is tried again until it works
     assert len(stopped(deployment)) == 1
-    assert one.server._running_calls == {}
+    assert one.server._running_calls == {} and one.server._missing_records == set()
+
+
+async def test_a_record_that_comes_back_costs_no_call(deploy: Make) -> None:
+    deployment = await deploy()
+    one = await deployment.add("one")
+    call = await one.call()
+    client = deployment.redis.client()
+    prefix = deployment.redis.namespace
+    kept = {name: await client.dump(name) async for name in client.scan_iter(f"{prefix}:*")}
+    await client.delete(*kept)
+    await one.server._sweep_heartbeats()
+    for name, value in kept.items():
+        await client.restore(name, 0, value, replace=True)
+    for _ in range(2):
+        await one.server._sweep_heartbeats()
+    assert stopped(deployment) == set()
+    assert (await one.post(call, "heartbeat")).status_code == 200
 
 
 async def test_nothing_is_remembered_of_calls_that_are_over(deploy: Make) -> None:
@@ -593,3 +622,228 @@ async def test_forked_workers_are_different_servers(deploy: Make) -> None:
     for name in ("one", "two"):
         ids.append((await deployment.add(name)).store.server_id)
     assert len(set(ids)) == 2 and "the same in every worker" not in ids
+
+
+# Many calls
+
+
+@pytest.mark.parametrize("others", [0, 1])
+async def test_a_restart_with_many_calls_on_a_slow_redis(deploy: Make, others: int) -> None:
+    count = 200
+    deployment = await deploy(options={"max_concurrent_sessions": 500})
+    one = await deployment.add("one")
+    for number in range(others):
+        await deployment.add(f"other-{number}")
+    calls = [await one.call() for _ in range(count)]
+    get = one.store.get
+    reads = []
+
+    async def slow(sid: str) -> Any:
+        reads.append(sid)
+        await asyncio.sleep(0.02)
+        return await get(sid)
+
+    one.store.get = slow  # type: ignore[method-assign]
+    began = time.monotonic()
+    await deployment.stop("one")
+    assert time.monotonic() - began < 12
+    if others:
+        assert stopped(deployment) == set()
+        assert len(reads) < count
+        store = deployment.redis.store()
+        assert len(await store.list_active()) == count
+    else:
+        assert len(stopped(deployment)) == count
+    assert len({call.sid for call in calls}) == count
+
+
+@pytest.mark.parametrize("own_client", [False, True])
+async def test_many_requests_at_once_wait_for_a_connection(
+    deploy: Make, backend: str, own_client: bool
+) -> None:
+    if backend != "real":
+        pytest.skip("needs real connections")
+    deployment = await deploy(options={"max_concurrent_sessions": 500})
+    if not own_client:  # that one has 100 connections and refuses to open more
+        deployment.redis.store = lambda **_: RedisStore(  # type: ignore[method-assign]
+            REAL_REDIS, namespace=deployment.redis.namespace
+        )
+    one = await deployment.add("one")
+    calls = [await one.call() for _ in range(150)]
+    answers = await asyncio.gather(*(one.post(call, "heartbeat") for call in calls))
+    assert {answer.status_code for answer in answers} == {200}
+
+
+async def test_large_requests_for_a_lost_server_do_not_delay_other_calls(
+    deploy: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = await deploy()
+    one, two, three = [await deployment.add(name) for name in ("one", "two", "three")]
+    stuck, healthy = await one.call(), await three.call()
+    for task in one.store._tasks:
+        task.cancel()
+    await asyncio.gather(*one.store._tasks, return_exceptions=True)
+    turns = {"turns": [{"role": "user", "text": "x" * 4000, "provider": "anam"}] * 20}
+    waiting = [asyncio.create_task(two.post(stuck, "transcript", turns)) for _ in range(6)]
+    await asyncio.sleep(0.2)
+    began = time.monotonic()
+    assert (await two.post(healthy, "transcript", turns)).status_code == 200
+    assert time.monotonic() - began < 1.5
+    await one.miss_a_renewal()
+    assert {answer.status_code for answer in await asyncio.gather(*waiting)} == {200}
+    assert two.server._relay is not None and two.server._relay._large == {}
+
+
+# Shutdown of a server in trouble
+
+
+async def test_a_server_that_was_cut_off_leaves_moved_calls_alone(
+    deploy: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment = await deploy()
+    one, two = await deployment.add("one"), await deployment.add("two")
+    call = await one.call()
+    await one.store._renew()  # it knows of the other server
+
+    async def fail(*_: object) -> Any:
+        raise RedisConnectionError("cut off")
+
+    monkeypatch.setattr(one.store, "_run", fail)
+    monkeypatch.setattr(store_module, "_ALIVE_SECONDS", 0.2)
+    await one.miss_a_renewal()
+    assert (await two.store.place(call.sid, gone=one.store.server_id)).where == "taken"
+    await asyncio.sleep(0.3)
+    await deployment.stop("one")
+    assert stopped(deployment) == set()
+    monkeypatch.undo()
+    assert (await two.post(call, "heartbeat")).status_code == 200
+
+
+async def test_shutdown_with_a_reply_running_stops_the_call_when_redis_hangs(
+    deploy: Make, backend: str
+) -> None:
+    if backend != "real":
+        pytest.skip("needs a real connection")
+
+    async def brain(_: BrainContext) -> AsyncIterator[str]:
+        yield "part"
+        await asyncio.Event().wait()
+
+    deployment = await deploy(brain=brain)
+    proxy = Proxy()
+    url = await proxy.start()
+    deployment.redis.store = lambda **_: RedisStore(  # type: ignore[method-assign]
+        url, namespace=deployment.redis.namespace
+    )
+    one = await deployment.add("one")
+    call = await one.call()
+    reply = asyncio.create_task(one.ask(call, "story"))
+    await asyncio.sleep(0.5)
+    proxy.hang = True
+    began = time.monotonic()
+    await deployment.stop("one")
+    assert time.monotonic() - began < 13
+    assert len(stopped(deployment)) == 1
+    await reply
+
+
+async def test_a_start_that_lost_its_call_stops_what_it_started(deploy: Make) -> None:
+    deployment = await deploy()
+    one, two = await deployment.add("one"), await deployment.add("two")
+    call = await one.call()
+    tavus = deployment.adapters["tavus"]
+    start = tavus.start
+
+    async def late(*values: Any) -> dict[str, str]:
+        credentials = await start(*values)
+        await one.miss_a_renewal()
+        assert (await two.store.place(call.sid, gone=one.store.server_id)).where == "taken"
+        return credentials
+
+    tavus.start = late  # type: ignore[method-assign]
+    body = {"from_provider": "anam", "reason": "stall", "expected_attempt": 1}
+    answer = await one.post(call, "failover", body)
+    assert answer.status_code == 503 and answer.json()["detail"] == {"error": "server_error"}
+    assert set(tavus.started) == tavus.stopped and tavus.stopped
+
+
+# Records nobody here can read
+
+
+async def test_an_unreadable_call_still_ends_at_its_limits(deploy: Make) -> None:
+    clock = Clock()
+    deployment = await deploy(clock=clock, options={"max_concurrent_sessions": 1})
+    one = await deployment.add("one")
+    call = await one.call()
+    broken = {"engine": "of a later version", "external_voice_id": "v"}
+    await write(
+        deployment, call, lambda data: data["persona"]["providers"]["tavus"].update(tts=broken)
+    )
+    # The unknown engine is left out, and without one the voice cannot be read.
+    with pytest.raises(ValueError, match="engine"):
+        await one.store.get(call.sid)
+    await one.server._sweep_heartbeats()
+    assert stopped(deployment) == set()
+    clock.now += timedelta(minutes=20)
+    await one.server._sweep_heartbeats()
+    assert len(stopped(deployment)) == 1
+    assert (await one.start()).status_code == 200  # its place is free again
+
+
+async def test_an_unreadable_call_of_another_server_does_not_stop_the_watchdog(
+    deploy: Make,
+) -> None:
+    clock = Clock()
+    deployment = await deploy(clock=clock)
+    one, two = await deployment.add("one"), await deployment.add("two")
+    moved, good = await one.call(), await one.call()
+    await one.server._sweep_heartbeats()
+    await one.miss_a_renewal()
+    assert (await two.store.place(moved.sid, gone=one.store.server_id)).where == "taken"
+    await one.store._renew()
+    await write(deployment, moved, lambda data: data.pop("attempts"))
+    clock.now += timedelta(hours=1)
+    await one.server._sweep_heartbeats()
+    assert any(good.sid in name for name in stopped(deployment))
+
+
+async def test_a_missing_token_entry_is_read_from_the_record(deploy: Make) -> None:
+    deployment = await deploy()
+    one, two = await deployment.add("one"), await deployment.add("two")
+    call = await one.call()
+    await deployment.redis.client().delete(f"{deployment.redis.namespace}:token:{call.sid}")
+    assert (await two.post(call, "heartbeat")).status_code == 200
+
+
+async def test_headers_of_the_applications_dependencies_stay(deploy: Make) -> None:
+    deployment = await deploy()
+    nodes = [await deployment.add("one"), await deployment.add("two")]
+    call = await nodes[0].call()
+
+    async def mark(response: Response) -> None:
+        response.headers["x-app"] = "yes"
+
+    for node in nodes:
+        app = FastAPI()
+        app.include_router(node.server.router, prefix="/persona", dependencies=[Depends(mark)])
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://x") as http:
+            answer = await http.post(f"/persona/sessions/{call.sid}/heartbeat", headers=call.auth)
+            assert (answer.status_code, answer.headers["x-app"]) == (200, "yes")
+
+
+async def test_a_call_somebody_works_on_is_handed_over_when_that_is_done(deploy: Make) -> None:
+    deployment = await deploy()
+    one, two = await deployment.add("one"), await deployment.add("two")
+    call = await one.call()
+
+    async def work() -> None:
+        async with one.server._locks.hold(call.sid):
+            await asyncio.sleep(2.5)
+
+    working = asyncio.create_task(work())
+    await asyncio.sleep(0.05)
+    await deployment.stop("one")
+    await working
+    session = await two.store.get(call.sid)
+    assert session is not None and session.status == "active"

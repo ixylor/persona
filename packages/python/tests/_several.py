@@ -169,6 +169,7 @@ class Deployment:
     """Server, session and text of every ``on_transcript`` call, in order."""
     events: list[tuple[str, str | None, SessionEvent]] = field(default_factory=list)
     _stacks: dict[str, AsyncExitStack] = field(default_factory=dict)
+    _crashed: list[AsyncExitStack] = field(default_factory=list)
 
     async def add(self, name: str, **options: Any) -> Node:
         store = self.redis.store()
@@ -223,7 +224,8 @@ class Deployment:
         await asyncio.gather(*tasks, return_exceptions=True)
         client = node.store._redis
         await client.delete(f"{self.redis.namespace}:server:{node.store.server_id}")
-        self._stacks.pop(node.name)
+        # Kept: collected as garbage, it would shut the crashed server down in good order.
+        self._crashed.append(self._stacks.pop(node.name))
 
     async def close(self) -> None:
         for name in reversed(list(self._stacks)):

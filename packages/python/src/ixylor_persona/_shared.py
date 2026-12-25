@@ -11,8 +11,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
+from .config import ProviderName
 from .models import Session
 
 LIVE_STOP_STATES = ("none", "pending", "failed")
@@ -67,6 +69,15 @@ class Place:
     """``taken``: here, since just now. ``unknown``: there is no such call."""
     server: str = ""
     """The owner when ``elsewhere``; the owner before, if any, when ``taken``."""
+
+
+@dataclass(frozen=True)
+class Remains:
+    """The part of an unreadable record that says when to stop which provider calls."""
+
+    deadline_at: datetime | None
+    last_heartbeat_at: datetime | None
+    running: tuple[tuple[ProviderName, str], ...]
 
 
 class SharedStore(ABC):
@@ -127,8 +138,34 @@ class SharedStore(ABC):
         """
 
     @abstractmethod
-    async def hand_over(self, session_id: str) -> bool:
-        """Give up a call and wake a server that takes it; ``False`` when there is none."""
+    async def owned(self) -> list[str]:
+        """Return the active calls this server owns, without taking any over."""
+
+    @abstractmethod
+    async def hand_over(self, session_ids: list[str]) -> list[str]:
+        """Give up calls and wake a server that takes them; return those that stay here.
+
+        All of them stay when no other server can be reached.
+        """
+
+    @abstractmethod
+    def may_have_lost_calls(self) -> bool:
+        """True when others were there and, for all we know, have taken this server's calls.
+
+        That is so once this server could not renew its name for as long as it is good for.
+        """
+
+    @abstractmethod
+    async def known(self, session_id: str) -> bool:
+        """True while the store has a record of the session, readable or not."""
+
+    @abstractmethod
+    async def salvage(self, session_id: str) -> Remains | None:
+        """Return what is needed to stop a call whose record this version cannot read."""
+
+    @abstractmethod
+    async def forget(self, session_id: str) -> None:
+        """Take a session this version cannot read out of the active ones and the limits."""
 
     @abstractmethod
     async def send(self, server: str, message: bytes) -> bool:
