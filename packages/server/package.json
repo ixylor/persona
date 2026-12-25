@@ -1,0 +1,143 @@
+{
+  "name": "@ixylor/persona-server",
+  "version": "0.4.5",
+  "description": "Node.js server SDK for real-time avatar personas (Anam, Tavus) with your own LLM and automatic failover",
+  "keywords": [
+    "avatar",
+    "persona",
+    "anam",
+    "tavus",
+    "llm",
+    "failover",
+    "push-to-talk",
+    "express",
+    "nextjs"
+  ],
+  "homepage": "https://ixylor-persona.vercel.app",
+  "bugs": {
+    "url": "https://github.com/ixylor/persona/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ixylor/persona.git",
+    "directory": "packages/server"
+  },
+  "author": "Vikas Patel",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "ixylor-persona": "./dist/bin.js"
+  },
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./node": {
+      "import": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "require": {
+        "types": "./dist/node.d.cts",
+        "default": "./dist/node.cjs"
+      }
+    },
+    "./fastify": {
+      "import": {
+        "types": "./dist/fastify.d.ts",
+        "default": "./dist/fastify.js"
+      },
+      "require": {
+        "types": "./dist/fastify.d.cts",
+        "default": "./dist/fastify.cjs"
+      }
+    },
+    "./next": {
+      "import": {
+        "types": "./dist/next.d.ts",
+        "default": "./dist/next.js"
+      },
+      "require": {
+        "types": "./dist/next.d.cts",
+        "default": "./dist/next.cjs"
+      }
+    },
+    "./local": {
+      "import": {
+        "types": "./dist/local.d.ts",
+        "default": "./dist/local.js"
+      },
+      "require": {
+        "types": "./dist/local.d.cts",
+        "default": "./dist/local.cjs"
+      }
+    },
+    "./testing": {
+      "import": {
+        "types": "./dist/testing.d.ts",
+        "default": "./dist/testing.js"
+      },
+      "require": {
+        "types": "./dist/testing.d.cts",
+        "default": "./dist/testing.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "prepack": "npm run build",
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@anthropic-ai/sdk": ">=0.60",
+    "@google/genai": ">=1.0",
+    "openai": ">=5.0"
+  },
+  "peerDependenciesMeta": {
+    "@anthropic-ai/sdk": {
+      "optional": true
+    },
+    "@google/genai": {
+      "optional": true
+    },
+    "openai": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@google/genai": "^3.12.0",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "express": "^5.3.0",
+    "fastify": "^5.12.10",
+    "openai": "^7.82.1"
+  }
+}
