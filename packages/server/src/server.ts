@@ -282,6 +282,7 @@ export class PersonaServer {
   private stopping: Promise<void> | null = null;
   private isRunning = false;
   private hasLoggedNotStarted = false;
+  private readonly warnings = new Set<string>();
 
   constructor(options: PersonaServerOptions = {}) {
     const clock = options.clock ?? systemClock;
@@ -561,6 +562,9 @@ export class PersonaServer {
       this.defaultOrder,
       this.available,
       (message) => {
+        // Every call checks its persona again: say each thing once.
+        if (this.warnings.has(message)) return;
+        this.warnings.add(message);
         process.emitWarning(message, 'PersonaWarning');
       },
     );

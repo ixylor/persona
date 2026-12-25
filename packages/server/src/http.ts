@@ -186,11 +186,15 @@ export class HttpClient {
   }
 }
 
-/** A URL path segment for an opaque provider id, which is never read as `.` or `..`. */
+/**
+ * The address of a provider resource. An id is opaque and never read as a path: URLs drop the
+ * segments `.` and `..` even when they are encoded, so those are encoded twice and simply not found.
+ */
 export function resourceUrl(base: string, identifier: string): string {
+  if (/^\.\.?$/.test(identifier)) return `${base}/${identifier.replaceAll('.', '%252E')}`;
   const segment = encodeURIComponent(identifier).replace(
     /[!'()*]/g,
     (letter) => `%${letter.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `${base}/${/^\.\.?$/.test(segment) ? segment.replaceAll('.', '%2E') : segment}`;
+  return `${base}/${segment}`;
 }
