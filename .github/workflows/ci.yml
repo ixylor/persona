@@ -7,6 +7,13 @@ jobs:
   python:
     runs-on: ubuntu-latest
     strategy: { matrix: { python: ['3.11', '3.13'] } }
+    # The tests for several servers run on a real Redis as well as on a simulated one.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 15
+    env: { PERSONA_TEST_REDIS_URL: 'redis://127.0.0.1:6379/0' }
     defaults: { run: { working-directory: packages/python } }
     steps:
       # actions/checkout cannot fetch from a SHA-256 repository; git clone detects the format.
@@ -50,7 +57,7 @@ jobs:
       # replaces the README is caught here.
       - name: Pack check
         run: |
-          for pkg in @ixylor/persona @ixylor/persona-react; do
+          for pkg in @ixylor/persona @ixylor/persona-server @ixylor/persona-react; do
             dest="$RUNNER_TEMP/packed/${pkg##*/}"
             mkdir -p "$dest"
             npm pack --pack-destination "$dest" -w "$pkg" >&2
@@ -71,6 +78,8 @@ jobs:
       - run: uv sync --locked --cache-dir .uv-cache
         working-directory: packages/python
       - run: npm run e2e
+      # The same browser tests against the Node.js server.
+      - run: npm run e2e:node
   secrets:
     runs-on: ubuntu-latest
     steps:

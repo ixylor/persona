@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.4.6 — 2026-12-25
+
+Applications on 0.4.5 can upgrade without code changes. With one server and the store in memory nothing changes.
+
+### Node.js server
+
+- New package `@ixylor/persona-server`: the server SDK for Node.js, written in TypeScript. It has the routes, persona files, limits, built-in LLMs and commands of the Python package, and works with Express, Fastify, Next.js and plain Node.js. The browser packages work with it unchanged. See [Node.js server](https://ixylor-persona.vercel.app/docs/nodejs).
+- The guides show every server example in Python and in Node.js.
+
+### Several servers
+
+- New `RedisStore` in `ixylor_persona.redis` (install `ixylor-persona[redis]`): run calls on several workers or containers. Any request may reach any server. See [Several servers](https://ixylor-persona.vercel.app/docs/several-servers).
+- `max_concurrent_sessions` and `max_sessions_per_user` then count the calls of all servers.
+- Calls move to another server when theirs is restarted or crashes, so a deployment no longer ends them.
+- A loud warning, `cluster.no_shared_store`, when several servers run without a shared store.
+- This is for the Python package. The Node.js server runs as one process for now.
+
+### Fixes in the Python package
+
+- An LLM adapter of your own that raises any error, or ends without `Finished`, no longer leaves the user without an answer: the next LLM is asked.
+- What the avatar already said is kept when a reply breaks off and the user speaks while it is being saved.
+- A `FallbackBrain` passed as `brain=` closes its LLM clients at shutdown.
+- `AzureOpenAIBrain(max_tokens=...)` is sent as `max_completion_tokens`, which current models need.
+- A Tavus transcript entry without text is left out. It was stored as the word "None".
+- An invalid persona is reported without the text of its prompt.
+- A public URL that ends in `?` or `#` is refused.
+
 ## 0.4.5 — 2026-12-24
 
 Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Rejoining and the new server-driven features use 0.4.5 on both sides.

@@ -4,19 +4,22 @@
   "license": "MIT",
   "workspaces": [
     "packages/client",
+    "packages/server",
     "packages/react",
+    "examples/node-server",
     "examples/nextjs-app",
     "website"
   ],
   "scripts": {
-    "build": "npm run build -w @ixylor/persona && npm run build -w @ixylor/persona-react && npm run build -w ixylor-persona-example-nextjs && npm run build -w ixylor-persona-website",
-    "test": "npm test -w @ixylor/persona && npm test -w @ixylor/persona-react",
-    "typecheck": "npm run typecheck -w @ixylor/persona && npm run typecheck -w @ixylor/persona-react && npm run typecheck -w ixylor-persona-example-nextjs && npm run typecheck -w ixylor-persona-website && tsc --noEmit -p e2e",
-    "lint": "eslint packages/client packages/react examples/nextjs-app website e2e",
-    "format": "prettier --write \"packages/client/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
-    "format:check": "prettier --check \"packages/client/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
-    "test:coverage": "npm run test:coverage -w @ixylor/persona && npm run test:coverage -w @ixylor/persona-react",
-    "e2e": "playwright test"
+    "build": "npm run build -w @ixylor/persona && npm run build -w @ixylor/persona-server && npm run build -w @ixylor/persona-react && npm run build -w ixylor-persona-example-nextjs && npm run build -w ixylor-persona-website",
+    "test": "npm test -w @ixylor/persona && npm test -w @ixylor/persona-react && npm test -w @ixylor/persona-server && npm test -w ixylor-persona-example-node",
+    "typecheck": "npm run typecheck -w @ixylor/persona && npm run typecheck -w @ixylor/persona-server && npm run typecheck -w @ixylor/persona-react && npm run typecheck -w ixylor-persona-example-node && npm run typecheck -w ixylor-persona-example-nextjs && npm run typecheck -w ixylor-persona-website && tsc --noEmit -p e2e",
+    "lint": "eslint packages/client packages/react examples/nextjs-app website e2e && eslint packages/server examples/node-server",
+    "format": "prettier --write \"packages/client/**\" \"packages/server/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/node-server/test/*.ts\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "format:check": "prettier --check \"packages/client/**\" \"packages/server/**\" \"packages/react/**\" \"examples/*/*.{ts,tsx,js,json,md,css}\" \"examples/node-server/test/*.ts\" \"examples/nextjs-app/app/*.{ts,tsx,js,json,md,css}\" \"website/**/*.{ts,tsx,js,mjs,json,md,css}\" \"e2e/**/*.{ts,tsx,js,json,md,css}\" \".github/**\" \"*.{json,js,md,ts}\"",
+    "test:coverage": "npm run test:coverage -w @ixylor/persona && npm run test:coverage -w @ixylor/persona-react && npm run test:coverage -w @ixylor/persona-server && npm test -w ixylor-persona-example-node",
+    "e2e": "playwright test",
+    "e2e:node": "playwright test -c playwright.node.config.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

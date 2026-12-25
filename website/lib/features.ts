@@ -148,6 +148,8 @@ export const featureGroups: readonly { title: string; items: readonly Feature[] 
       },
       { title: 'One command to set up providers', href: '/docs/cli#set-up-providers' },
       { title: 'Commands to list and end calls', href: '/docs/cli#inspect-open-sessions' },
+      { title: 'A server in Python or in Node.js', href: '/docs/nodejs', isNew: true },
+      { title: 'Several servers, with Redis', href: '/docs/several-servers', isNew: true },
     ],
   },
 ];

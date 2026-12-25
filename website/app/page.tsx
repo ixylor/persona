@@ -23,7 +23,7 @@ import { brainSnippets } from '@/lib/snippets';
 const steps = [
   {
     title: 'Your server opens the call',
-    body: 'Your app asks your FastAPI route to start. The server checks who is asking and how many calls are open, then returns a short-lived grant. Provider keys never reach the browser.',
+    body: 'Your app asks your server, in Python or Node.js, to start. The server checks who is asking and how many calls are open, then returns a short-lived grant. Provider keys never reach the browser.',
   },
   {
     title: 'The browser joins the provider',
@@ -480,7 +480,7 @@ export default function Home() {
           <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">Everything it does</h2>
             <p className="lead">
-              Each line opens its guide. <NewMark /> marks what came with {site.version}.
+              Each line opens its guide. <NewMark /> marks the latest additions.
             </p>
           </div>
           <div className="mt-12">

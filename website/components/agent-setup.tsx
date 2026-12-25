@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { OPENAI_PATH } from '@/components/logos';
 import { site } from '@/lib/site';
 
-const prompt = `Read ${site.url}/llms.txt and set up Ixylor Persona in this project: a FastAPI backend and a Next.js frontend.`;
+const prompt = `Read ${site.url}/llms.txt and set up Ixylor Persona in this project: the server SDK in the language of the backend (Python or Node.js) and a React room in the frontend.`;
 
 const agents = [
   {

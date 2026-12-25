@@ -32,6 +32,43 @@ async def start(user_id: Annotated[str, Depends(require_user)]):
     except SessionStartError as error:
         raise HTTPException(error.http_status, detail=error.to_dict()) from None
     return grant.model_dump(mode="json")`,
+  node: `import express from 'express';
+import { buildPersona, PersonaServer, SessionStartError, type BrainContext } from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { requireUser } from './auth';
+import { myLlm } from './llm';
+
+async function* brain(ctx: BrainContext) {
+  // ctx.messages is the SDK-owned history, including the new user turn.
+  yield* myLlm.stream(ctx.persona.prompt, ctx.messages, { signal: ctx.signal });
+}
+
+const server = PersonaServer.fromEnv({ brain, authorize: () => null });
+await server.start(); // watchdog and sweeper
+process.once('SIGTERM', () => void server.stop()); // ends running calls
+
+const app = express();
+app.use(toNodeHandler(server));
+
+app.post('/api/avatar/start', async (request, response) => {
+  const userId = await requireUser(request);
+  if (!userId) return void response.sendStatus(401);
+  try {
+    const persona = buildPersona({
+      prompt: 'You are a calm, concise sales coach.',
+      greeting: 'What are we practising today?',
+      providers: ['anam', 'tavus'],
+      anam: { avatarId: 'my-avatar-id', voiceId: 'my-voice-id' },
+      tavus: { faceId: 'my-face-id' },
+      maxSessionSeconds: 300,
+    });
+    response.json(await server.createSession(persona, { userId }));
+  } catch (error) {
+    if (!(error instanceof SessionStartError)) throw error;
+    response.status(error.httpStatus).json(error);
+  }
+});
+app.listen(8000);`,
   persona: `from ixylor_persona import AnamSettings, TavusSettings, build_persona
 
 
@@ -74,6 +111,12 @@ ixylor-persona kill-all      # end them (asks first)`,
 export const installs = [
   { id: 'pip', label: 'pip', side: 'backend', command: 'pip install ixylor-persona' },
   { id: 'uv', label: 'uv', side: 'backend', command: 'uv add ixylor-persona' },
+  {
+    id: 'node',
+    label: 'Node.js',
+    side: 'backend',
+    command: 'npm install @ixylor/persona-server',
+  },
   {
     id: 'npm',
     label: 'npm',

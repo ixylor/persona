@@ -8,15 +8,28 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
-The Python package installs the `ixylor-persona` command. Run it in the environment containing your server-side provider keys.
+Run <ServerName python={"ixylor-persona"} node={"npx ixylor-persona"} /> from your backend project with access to the server-side provider keys.
 
 Set up provider resources once for the SDK brain. Build and start each persona in your application code. [How configuration works](/docs/quick-start#how-configuration-works)
 
 ## Set up providers
 
+<ServerCode>
+<InPython>
+
 ```sh title="Preview provider setup"
 ixylor-persona setup --public-base-url https://persona.example.com --dry-run
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Preview provider setup"
+npx ixylor-persona setup --public-base-url https://persona.example.com --dry-run
+```
+
+</InNode>
+</ServerCode>
 
 | Option              | Purpose                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------ |
@@ -33,39 +46,95 @@ See [Provider setup](/docs/provider-setup) for the IDs to save and the replaceme
 
 ## Check a deployment
 
+<ServerCode>
+<InPython>
+
 ```sh
 ixylor-persona check
 ixylor-persona check --verify-brain-secret
 ixylor-persona check --brain
 ```
 
+</InPython>
+<InNode>
+
+```sh
+npx ixylor-persona check
+npx ixylor-persona check --verify-brain-secret
+npx ixylor-persona check --brain
+```
+
+</InNode>
+</ServerCode>
+
 `check` validates the configured providers' environment, checks the public HTTPS `/health` response and verifies that the SDK brain endpoint returns `401` for an invalid bearer secret. It uses `PERSONA_PUBLIC_BASE_URL` unless `--public-base-url` is supplied, and `--prefix` defaults to `/persona`. It opens no avatar session. Use `--verify-brain-secret` for a deployment you control. It sends the configured secret over HTTPS with an empty request, which verifies that the route accepts it without invoking an LLM. This tests the server credential. Use setup to update the provider registrations. With `--brain`, it sends a short test message through the configured primary built-in brain in `PERSONA_BRAIN_ORDER` and prints the first tokens and latency. That flag makes one model request. Exit code `0` means the checks passed and `2` means a problem was found.
 
-For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on `validate_persona` or session start.
+For a provider-hosted deployment, set `PERSONA_BRAIN_MODE=provider` before running `check`. It confirms that provider keys and order are configured and reports that setup is unnecessary. The SDK validates hosted resource IDs on <ServerName python={"validate_persona"} node={"validatePersona"} /> or session start.
 
 ## Inspect open sessions
+
+<ServerCode>
+<InPython>
 
 ```sh title="Check sessions"
 ixylor-persona status
 ixylor-persona list
 ```
 
+</InPython>
+<InNode>
+
+```sh title="Check sessions"
+npx ixylor-persona status
+npx ixylor-persona list
+```
+
+</InNode>
+</ServerCode>
+
 `status` reports this SDK's active session counts per provider and separately shows the account-wide Anam count when available. `list` gives the provider session ID and SDK session ID for each owned open session. Both report incomplete results and exit 2 when a provider query fails, a response cannot establish that the listing is complete, or a page limit is reached.
 
 ## End open sessions
+
+<ServerCode>
+<InPython>
 
 ```sh title="Review and end owned sessions"
 ixylor-persona kill-all
 ixylor-persona kill-all --yes
 ```
 
+</InPython>
+<InNode>
+
+```sh title="Review and end owned sessions"
+npx ixylor-persona kill-all
+npx ixylor-persona kill-all --yes
+```
+
+</InNode>
+</ServerCode>
+
 `kill-all` attempts to stop the SDK-owned sessions it finds on the configured provider keys across all deployments. It exits 2 if listings or stops are incomplete. On a terminal, it lists owned sessions and, when there are sessions to end, asks `End N session(s)? [y/N]`. `--yes` skips the prompt. A non-interactive invocation without `--yes` currently lists sessions and prints a deprecation warning. Use `list` for inspection and `kill-all --yes` for scripted cleanup.
 
 ## Export contracts
 
+<ServerCode>
+<InPython>
+
 ```sh title="Write the HTTP contract schemas"
 ixylor-persona export-contracts ./contracts
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Write the HTTP contract schemas"
+npx ixylor-persona export-contracts ./contracts
+```
+
+</InNode>
+</ServerCode>
 
 This writes JSON Schema files for the session grant, error body, transcript turn, session read response and turn request and response.
 

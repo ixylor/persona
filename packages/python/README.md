@@ -156,7 +156,7 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `anam_llm_id` | `str \| None` | `None` | Deployment's registered Anam SDK LLM ID. |
 | `tavus_pal_id` | `str \| None` | `None` | Deployment PAL ID for SDK mode when the persona has no explicit PAL. |
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
-| `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
+| `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. Pass a `RedisStore` to run [several servers](#several-servers). |
 | `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
 | `on_session_event` | `SessionHook \| None` | `None` | Receives lifecycle events as strings with details. |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
@@ -514,10 +514,24 @@ Returns `True` once the words wait for the call's browser, and `False` when the 
 
 `SessionStartError.to_dict()` returns `error`, `message` and, when present, `provider`, `field` and `details`. `PersonaConfigError` extends `SessionStartError`. The browser also handles SDK HTTP route errors such as an expired capability. A malformed request body on an SDK route returns HTTP 422 `{"detail": {"error": "invalid_request", "message": ..., "field": ...}}` without echoing submitted values.
 
+## Several servers
+
+One process needs nothing here. To run several workers or containers, install `ixylor-persona[redis]` and share a Redis:
+
+```python
+from ixylor_persona.redis import RedisStore
+
+server = PersonaServer.from_env(
+    brain=brain, store=RedisStore("rediss://..."), max_concurrent_sessions=20
+)
+```
+
+Any request may then reach any server, the limits count the calls of all servers, and calls move to another server when theirs restarts or crashes. `RedisStore` takes `url` or `client`, `namespace` (default `ixylor-persona`) and `ttl_seconds` (default 86400). Without a shared store the SDK logs `cluster.no_shared_store` when it notices a second server. See [Several servers](https://ixylor-persona.vercel.app/docs/several-servers).
+
 ## Going to production
 
 - Serve the browser and API over HTTPS. For the SDK brain, preserve the provider-facing hostname and mount prefix.
-- Run a single Uvicorn worker with the in-memory store and process-local session locks. Enter the SDK lifespan and allow graceful shutdown.
+- Run a single Uvicorn worker, or several servers with [Redis](#several-servers). Enter the SDK lifespan and allow graceful shutdown.
 - Require application auth on paid starts. Enforce per-user and deployment concurrency and a short session limit. Keep provider keys and session grants out of logs.
 - Check that **End** releases the provider session and that abandoned sessions expire via the watchdog. Set provider account limits as well.
 

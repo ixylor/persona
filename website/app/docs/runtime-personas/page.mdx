@@ -11,7 +11,10 @@ Deployment setup happens once for the SDK brain. At runtime your app chooses the
 
 ## Own the start endpoint
 
-The browser sends a preset name and its same-origin sign-in cookie. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's `require_user` import with your application's authentication dependency. Apply your application's creation rate limit in that dependency or at the start endpoint.
+The browser sends a preset name and its same-origin sign-in cookie. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's <ServerName python={"require_user"} node={"requireUser"} /> import with your application's authentication dependency. Apply your application's creation rate limit in that dependency or at the start endpoint.
+
+<ServerCode>
+<InPython>
 
 ```python
 import asyncio
@@ -106,9 +109,112 @@ async def start(
     return grant.model_dump(mode="json")
 ```
 
-FastAPI's default 422 response for an invalid request body echoes the submitted values. Add an exception handler for `RequestValidationError` that returns only `{"error": "invalid_request", "field": ...}`, as in the [Python README example](https://pypi.org/project/ixylor-persona/). The SDK's own routes already answer `422 {"detail": {"error": "invalid_request", "message", "field"}}` and never echo the input.
+</InPython>
+<InNode>
 
-The disconnect watcher reads ASGI messages after FastAPI has parsed the body. If the browser leaves during startup, it cancels creation and lets the SDK reconcile any provider request already dispatched. Use the SDK lifespan so the watchdog can finish pending cleanup. The `authorize` hook above disables the optional SDK start route while your endpoint owns authentication. The session capability still authorizes the rest of the SDK's session routes. Use a server-side allow-list for provider identifiers and settings such as `tts.api_key_env`.
+```ts title="app.ts · backend"
+import express from 'express';
+import {
+  buildPersona,
+  PersonaServer,
+  SessionStartError,
+  type InputMode,
+} from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { requireUser } from './auth'; // Returns the signed-in user's stable ID, or null.
+import { brain } from './brain';
+
+const server = PersonaServer.fromEnv({ brain, authorize: () => null, maxSessionsPerUser: 1 });
+await server.start();
+const app = express();
+app.use(toNodeHandler(server));
+
+const PRESETS = new Map([
+  [
+    'coach',
+    {
+      prompt: 'Coach the caller in short sentences.',
+      avatarId: 'my-avatar-id',
+      voiceId: 'my-voice-id',
+    },
+  ],
+  [
+    'guide',
+    {
+      prompt: 'Help the caller get started.',
+      avatarId: 'my-other-avatar-id',
+      voiceId: 'my-other-voice-id',
+    },
+  ],
+]);
+
+app.post('/api/avatar/start', express.json(), async (request, response) => {
+  const userId = await requireUser(request);
+  if (!userId) {
+    response.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  const body = (request.body ?? {}) as { preset?: string; input_mode?: InputMode };
+  const preset = PRESETS.get(body.preset ?? '');
+  if (!preset) {
+    response.status(422).json({ error: 'invalid_request', field: 'preset' });
+    return;
+  }
+  // Give the start up when the browser leaves meanwhile.
+  const gone = new AbortController();
+  response.once('close', () => gone.abort());
+  try {
+    const persona = buildPersona({
+      prompt: preset.prompt,
+      greeting: 'Hi! What would you like to work on?',
+      providers: ['anam', 'tavus'],
+      anam: { avatarId: preset.avatarId, voiceId: preset.voiceId, language: 'en' },
+      tavus: {
+        faceId: 'my-tavus-face',
+        tts: { engine: 'cartesia', externalVoiceId: 'my-cartesia-voice' },
+      },
+      maxSessionSeconds: 300,
+    });
+    const grant = await server.createSession(persona, {
+      userId,
+      metadata: { preset: body.preset },
+      inputMode: body.input_mode,
+      signal: gone.signal,
+    });
+    response.json(grant);
+  } catch (error) {
+    if (gone.signal.aborted) return; // nobody is there to answer
+    if (!(error instanceof SessionStartError)) throw error;
+    response.status(error.httpStatus).json(error);
+  }
+});
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+`signal` gives the start up when the browser leaves. In a framework with web requests, pass `request.signal`.
+
+</InNode>
+
+<InPython>
+
+FastAPI's default 422 response for an invalid request body echoes the submitted values. Add an exception handler for `RequestValidationError` that returns only `{"error": "invalid_request", "field": ...}`, as in the [Python README example](https://pypi.org/project/ixylor-persona/).
+
+</InPython>
+
+The SDK’s own routes already answer `422 {"detail": {"error": "invalid_request", "message", "field"}}` and never echo the input.
+
+<InPython>
+
+The disconnect watcher reads ASGI messages after FastAPI has parsed the body. If the browser leaves during startup, it cancels creation and lets the SDK reconcile any provider request already dispatched. Use the SDK lifespan so the watchdog can finish pending cleanup.
+
+</InPython>
+
+The `authorize` hook above disables the optional SDK start route while your endpoint owns authentication. The session capability still authorizes the rest of the SDK's session routes. Use a server-side allow-list for provider identifiers and settings such as <ServerName python={"tts.api_key_env"} node={"tts.apiKeyEnv"} />.
 
 ## Connect on Start
 
@@ -129,11 +235,14 @@ Set `PersonaProvider.baseUrl` to the mounted SDK router. The callback runs after
 </PersonaProvider>
 ```
 
-With the browser core, pass the same `createSession` callback to `client.connect`. For a direct grant flow, call `await client.prepareMicrophone({ signal })` (and `await client.prepareCamera({ signal })` when the persona requires the camera) before fetching the grant from your endpoint, then call `await client.connect({ grant, container, signal })`. The browser ends a supplied grant if its prepared microphone is missing, or if the grant requires a camera that was not prepared (`camera_not_ready`). Call `client.releaseMicrophone()` and `client.releaseCamera()` if the user cancels before connecting. Both forms require the full server grant, including `client_token`. The Start order is microphone (and camera when required) permission, your endpoint creating the session, then connection. Forward `inputMode` to `create_session(input_mode=...)` so both sides agree from the start. When push-to-talk is requested, the browser starts the provider muted even if the grant says hands-free. It preserves SDK error codes in `PersonaError.code`, including FastAPI's `{ detail: { error } }` envelope. For a registered persona, use `<PersonaRoom persona="coach" />` or `client.connect({ persona: 'coach' })`.
+With the browser core, pass the same `createSession` callback to `client.connect`. For a direct grant flow, call `await client.prepareMicrophone({ signal })` (and `await client.prepareCamera({ signal })` when the persona requires the camera) before fetching the grant from your endpoint, then call `await client.connect({ grant, container, signal })`. The browser ends a supplied grant if its prepared microphone is missing, or if the grant requires a camera that was not prepared (`camera_not_ready`). Call `client.releaseMicrophone()` and `client.releaseCamera()` if the user cancels before connecting. Both forms require the full server grant, including `client_token`. The Start order is microphone (and camera when required) permission, your endpoint creating the session, then connection. Forward `inputMode` to <ServerName python={"create_session(input_mode=...)"} node={"createSession(persona, { inputMode })"} /> so both sides agree from the start. When push-to-talk is requested, the browser starts the provider muted even if the grant says hands-free. It preserves SDK error codes in `PersonaError.code`, including FastAPI's `{ detail: { error } }` envelope. For a registered persona, use `<PersonaRoom persona="coach" />` or `client.connect({ persona: 'coach' })`.
 
 ## Language
 
 Pass `language` to hold the whole call in one language, for example the one your user chose:
+
+<ServerCode>
+<InPython>
 
 ```python
 persona = build_persona(
@@ -144,58 +253,97 @@ persona = build_persona(
 )
 ```
 
+</InPython>
+<InNode>
+
+```ts title="Backend"
+import { buildPersona } from '@ixylor/persona-server';
+
+export const persona = buildPersona({
+  prompt: 'You are a calm sales coach.',
+  greeting: 'Hi! What would you like to practise?',
+  language: 'es',
+  anam: { avatarId: 'your-avatar', voiceId: 'your-voice' },
+});
+```
+
+</InNode>
+</ServerCode>
+
 The LLM is told to speak Spanish in every reply, the greeting is translated, and the provider listens for Spanish. Choose a voice that speaks it. For your own wording, the greeting's rules and custom brains, see [Language](/docs/personas#language).
 
 ## Camera
 
-Set `camera` on the persona: `"off"` (default), `"optional"` or `"required"`. Camera input works only with Tavus and perception: use runtime `TavusSettings(perception="raven-1")` or `"raven-2"`, or an explicit `pal_id` whose PAL has a perception layer. Pre-flight reads an explicit PAL and rejects one without perception with `tavus_pal_camera_unavailable` (`check="none"` skips that lookup).
+Set `camera` on the persona: `"off"` (default), `"optional"` or `"required"`. Camera input works only with Tavus and perception: use runtime <ServerName python={"TavusSettings(perception=\"raven-1\")"} node={"{ perception: \"raven-1\" }"} /> or `"raven-2"`, or an explicit <ServerName python={"pal_id"} node={"palId"} /> whose PAL has a perception layer. Pre-flight reads an explicit PAL and rejects one without perception with `tavus_pal_camera_unavailable` (`check="none"` skips that lookup).
 
 - `"optional"`: Tavus attempts receive the camera if the user turns it on. Anam attempts in the same order run without video.
 - `"required"`: every provider in the order must accept the camera. An order containing Anam raises `PersonaConfigError` with `field="camera"`.
-- `camera_to_provider=True` is a deprecated alias for `"optional"` and cannot be combined with `camera="off"`.
+- <ServerName python={"camera_to_provider=True"} node={"cameraToProvider: true"} /> is a deprecated alias for `"optional"` and cannot be combined with `camera="off"`.
 
-`persona.camera` reports the configured preference. `persona.effective_camera` accounts for the resolved provider order. Use `ValidationReport.camera` or the grant's `client_config.camera` for the policy after pre-flight, when an unreachable Tavus fallback may have been removed. Tell your frontend before it starts a session, so it can pass `camera="required"` to `PersonaRoom` or `connect`.
+<InPython>
+
+`persona.camera` reports the configured preference. `persona.effective_camera` accounts for the resolved provider order.
+
+</InPython>
+<InNode>
+
+`persona.input.camera` reports the configured preference.
+
+</InNode>
+
+Use `ValidationReport.camera` or the grant's `client_config.camera` for the policy after pre-flight, when an unreachable Tavus fallback may have been removed. Tell your frontend before it starts a session, so it can pass `camera="required"` to `PersonaRoom` or `connect`.
 
 ## Hosted provider resources
 
-Use `brain="provider"` or inherit `PersonaServer(brain_mode="provider", ...)` for provider-owned LLMs and PALs. Provider-hosted deployments need no `setup` and no public brain URL.
+Use `brain="provider"` or inherit <ServerName python={"PersonaServer(brain_mode=\"provider\", ...)"} node={"new PersonaServer({ brainMode: \"provider\", ... })"} /> for provider-owned LLMs and PALs. Provider-hosted deployments need no `setup` and no public brain URL.
 
-- An Anam `llm_id` with avatar and voice IDs is an ephemeral persona. It receives the persona `prompt`, or `AnamSettings.prompt_override` when set.
-- An Anam `persona_id` uses the saved persona's prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it. Avatar and voice can be overridden per session, and the prompt only with `prompt_override`. After failover to a saved Anam persona, its saved greeting is suppressed.
-- A Tavus `pal_id` supplies the system prompt and LLM. The conversation receives only the SDK's ownership marker as context, and the instruction to speak the persona's `language` when one is set.
+- An Anam <ServerName python={"llm_id"} node={"llmId"} /> with avatar and voice IDs is an ephemeral persona. It receives the persona `prompt`, or <ServerName python={"AnamSettings.prompt_override"} node={"anam.promptOverride"} /> when set.
+- An Anam <ServerName python={"persona_id"} node={"personaId"} /> uses the saved persona's prompt, avatar, voice, LLM and greeting. The persona `prompt` is never sent to it. Avatar and voice can be overridden per session, and the prompt only with <ServerName python={"prompt_override"} node={"promptOverride"} />. After failover to a saved Anam persona, its saved greeting is suppressed.
+- A Tavus <ServerName python={"pal_id"} node={"palId"} /> supplies the system prompt and LLM. The conversation receives only the SDK's ownership marker as context, and the instruction to speak the persona's `language` when one is set.
 
-Provider-mode pre-flight checks existence only for those LLM, saved persona and PAL IDs, and never modifies them. It skips SDK brain validation when every provider uses hosted mode. Override `brain` in `AnamSettings` or `TavusSettings` for mixed failover. Set `AnamSettings.prompt_override` to keep SDK instructions private when hosted Anam uses an ephemeral persona. Without the override, the SDK sends the same `prompt` to Anam and warns at startup for registered mixed personas. Each grant's `client_config.brain_mode` (`"sdk"` or `"provider"`) tells the browser who answers on that attempt. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone, so the avatar may reply during a pause. [Push to talk](/docs/push-to-talk#provider-hosted-llms) · [Provider setup](/docs/provider-setup)
+Provider-mode pre-flight checks existence only for those LLM, saved persona and PAL IDs, and never modifies them. It skips SDK brain validation when every provider uses hosted mode. Override `brain` on the Anam or Tavus settings for mixed failover. Set <ServerName python={"AnamSettings.prompt_override"} node={"anam.promptOverride"} /> to keep SDK instructions private when hosted Anam uses an ephemeral persona. Without the override, the SDK sends the same `prompt` to Anam and warns at startup for registered mixed personas. Each grant's `client_config.brain_mode` (`"sdk"` or `"provider"`) tells the browser who answers on that attempt. With a provider-hosted LLM, push to talk only mutes and unmutes the microphone, so the avatar may reply during a pause. [Push to talk](/docs/push-to-talk#provider-hosted-llms) · [Provider setup](/docs/provider-setup)
 
 ## API reference
 
 ### build_persona
 
-All arguments are keyword-only. `build_persona` returns a validated `Persona` and raises `PersonaConfigError` for invalid fields or combinations.
+<InPython>
+
+Pass keyword arguments.
+
+</InPython>
+<InNode>
+
+Pass an options object.
+
+</InNode>
+
+<ServerName python={"build_persona"} node={"buildPersona"} /> returns a validated `Persona` and raises `PersonaConfigError` for invalid fields or combinations.
 
 | Parameter              | Type and allowed values                                                                                                                                                                                           | Default                                                | Example                                                             |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------- |
-| `prompt`               | `str \| None`, system prompt for the SDK brain or an ephemeral Anam LLM. Never sent to a saved Anam persona or hosted Tavus PAL. Built-in model adapters require it; a custom `brain` function may leave it empty | `None`                                                 | `"Coach sales calls."`                                              |
-| `brain`                | `sdk`, `provider` or `None`                                                                                                                                                                                       | `None` (inherit server default `sdk`)                  | `"provider"`                                                        |
-| `greeting`             | `str \| None`, opening line                                                                                                                                                                                       | `None` (silent)                                        | `"Hi!"`                                                             |
-| `language`             | `str \| None`, language of the whole call as a code. See [Language](/docs/personas#language)                                                                                                                      | `None` (nothing is added)                              | `"es"`                                                              |
-| `language_instruction` | `str \| None`, replaces the text added to the prompt for `language`; `""` adds nothing and keeps the greeting as written                                                                                          | `None` (the SDK's text)                                | `"Speak informal Mexican Spanish."`                                 |
-| `providers`            | `Sequence[ProviderName] \| None`, unique `anam` and `tavus` names with settings, primary first                                                                                                                    | `None` (inherit server order)                          | `["anam", "tavus"]`                                                 |
-| `anam`                 | `AnamSettings \| None`                                                                                                                                                                                            | `None`                                                 | `AnamSettings(avatar_id="avatar", voice_id="voice", language="en")` |
-| `tavus`                | `TavusSettings \| None`                                                                                                                                                                                           | `None`                                                 | `TavusSettings(face_id="r123")`                                     |
-| `max_session_seconds`  | `int`, 30–3600 seconds for the whole call                                                                                                                                                                         | `900`                                                  | `300`                                                               |
-| `input_mode`           | `hands_free` or `push_to_talk`                                                                                                                                                                                    | `hands_free`                                           | `push_to_talk`                                                      |
-| `camera`               | `off`, `optional`, `required` or `None`. Needs Tavus perception; `required` needs every provider in the order to accept the camera                                                                                | `None` (derived from `camera_to_provider`, else `off`) | `"required"` with `providers=["tavus"]`                             |
-| `camera_to_provider`   | `bool`, deprecated alias: `True` means `camera="optional"`                                                                                                                                                        | `False`                                                | `True`                                                              |
-| `perception_to_brain`  | `bool`, include current-turn Tavus perception                                                                                                                                                                     | `False`                                                | `True`                                                              |
-| `name`                 | `str \| None`, lowercase letters, digits and hyphens                                                                                                                                                              | `None` (generate a name)                               | `"sales-coach"`                                                     |
+| `prompt`               | Optional string, system prompt for the SDK brain or an ephemeral Anam LLM. Never sent to a saved Anam persona or hosted Tavus PAL. Built-in model adapters require it; a custom `brain` function may leave it empty | <ServerName python={"None"} node={"null"} />                                                 | `"Coach sales calls."`                                              |
+| `brain`                | `sdk`, `provider` or <ServerName python={"None"} node={"null"} />                                                                                                                                                                                       | <ServerName python={"None"} node={"null"} /> (inherit server default `sdk`)                  | `"provider"`                                                        |
+| `greeting`             | Optional string, opening line                                                                                                                                                                                       | <ServerName python={"None"} node={"null"} /> (silent)                                        | `"Hi!"`                                                             |
+| `language`             | Optional string, language of the whole call as a code. See [Language](/docs/personas#language)                                                                                                                      | <ServerName python={"None"} node={"null"} /> (nothing is added)                              | `"es"`                                                              |
+| <ServerName python={"language_instruction"} node={"languageInstruction"} /> | Optional string, replaces the text added to the prompt for `language`; `""` adds nothing and keeps the greeting as written                                                                                          | <ServerName python={"None"} node={"null"} /> (the SDK's text)                                | `"Speak informal Mexican Spanish."`                                 |
+| `providers`            | Optional list of provider names, unique `anam` and `tavus` names with settings, primary first                                                                                                                    | <ServerName python={"None"} node={"null"} /> (inherit server order)                          | `["anam", "tavus"]`                                                 |
+| `anam`                 | Optional `AnamSettings`                                                                                                                                                                                            | <ServerName python={"None"} node={"null"} />                                                 | <ServerName python={"AnamSettings(avatar_id=\"avatar\", voice_id=\"voice\", language=\"en\")"} node={"{ avatarId: \"avatar\", voiceId: \"voice\", language: \"en\" }"} /> |
+| `tavus`                | Optional `TavusSettings`                                                                                                                                                                                           | <ServerName python={"None"} node={"null"} />                                                 | <ServerName python={"TavusSettings(face_id=\"r123\")"} node={"{ faceId: \"r123\" }"} />                                     |
+| <ServerName python={"max_session_seconds"} node={"maxSessionSeconds"} />  | <ServerName python={"int"} node={"number"} />, 30–3600 seconds for the whole call                                                                                                                                                                         | `900`                                                  | `300`                                                               |
+| <ServerName python={"input_mode"} node={"inputMode"} />           | `hands_free` or `push_to_talk`                                                                                                                                                                                    | `hands_free`                                           | `push_to_talk`                                                      |
+| `camera`               | `off`, `optional`, `required` or <ServerName python={"None"} node={"null"} />. Needs Tavus perception; `required` needs every provider in the order to accept the camera                                                                                | <ServerName python={"None"} node={"null"} /> (derived from <ServerName python={"camera_to_provider"} node={"cameraToProvider"} />, else `off`) | `"required"` with `providers=["tavus"]`                             |
+| <ServerName python={"camera_to_provider"} node={"cameraToProvider"} />   | <ServerName python={"bool"} node={"boolean"} />, deprecated alias: <ServerName python={"True"} node={"true"} /> means `camera="optional"`                                                                                                                                                        | <ServerName python={"False"} node={"false"} />                                                | <ServerName python={"True"} node={"true"} />                                                              |
+| <ServerName python={"perception_to_brain"} node={"perceptionToBrain"} />  | <ServerName python={"bool"} node={"boolean"} />, include current-turn Tavus perception                                                                                                                                                                     | <ServerName python={"False"} node={"false"} />                                                | <ServerName python={"True"} node={"true"} />                                                              |
+| `name`                 | Optional string, lowercase letters, digits and hyphens                                                                                                                                                              | <ServerName python={"None"} node={"null"} /> (generate a name)                               | `"sales-coach"`                                                     |
 
-`AnamSettings` accepts `avatar_id`, `voice_id`, `llm_id`, `persona_id`, `brain`, `prompt_override` (provider mode only), `avatar_model`, `director_notes`, `language`, `voice_source`, `voice_detection` and `data_retention`. Avatar and voice are required for an ephemeral persona. `TavusSettings` requires `face_id`. It accepts `pal_id`, `tts` (`TavusVoice`), `perception` (`off`, `raven-1`, `raven-2`), and `turn_taking_patience` (`low`, `medium`, `high`). `TavusVoice` takes `engine` (`cartesia` or `elevenlabs`), `external_voice_id`, and optional `model` and `api_key_env`. Both settings constructors accept a per-provider `brain` override. Invalid settings raise `PersonaConfigError`. Tavus PAL runtime variants require omitting `pal_id`. Legacy [persona files](/docs/personas#tavus) with an explicit PAL load with a warning and ignore these runtime overrides. The [package README on PyPI](https://pypi.org/project/ixylor-persona/) has the complete Python API reference.
+`AnamSettings` accepts <ServerName python={"avatar_id"} node={"avatarId"} />, <ServerName python={"voice_id"} node={"voiceId"} />, <ServerName python={"llm_id"} node={"llmId"} />, <ServerName python={"persona_id"} node={"personaId"} />, `brain`, <ServerName python={"prompt_override"} node={"promptOverride"} /> (provider mode only), <ServerName python={"avatar_model"} node={"avatarModel"} />, <ServerName python={"director_notes"} node={"directorNotes"} />, `language`, <ServerName python={"voice_source"} node={"voiceSource"} />, <ServerName python={"voice_detection"} node={"voiceDetection"} /> and <ServerName python={"data_retention"} node={"dataRetention"} />. Avatar and voice are required for an ephemeral persona. `TavusSettings` requires <ServerName python={"face_id"} node={"faceId"} />. It accepts <ServerName python={"pal_id"} node={"palId"} />, `tts` (`TavusVoice`), `perception` (`off`, `raven-1`, `raven-2`), and <ServerName python={"turn_taking_patience"} node={"turnTakingPatience"} /> (`low`, `medium`, `high`). `TavusVoice` takes `engine` (`cartesia` or `elevenlabs`), <ServerName python={"external_voice_id"} node={"externalVoiceId"} />, and optional `model` and <ServerName python={"api_key_env"} node={"apiKeyEnv"} />. Both provider settings accept a per-provider `brain` override. Invalid settings raise `PersonaConfigError`. Tavus PAL runtime variants require omitting <ServerName python={"pal_id"} node={"palId"} />. Legacy [persona files](/docs/personas#tavus) with an explicit PAL load with a warning and ignore these runtime overrides. See the package reference for [Python](https://pypi.org/project/ixylor-persona/) or [Node.js](https://www.npmjs.com/package/@ixylor/persona-server).
 
 ### create_session and validate_persona
 
-- `await server.create_session(persona, *, metadata=None, user_id=None, input_mode=None, check="ids")` checks capacity and the per-user limit, runs pre-flight, and starts the provider. Pass a trusted `user_id` from application authentication. Metadata accepts up to 8 KiB of UTF-8 JSON. `input_mode` overrides the persona's initial mode.
-- `await server.validate_persona(persona, check="ids")` runs the same checks without a session reservation or billable provider start. It returns a `ValidationReport` with `ok`, `check`, eligible `providers`, any fallback outage `warnings`, `primary_llm` for an SDK LLM chain, and the effective `camera` requirement. A save form can call it before persisting a persona.
-- `SessionGrant.model_dump(mode="json")` returns the session ID, client token, persona name, current provider and attempt, remaining order, deadline, browser credentials, and client settings, including `camera` and `brain_mode`. Keep the grant in browser memory as a session capability.
+- <ServerName python={"await server.create_session(persona, *, metadata=None, user_id=None, input_mode=None, check=\"ids\")"} node={"await server.createSession(persona, { metadata, userId, inputMode, check: \"ids\" })"} /> checks capacity and the per-user limit, runs pre-flight, and starts the provider. Pass a trusted <ServerName python={"user_id"} node={"userId"} /> from application authentication. Metadata accepts up to 8 KiB of UTF-8 JSON. <ServerName python={"input_mode"} node={"inputMode"} /> overrides the persona's initial mode.
+- <ServerName python={"await server.validate_persona(persona, check=\"ids\")"} node={"await server.validatePersona(persona, \"ids\")"} /> runs the same checks without a session reservation or billable provider start. It returns a `ValidationReport` with `ok`, `check`, eligible `providers`, any fallback outage `warnings`, <ServerName python={"primary_llm"} node={"primaryLlm"} /> for an SDK LLM chain, and the effective `camera` requirement. A save form can call it before persisting a persona.
+- <ServerName python={"SessionGrant.model_dump(mode=\"json\")"} node={"grant.toJSON()"} /> returns the session ID, client token, persona name, current provider and attempt, remaining order, deadline, browser credentials, and client settings, including `camera` and `brain_mode`. Keep the grant in browser memory as a session capability.
 
 | Check    | Behavior                                                                                                                                                                                                                     |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -207,7 +355,7 @@ Provider checks run concurrently with an eight-second request deadline by defaul
 
 ### Errors
 
-`SessionStartError` exposes `code`, `provider`, `field`, and `http_status`. `to_dict()` returns the SDK body with `error` (the stable code), `message` and available context. `PersonaConfigError` is a subtype.
+`SessionStartError` exposes `code`, `provider`, `field`, and <ServerName python={"http_status"} node={"httpStatus"} />. <ServerName python={"to_dict()"} node={"toJSON()"} /> returns the SDK body with `error` (the stable code), `message` and available context. `PersonaConfigError` is a subtype.
 
 | HTTP | Code                                                                                            | Meaning                                                                                                                                                                    |
 | ---- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

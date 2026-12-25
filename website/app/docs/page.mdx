@@ -11,27 +11,43 @@ Ixylor Persona runs real-time conversations with talking avatars on **Anam** and
 **your own LLM or the provider's LLM** writing each reply. If one provider fails, the conversation moves to the next one in
 the same room, and the transcript, input mode and devices come along.
 
+The backend comes in Python (FastAPI) and Node.js. Both use the same routes and browser packages. Choose Python if you need several servers with Redis. Node.js runs as one process for now.
+
 ![Two people on a video call](/illustrations/video-call.svg)
 
 ## What you install
 
-| Package                 | Where it runs | What it does                                                       |
-| ----------------------- | ------------- | ------------------------------------------------------------------ |
-| `ixylor-persona`        | Your server   | FastAPI routes, provider sessions, the brain endpoint, cost safety |
-| `@ixylor/persona`       | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
-| `@ixylor/persona-react` | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
+| Package                  | Where it runs | What it does                                                       |
+| ------------------------ | ------------- | ------------------------------------------------------------------ |
+| `ixylor-persona`         | Your server   | FastAPI routes, provider sessions, the brain endpoint, cost safety |
+| `@ixylor/persona-server` | Your server   | The same server for Node.js: Express, Fastify, Next.js and others  |
+| `@ixylor/persona`        | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
+| `@ixylor/persona-react`  | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
 
 The backend and the frontend are installed separately, each in its own project.
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · Python server (FastAPI)"
 pip install ixylor-persona
 ```
 
+</InPython>
+<InNode>
+
+```sh title="Backend · Node.js server"
+npm install @ixylor/persona-server
+```
+
+</InNode>
+</ServerCode>
+
 ```sh title="Frontend · browser app (React)"
 npm install @ixylor/persona @ixylor/persona-react
 ```
 
-Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI, Claude or Gemini for you, add the matching backend extra, such as `pip install 'ixylor-persona[azure]'`. See [Built-in LLMs and fallback](/docs/llm-fallback).
+Without React, install only `@ixylor/persona`. To let the SDK call Azure OpenAI, Claude or Gemini for you, install the matching backend package, such as <ServerName python={"pip install 'ixylor-persona[azure]'"} node={"npm install openai"} />. See [Built-in LLMs and fallback](/docs/llm-fallback).
 
 <Callout kind="cost">
   Provider sessions are billed by the minute. Every session the SDK starts has a hard length cap and

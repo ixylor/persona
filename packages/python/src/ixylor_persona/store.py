@@ -43,9 +43,9 @@ class _TavusPalStore(Protocol):  # noqa: PYI046 - checked by PersonaServer
 class InMemoryStore:
     """Process-local store with lazy TTL cleanup and up to 500 turns per session.
 
-    Single process, single worker only: each worker would have its own sessions, budget and
-    watchdog. A custom store adds persistence, not multi-worker support: the budget lock,
-    brain runs and push-to-talk commits stay process-local, so run exactly one worker.
+    For one server process. Several need :class:`ixylor_persona.redis.RedisStore`: a store of your
+    own that only shares records leaves the limits, running replies and push-to-talk turns in each
+    process.
     """
 
     def __init__(

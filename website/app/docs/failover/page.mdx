@@ -36,7 +36,7 @@ See [Cost safety](/docs/cost-safety#limits-and-cleanup) for how long the server 
 
 ## Choosing and ordering providers
 
-The server default is Anam, then Tavus, filtered to providers configured with an API key or an injected adapter. Set `provider_order=["tavus", "anam"]` on `PersonaServer`, or set `PERSONA_PROVIDER_ORDER=tavus,anam` when using `PersonaServer.from_env`, to try Tavus first. An explicit constructor argument takes precedence over the environment variable. The setup CLI also reads `PERSONA_PROVIDER_ORDER`.
+The server default is Anam, then Tavus, filtered to providers configured with an API key or an injected adapter. Set <ServerName python={"provider_order=[\"tavus\", \"anam\"]"} node={"providerOrder: [\"tavus\", \"anam\"]"} /> on `PersonaServer`, or set `PERSONA_PROVIDER_ORDER=tavus,anam` when using <ServerName python={"PersonaServer.from_env"} node={"PersonaServer.fromEnv"} />, to try Tavus first. An explicit constructor argument takes precedence over the environment variable. The setup CLI also reads `PERSONA_PROVIDER_ORDER`.
 
 A persona that omits `failover.order` inherits the server order and keeps only providers with a corresponding `providers` block. Registration fails if no providers remain. An explicit `failover.order` overrides the server default for that persona. Every provider in the override must have a persona block and be configured on the server.
 

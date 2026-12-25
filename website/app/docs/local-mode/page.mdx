@@ -9,13 +9,30 @@ export const metadata = {
 
 Local mode runs your server, your brain function and the React room on your computer. A text box takes the place of the avatar: what you type is what the user says. You need no provider account, tunnel or keys, and nothing is billed.
 
-Everything else is the real SDK: sessions, push to talk, interruptions, limits, `on_transcript` and `on_session_event` behave as they do in a real call.
+Everything else is the real SDK: sessions, push to talk, interruptions, limits, <ServerName python={"on_transcript"} node={"onTranscript"} /> and <ServerName python={"on_session_event"} node={"onSessionEvent"} /> behave as they do in a real call.
 
 ## 1. The server
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · install"
 pip install ixylor-persona uvicorn
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Backend · install"
+npm install @ixylor/persona-server express
+npm install --save-dev tsx @types/express
+```
+
+</InNode>
+</ServerCode>
+
+<ServerCode>
+<InPython>
 
 ```python title="app.py · backend"
 from collections.abc import AsyncIterator
@@ -56,9 +73,72 @@ async def start():
     return grant.model_dump(mode="json")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import express from 'express';
+import { buildPersona, type BrainContext, type TranscriptTurn } from '@ixylor/persona-server';
+import { localPersonaServer } from '@ixylor/persona-server/local';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+
+async function* brain(ctx: BrainContext) {
+  yield `You said: ${ctx.messages.at(-1)?.content}`;
+}
+
+function onTranscript(sessionId: string, turn: TranscriptTurn) {
+  console.log(turn.role, turn.text); // your app decides what to keep
+}
+
+export const server = localPersonaServer({ brain, onTranscript });
+export const app = express();
+app.use((request, response, next) => {
+  response.set({
+    'Access-Control-Allow-Origin': 'http://localhost:5173',
+    'Access-Control-Allow-Methods': 'GET, POST',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  });
+  if (request.method === 'OPTIONS') response.sendStatus(204);
+  else next();
+});
+app.use(toNodeHandler(server));
+
+app.post('/api/avatar/start', async (_request, response) => {
+  const persona = buildPersona({
+    prompt: 'Keep replies short and friendly.',
+    providers: ['anam'],
+    anam: { avatarId: 'any', voiceId: 'any' },
+  });
+  response.json(await server.createSession(persona));
+});
+```
+
+</InNode>
+</ServerCode>
+
+<ServerCode>
+<InPython>
+
 ```sh title="Backend · run"
 uvicorn app:app --port 8000
 ```
+
+</InPython>
+<InNode>
+
+```ts title="main.ts · backend"
+import { app, server } from './app';
+
+await server.start();
+app.listen(8000);
+```
+
+```sh title="Backend · run"
+npx tsx main.ts
+```
+
+</InNode>
+</ServerCode>
 
 ## 2. The page
 
@@ -96,15 +176,29 @@ npm run dev
 
 Open `http://localhost:5173`, select **Start** and allow the microphone. The room still asks for one, as it does before a real call, but nothing listens to it. Type a sentence and press Enter. With push to talk, type first, then hold the talk button.
 
-Local mode also has [idle detection](/docs/cost-safety#end-quiet-calls) and [`say`](/docs/browser-client#have-the-avatar-say-something). Pass `idle=IdleSettings(after_seconds=10, end_after_seconds=10)` to `build_persona` and stop typing to see both events within half a minute.
+Local mode also has [idle detection](/docs/cost-safety#end-quiet-calls) and [`say`](/docs/browser-client#have-the-avatar-say-something). Pass <ServerName python={"idle=IdleSettings(after_seconds=10, end_after_seconds=10)"} node={"idle: { afterSeconds: 10, endAfterSeconds: 10 }"} /> to <ServerName python={"build_persona"} node={"buildPersona"} /> and stop typing to see both events within half a minute.
 
 ## Test your server without keys
 
 Local mode also runs in automated tests. `POST /persona/local/say` takes `call`, the `session_token` from the start response, and `text`, what the user says. The answer is the reply as a stream. For a Tavus-only persona, `call` is the `conversation_id`.
 
+<ServerCode>
+<InPython>
+
 ```sh title="Backend · install"
 pip install pytest httpx
 ```
+
+</InPython>
+<InNode>
+
+Nothing more to install: Node.js has a test runner.
+
+</InNode>
+</ServerCode>
+
+<ServerCode>
+<InPython>
 
 ```python title="test_app.py · backend"
 from app import app
@@ -123,13 +217,54 @@ def test_the_avatar_answers():
         assert "You said: Hello" in reply.text
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.test.ts · backend"
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { app, server } from './app';
+
+test('the avatar answers', async () => {
+  await server.start();
+  // Local mode answers only this computer.
+  const http = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => http.once('listening', resolve));
+  const url = `http://localhost:${(http.address() as AddressInfo).port}`;
+  try {
+    const started = await fetch(`${url}/api/avatar/start`, { method: 'POST' });
+    const grant = (await started.json()) as { credentials: { session_token: string } };
+    const reply = await fetch(`${url}/persona/local/say`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ call: grant.credentials.session_token, text: 'Hello' }),
+    });
+    assert.match(await reply.text(), /You said: Hello/);
+  } finally {
+    await server.stop();
+    http.close();
+  }
+});
+```
+
+```sh title="Backend · run the test"
+npx tsx --test app.test.ts
+```
+
+</InNode>
+</ServerCode>
+
 ## Move to a real avatar
 
-Replace `local_persona_server(...)` with `PersonaServer.from_env(...)`, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as `user_id`, as the [security page](/docs/security#authorise-paid-work) shows.
+Replace <ServerName python={"local_persona_server(...)"} node={"localPersonaServer({ ... })"} /> with <ServerName python={"PersonaServer.from_env(...)"} node={"PersonaServer.fromEnv({ ... })"} />, remove `clientOptions` from `PersonaProvider`, then follow the [quick start](/docs/quick-start) for keys and setup. Your brain and callbacks stay the same. The start endpoint above lets anyone start a call. That is harmless here, but with real keys every call costs money: check the signed-in user first and pass their ID as <ServerName python={"user_id"} node={"userId"} />, as the [security page](/docs/security#authorise-paid-work) shows.
 
 ### Keep both in one app
 
 Choose the server when the process starts, for example from an environment variable of your own:
+
+<ServerCode>
+<InPython>
 
 ```python title="Backend · choose the mode"
 if os.environ.get("AVATAR_MODE") == "real":
@@ -138,6 +273,24 @@ if os.environ.get("AVATAR_MODE") == "real":
 else:
     server = local_persona_server(brain, authorize=disable_sdk_start)
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend · choose the mode"
+import { PersonaServer } from '@ixylor/persona-server';
+import { localPersonaServer } from '@ixylor/persona-server/local';
+import { brain } from './brain';
+
+const options = { brain, authorize: () => null };
+export const server =
+  process.env.AVATAR_MODE === 'real'
+    ? PersonaServer.fromEnv(options) // provider keys in the environment
+    : localPersonaServer(options);
+```
+
+</InNode>
+</ServerCode>
 
 Load the file with your provider keys only in real mode, because the local server refuses to start next to them. Tell the browser which mode it is, and pass `clientOptions` only in local mode.
 
@@ -148,6 +301,6 @@ Local mode uses the same heartbeat, rejoin and time limit as a call with an avat
 ## Limits
 
 - No video, sound, speech recognition or spoken greeting. Test those with a real provider.
-- `local_persona_server` refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
+- <ServerName python={"local_persona_server"} node={"localPersonaServer"} /> refuses to start while `ANAM_API_KEY` or `TAVUS_API_KEY` is set.
 - The route that carries your typed text, `POST /persona/local/say`, answers only requests made from the same computer to `localhost`, and refuses requests that a proxy forwards for someone else. Some proxies do not say that they forward, so do not deploy a local mode server or expose it through a tunnel.
 - If your brain calls a paid LLM, that LLM still bills you.

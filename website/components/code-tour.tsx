@@ -5,6 +5,7 @@ import { snippets } from '@/lib/snippets';
 const files = [
   { id: 'server', label: 'app.py', side: 'backend', lang: 'python', code: snippets.server },
   { id: 'persona', label: 'persona.py', side: 'backend', lang: 'python', code: snippets.persona },
+  { id: 'node', label: 'app.ts', side: 'backend in Node.js', lang: 'ts', code: snippets.node },
   { id: 'react', label: 'Coach.tsx', side: 'frontend', lang: 'tsx', code: snippets.react },
   { id: 'setup', label: 'Terminal', side: 'backend', lang: 'sh', code: snippets.setup },
 ] as const;

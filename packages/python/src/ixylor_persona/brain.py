@@ -190,7 +190,7 @@ class _Generation:
         if self.done or self._cancel_requested:
             return
         self._cancel_requested = True
-        if self._complete:
+        if self._complete or self.failed:
             self.before_hold = True  # nothing left to cut off: let it be saved, then retire it
             return
         self.context.cancelled.set()
@@ -443,6 +443,10 @@ class BrainRuns:
             None,
         )
 
+    def sessions(self) -> list[str]:
+        """Return the sessions that have a reply under way."""
+        return list(self._active)
+
     def answering(self, sid: str) -> bool:
         """True while the brain is working on an answer for this session."""
         return any(g.task is not None and not g.done for g in self._active.get(sid, []))
@@ -680,6 +684,21 @@ def _brain_history(
             continue
         messages.append({"role": turn.role, "content": turn.text})
     return messages
+
+
+def _request_session(body: bytes) -> str | None:
+    """Return the session a provider request is for, or ``None`` when it does not name one."""
+    try:
+        messages = json.loads(body)["messages"]
+        found = {
+            sid
+            for message in messages
+            if message.get("role") == "system" and isinstance(message.get("content"), str)
+            for sid, _ in find_all_markers(message["content"])
+        }
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None  # refused by the route itself
+    return found.pop() if len(found) == 1 else None
 
 
 async def handle_brain(

@@ -1,63 +1,66 @@
 export const metadata = {
   title: 'PersonaServer',
-  description: 'Configure the FastAPI integration, session storage and runtime personas.',
+  description: 'Configure the backend, session storage and runtime personas.',
 };
 
 # PersonaServer
 
 <SideBadge side="backend" />
 
-Mount `PersonaServer.router` in a FastAPI app and run `PersonaServer.lifespan` with the app. The server owns the persona registry, provider attempts and conversation state.
+The server owns the persona registry, provider attempts and conversation state. Follow the mounting steps below for your framework.
 
-The SDK start route cancels creation if the client disconnects. For a customer-owned route, watch ASGI disconnects after parsing the request body and cancel the creation task. [Runtime personas](/docs/runtime-personas#own-the-start-endpoint)
+The SDK start route cancels creation if the browser disconnects. For your own route, follow the [runtime persona example](/docs/runtime-personas#own-the-start-endpoint) to cancel pending creation.
 
 Use the constructor for deployment settings and build each persona in your application endpoint. [How configuration works](/docs/quick-start#how-configuration-works)
 
 ## Constructor options
 
-Use `build_persona` and `server.create_session` from your own endpoint. Use `tavus_pal_id` for
+Use <ServerName python={"build_persona"} node={"buildPersona"} /> and <ServerName python={"server.create_session"} node={"server.createSession"} /> from your own endpoint. Use <ServerName python={"tavus_pal_id"} node={"tavusPalId"} /> for
 the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 
 | Option                              | Type                                                                      | Default       | What it does                                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `personas`                          | Path or sequence of `Persona` or mappings                                 | Empty         | Static registry for the optional SDK start route.                                                                                              |
-| `persona_loader`                    | Async callable from `str` to `Persona`, mapping or `None`                 | `None`        | Resolve unregistered persona names on demand.                                                                                                  |
-| `brain`                             | Callable from `BrainContext` to `AsyncIterator[str]`                      | `None`        | Supply exactly one of `brain` and `brains`.                                                                                                    |
-| `brains`                            | Mapping of names to adapters or brain functions                           | `None`        | Build a shared [fallback chain](/docs/brain#built-in-llms-and-fallback).                                                                       |
-| `brain_order`                       | Sequence of names                                                         | `None`        | Try configured built-ins in Azure, Anthropic, Google order, then custom names in insertion order.                                              |
-| `brain_options`                     | Mapping                                                                   | `None`        | Pass options to `FallbackBrain`.                                                                                                               |
-| `brain_first_token_timeout_seconds` | Positive float                                                            | `None`        | Limit time to the first non-empty reply chunk.                                                                                                 |
-| `brain_idle_timeout_seconds`        | Positive float                                                            | `None`        | Limit time between subsequent chunks.                                                                                                          |
-| `brain_mode`                        | `sdk` or `provider`                                                       | `sdk`         | Default for personas. Override per persona or provider.                                                                                        |
-| `public_base_url`                   | `str` or `None`                                                           | `None`        | Public HTTPS origin for the SDK brain and optional Tavus callbacks. Required in SDK brain mode.                                                |
-| `anam_api_key`                      | `str` or `None`                                                           | `None`        | Authenticate server calls to Anam.                                                                                                             |
-| `tavus_api_key`                     | `str` or `None`                                                           | `None`        | Authenticate server calls to Tavus.                                                                                                            |
-| `brain_secret`                      | `str` or `None`                                                           | `None`        | Non-blank bearer secret, required for the SDK brain.                                                                                           |
-| `tavus_callback_secret`             | `str`                                                                     | `""`          | Verify Tavus webhooks. Required for SDK-brain attempts with the built-in Tavus adapter. Optional in hosted-only mode. Maximum 256 UTF-8 bytes. |
-| `anam_llm_id`                       | `str` or `None`                                                           | `None`        | Use the Anam custom LLM ID from setup. Required for Anam attempts that use the SDK brain.                                                      |
-| `anam_api_key_id`                   | `str` or `None`                                                           | `None`        | Narrow Anam session listings to one key ID.                                                                                                    |
-| `store`                             | `SessionStore` or `None`                                                  | `None`        | Store session records and history. The server creates an `InMemoryStore` by default.                                                           |
-| `on_transcript`                     | Async callable taking `str, TranscriptTurn`                               | `None`        | Receive every user turn and every complete brain answer. [Save conversations](/docs/saving-conversations)                                      |
-| `on_session_event`                  | Async callable taking `str` or `None`, and `SessionEvent`                 | `None`        | Receive lifecycle notifications.                                                                                                               |
-| `authorize`                         | Async callable from FastAPI `Request` to `Mapping[str, object]` or `None` | `None`        | Control session creation and expose the result through `ctx.auth`.                                                                             |
-| `prefix`                            | `str`                                                                     | `"/persona"`  | Build provider callback URLs. Mount the router with the same prefix.                                                                           |
-| `http_client`                       | `httpx.AsyncClient` or `None`                                             | `None`        | Supply the HTTP client used by the built-in adapters. The caller owns an injected client.                                                      |
-| `adapters`                          | `dict[ProviderName, ProviderAdapter]` or `None`                           | `None`        | Replace the built-in adapter map, for example in tests.                                                                                        |
-| `brain_keepalive_seconds`           | `float`                                                                   | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                                                                        |
-| `heartbeat_timeout_seconds`         | Positive float                                                            | `30`          | Maximum heartbeat age before the watchdog requests a provider stop.                                                                            |
-| `reconnect_seconds`                 | Nonnegative float                                                         | `60`          | Time to hold a session for a browser that can rejoin. Set 0 to end at the provider stop.                                                       |
-| `max_concurrent_sessions`           | `int`                                                                     | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                                                              |
-| `max_switches_per_session`          | `int`                                                                     | `3`           | Limit manual switches per session. Minimum 1.                                                                                                  |
-| `max_sessions_per_user`             | `int` or `None`                                                           | `None`        | Limit simultaneous sessions by `user_id` passed to `create_session` or returned from `authorize`. Minimum 1 when enabled.                      |
-| `dev_mode`                          | `bool`                                                                    | `False`       | Create Tavus test-mode conversations, which cannot connect.                                                                                    |
-| `log_json`                          | `bool`                                                                    | `False`       | Add JSON logging for SDK events.                                                                                                               |
-| `clock`                             | Callable returning `datetime`                                             | SDK UTC clock | Supply the clock used for server session timing.                                                                                               |
-| `tavus_pal_id`                      | `str` or `None`                                                           | `None`        | Deployment default PAL. `from_env` also reads `TAVUS_PAL_ID`.                                                                                  |
-| `preflight_timeout_seconds`         | `float`                                                                   | `8`           | Time limit for each provider pre-flight and the SDK brain probe.                                                                               |
+| <ServerName python={"persona_loader"} node={"personaLoader"} />                    | Async function that takes a name and returns a persona, object or <ServerName python={"None"} node={"null"} />                 | <ServerName python={"None"} node={"null"} />        | Resolve unregistered persona names on demand.                                                                                                  |
+| `brain`                             | Callable from `BrainContext` to <ServerName python={"AsyncIterator[str]"} node={"AsyncIterable<string>"} />                      | <ServerName python={"None"} node={"null"} />        | Supply exactly one of `brain` and `brains`.                                                                                                    |
+| `brains`                            | Mapping of names to adapters or brain functions                           | <ServerName python={"None"} node={"null"} />        | Build a shared [fallback chain](/docs/llm-fallback).                                                                                           |
+| <ServerName python={"brain_order"} node={"brainOrder"} />                       | Sequence of names                                                         | <ServerName python={"None"} node={"null"} />        | Try configured built-ins in Azure, Anthropic, Google order, then custom names in insertion order.                                              |
+| <ServerName python={"brain_options"} node={"brainOptions"} />                     | <ServerName python={"Mapping"} node={"FallbackOptions"} />                                                                   | <ServerName python={"None"} node={"null"} />        | Pass options to `FallbackBrain`.                                                                                                               |
+| <ServerName python={"brain_first_token_timeout_seconds"} node={"brainFirstTokenTimeoutSeconds"} /> | Positive float                                                            | <ServerName python={"None"} node={"null"} />        | Limit time to the first non-empty reply chunk.                                                                                                 |
+| <ServerName python={"brain_idle_timeout_seconds"} node={"brainIdleTimeoutSeconds"} />        | Positive float                                                            | <ServerName python={"None"} node={"null"} />        | Limit time between subsequent chunks.                                                                                                          |
+| <ServerName python={"brain_mode"} node={"brainMode"} />                        | `sdk` or `provider`                                                       | `sdk`         | Default for personas. Override per persona or provider.                                                                                        |
+| <ServerName python={"public_base_url"} node={"publicBaseUrl"} />                   | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Public HTTPS origin for the SDK brain and optional Tavus callbacks. Required in SDK brain mode.                                                |
+| <ServerName python={"anam_api_key"} node={"anamApiKey"} />                      | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Authenticate server calls to Anam.                                                                                                             |
+| <ServerName python={"tavus_api_key"} node={"tavusApiKey"} />                     | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Authenticate server calls to Tavus.                                                                                                            |
+| <ServerName python={"brain_secret"} node={"brainSecret"} />                      | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Non-blank bearer secret, required for the SDK brain.                                                                                           |
+| <ServerName python={"tavus_callback_secret"} node={"tavusCallbackSecret"} />             | <ServerName python={"str"} node={"string"} />                                                                     | `""`          | Verify Tavus webhooks. Required for SDK-brain attempts with the built-in Tavus adapter. Optional in hosted-only mode. Maximum 256 UTF-8 bytes. |
+| <ServerName python={"anam_llm_id"} node={"anamLlmId"} />                       | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Use the Anam custom LLM ID from setup. Required for Anam attempts that use the SDK brain.                                                      |
+| <ServerName python={"anam_api_key_id"} node={"anamApiKeyId"} />                   | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Narrow Anam session listings to one key ID.                                                                                                    |
+| `store`                             | `SessionStore` or <ServerName python={"None"} node={"null"} />                                                  | <ServerName python={"None"} node={"null"} />        | Store session records and history. The server creates an `InMemoryStore` by default.                                                           |
+| <ServerName python={"on_transcript"} node={"onTranscript"} />                     | Callback taking the session ID and `TranscriptTurn`                               | <ServerName python={"None"} node={"null"} />        | Receive every user turn and every complete brain answer. [Save conversations](/docs/saving-conversations)                                      |
+| <ServerName python={"on_session_event"} node={"onSessionEvent"} />                  | Callback taking <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />, and `SessionEvent`                 | <ServerName python={"None"} node={"null"} />        | Receive lifecycle notifications.                                                                                                               |
+| `authorize`                         | <ServerName python={"FastAPI Request"} node={"web Request and RequestInfo"} /> callback | <ServerName python={"None"} node={"null"} />        | Control session creation and expose the result through `ctx.auth`.                                                                             |
+| `prefix`                            | <ServerName python={"str"} node={"string"} />                                                                     | `"/persona"`  | Build provider callback URLs. Match the prefix used for provider setup.                                                                           |
+| <ServerName python={"http_client"} node={"fetch"} />                       | `httpx.AsyncClient` or <ServerName python={"None"} node={"null"} />                                             | <ServerName python={"None"} node={"null"} />        | Override how the built-in adapters make provider requests.                                                      |
+| `adapters`                          | <ServerName python={"dict[ProviderName, ProviderAdapter]"} node={"Partial<Record<ProviderName, ProviderAdapter>>"} /> or <ServerName python={"None"} node={"null"} />                           | <ServerName python={"None"} node={"null"} />        | Replace the built-in adapter map, for example in tests.                                                                                        |
+| <ServerName python={"brain_keepalive_seconds"} node={"brainKeepaliveSeconds"} />           | <ServerName python={"float"} node={"number"} />                                                                   | `10`          | Positive interval for SSE keepalive comments while waiting for a chunk.                                                                        |
+| <ServerName python={"heartbeat_timeout_seconds"} node={"heartbeatTimeoutSeconds"} />         | Positive float                                                            | `30`          | Maximum heartbeat age before the watchdog requests a provider stop.                                                                            |
+| <ServerName python={"reconnect_seconds"} node={"reconnectSeconds"} />                 | Nonnegative float                                                         | `60`          | Time to hold a session for a browser that can rejoin. Set 0 to end at the provider stop.                                                       |
+| <ServerName python={"max_concurrent_sessions"} node={"maxConcurrentSessions"} />           | <ServerName python={"int"} node={"number"} />                                                                     | `3`           | Budget for provider attempts that may still be billed. Minimum 1.                                                                              |
+| <ServerName python={"max_switches_per_session"} node={"maxSwitchesPerSession"} />          | <ServerName python={"int"} node={"number"} />                                                                     | `3`           | Limit manual switches per session. Minimum 1.                                                                                                  |
+| <ServerName python={"max_sessions_per_user"} node={"maxSessionsPerUser"} />             | <ServerName python={"int"} node={"number"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Limit simultaneous sessions by <ServerName python={"user_id"} node={"userId"} /> passed to <ServerName python={"create_session"} node={"createSession"} /> or by `user_id` returned from `authorize`. Minimum 1 when enabled.                      |
+| <ServerName python={"dev_mode"} node={"devMode"} />                          | <ServerName python={"bool"} node={"boolean"} />                                                                    | <ServerName python={"False"} node={"false"} />       | Create Tavus test-mode conversations, which cannot connect.                                                                                    |
+| <ServerName python={"log_json"} node={"logJson"} />                          | <ServerName python={"bool"} node={"boolean"} />                                                                    | <ServerName python={"False"} node={"false"} />       | Add JSON logging for SDK events.                                                                                                               |
+| `clock`                             | Callable returning <ServerName python={"datetime"} node={"Date"} />                                             | SDK UTC clock | Supply the clock used for server session timing.                                                                                               |
+| <ServerName python={"tavus_pal_id"} node={"tavusPalId"} />                      | <ServerName python={"str"} node={"string"} /> or <ServerName python={"None"} node={"null"} />                                                           | <ServerName python={"None"} node={"null"} />        | Deployment default PAL. <ServerName python={"from_env"} node={"fromEnv"} /> also reads `TAVUS_PAL_ID`.                                                                                  |
+| <ServerName python={"preflight_timeout_seconds"} node={"preflightTimeoutSeconds"} />         | <ServerName python={"float"} node={"number"} />                                                                   | `8`           | Time limit for each provider pre-flight and the SDK brain probe.                                                                               |
 
-## Environment and FastAPI mounting
+## Environment and mounting
 
-`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. `PERSONA_BRAIN_ORDER` is also honoured when the default is provider mode, for personas that use the SDK brain on one provider; without it a provider-mode server loads no model adapters. In provider-only deployments, the brain function, public URL and brain secret are optional. Hosted-only Tavus setups can omit the callback secret. Supply both a public URL and a callback secret to receive verified Tavus callbacks.
+<ServerName python={"PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)"} node={"PersonaServer.fromEnv({ personas, brain, ...options })"} /> reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/llm-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. `PERSONA_BRAIN_ORDER` is also honoured when the default is provider mode, for personas that use the SDK brain on one provider; without it a provider-mode server loads no model adapters. In provider-only deployments, the brain function, public URL and brain secret are optional. Hosted-only Tavus setups can omit the callback secret. Supply both a public URL and a callback secret to receive verified Tavus callbacks.
+
+<ServerCode>
+<InPython>
 
 ```python title="Mount the SDK on FastAPI" {2-3}
 server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)
@@ -65,7 +68,31 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import express from 'express';
+import { PersonaServer } from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { authorize } from './auth';
+import { brain } from './brain';
+
+const server = PersonaServer.fromEnv({ personas: './personas', brain, authorize });
+await server.start();
+
+const app = express();
+app.use(toNodeHandler(server));
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
 If your app already has a lifespan, enter the SDK lifespan inside it after your app's startup code.
+
+<ServerCode>
+<InPython>
 
 ```python title="Compose an existing lifespan"
 from contextlib import asynccontextmanager
@@ -83,25 +110,49 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
-`POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
+</InPython>
+<InNode>
 
-The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. An invalid request body on an SDK route returns a bounded `422 {"detail": {"error": "invalid_request", "message": ..., "field": ...}}` and never echoes the submitted values. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
+```ts title="Start and stop with your application"
+import { server } from './persona';
 
-`PersonaServer.from_env()` also reads `PERSONA_RECONNECT_SECONDS`. The wait uses the original session deadline and holds the call's place in the session limits. Calls from older browsers end at the first watchdog stop. End, page exit and `server.end_session()` skip the wait.
+// Start application resources here.
+await server.start();
+
+process.once('SIGTERM', async () => {
+  await server.stop(); // ends running calls
+  // Close application resources here.
+});
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+Call `await server.start()` before the first request and `await server.stop()` when the process ends. A stopped server cannot start again. With Fastify, `await app.register(personaPlugin(server))` does both.
+
+</InNode>
+
+`POST /sessions` returns `503 server_not_started` if the SDK has not started or its loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown cancels brain work and runs bounded provider cleanup.
+
+The SDK exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. An invalid request body on an SDK route returns a bounded `422 {"detail": {"error": "invalid_request", "message": ..., "field": ...}}` and never echoes the submitted values. Health returns `{"ok":true}` without session data or provider calls. Run one worker process. Python also supports [several servers with Redis](/docs/several-servers).
+
+<ServerName python={"PersonaServer.from_env()"} node={"PersonaServer.fromEnv()"} /> also reads `PERSONA_RECONNECT_SECONDS`. The wait uses the original session deadline and holds the call's place in the session limits. Calls from older browsers end at the first watchdog stop. End, page exit and <ServerName python={"server.end_session()"} node={"server.endSession()"} /> skip the wait.
 
 ## See and end running calls
 
 Every open call costs money. Two methods let your server see the running calls and end them.
 
-`await server.list_sessions()` returns a list of `RunningSession` with `session_id`, `user_id`, `persona`, `provider`, `status`, `started_at`, `deadline_at` and `stop_pending`. It covers calls that are starting or active, and ended calls whose provider stop is not confirmed yet. `user_id` is the string you passed to `create_session` or returned from `authorize`, otherwise `None`. `deadline_at` is `None` until pre-flight has passed. The list never contains tokens, keys, prompts, metadata or the rest of the `authorize` result.
+<ServerName python={"await server.list_sessions()"} node={"await server.listSessions()"} /> returns a list of `RunningSession` with <ServerName python={"session_id"} node={"sessionId"} />, <ServerName python={"user_id"} node={"userId"} />, `persona`, `provider`, `status`, <ServerName python={"started_at"} node={"startedAt"} />, <ServerName python={"deadline_at"} node={"deadlineAt"} /> and <ServerName python={"stop_pending"} node={"stopPending"} />. It covers calls that are starting or active, and ended calls whose provider stop is not confirmed yet. <ServerName python={"user_id"} node={"userId"} /> is the string you passed to <ServerName python={"create_session"} node={"createSession"} /> or the `user_id` returned from `authorize`, otherwise <ServerName python={"None"} node={"null"} />. <ServerName python={"deadline_at"} node={"deadlineAt"} /> is <ServerName python={"None"} node={"null"} /> until pre-flight has passed. The list never contains tokens, keys, prompts, metadata or the rest of the `authorize` result.
 
-`await server.end_session(session_id, reason="ended")` does what the End button in the browser does. It cancels the running answer, stops the provider, keeps the history and sends the `ended` event once.
+<ServerName python={"await server.end_session(session_id, reason=\"ended\")"} node={"await server.endSession(sessionId, { reason: \"ended\" })"} /> does what the End button in the browser does. It cancels the running answer, stops the provider, keeps the history and sends the `ended` event once.
 
 | Result      | Meaning                                                                                                 |
 | ----------- | ------------------------------------------------------------------------------------------------------- |
 | `confirmed` | Every provider attempt of the call is stopped.                                                          |
 | `pending`   | The call is over for your app, but a stop is not confirmed. The server keeps retrying it.               |
-| `None`      | This server's store has no such session. The ID is wrong, the record expired or another server owns it. |
+| <ServerName python={"None"} node={"null"} />      | This server's store has no such session. The ID is wrong, the record expired or another server owns it. |
 
 You can call it again, or at the same time as any other end. It can take up to 20 seconds when a provider does not answer, and it waits for a start or failover that is already running. The `reason` is cut to 200 characters. It appears in your logs and in the session state that the call's own browser can read, so keep private notes out of it.
 
@@ -110,7 +161,10 @@ You can call it again, or at the same time as any other end. It can take up to 2
   decides who may see and end calls. Protect every endpoint that uses them.
 </Callout>
 
-This example uses your application's own `require_admin` dependency.
+These endpoints use your application’s admin authentication.
+
+<ServerCode>
+<InPython>
 
 ```python title="Admin endpoints protected by your own authentication"
 from fastapi import Depends, HTTPException
@@ -130,7 +184,33 @@ async def end_call(session_id: str) -> dict[str, str]:
     return {"stop": stop}
 ```
 
+</InPython>
+<InNode>
+
+```ts title="Admin endpoints protected by your own authentication"
+import type { Express, RequestHandler } from 'express';
+import { server } from './persona';
+
+export function addAdminRoutes(app: Express, requireAdmin: RequestHandler): void {
+  app.get('/admin/calls', requireAdmin, async (_request, response) => {
+    response.json(await server.listSessions());
+  });
+  app.post('/admin/calls/:sessionId/end', requireAdmin, async (request, response) => {
+    const { sessionId } = request.params as { sessionId: string };
+    const stop = await server.endSession(sessionId, { reason: 'ended_by_admin' });
+    if (stop === null) response.status(404).json({ error: 'no_such_call' });
+    else response.json({ stop });
+  });
+}
+```
+
+</InNode>
+</ServerCode>
+
 To end all calls of one user, first make your start endpoint refuse that user. A call that starts after the list was read is not in it.
+
+<ServerCode>
+<InPython>
 
 ```python title="End all calls of one user"
 import asyncio
@@ -143,6 +223,25 @@ async def end_calls_of(user_id: str) -> None:
     )
 ```
 
+</InPython>
+<InNode>
+
+```ts title="End all calls of one user"
+import { server } from './persona';
+
+export async function endCallsOf(userId: string): Promise<void> {
+  const calls = await server.listSessions();
+  await Promise.all(
+    calls
+      .filter((call) => call.userId === userId)
+      .map((call) => server.endSession(call.sessionId, { reason: 'user_blocked' })),
+  );
+}
+```
+
+</InNode>
+</ServerCode>
+
 ### What the browser does
 
 The server does not notify the browser. The browser learns about the end in one of two ways, whichever comes first.
@@ -152,28 +251,28 @@ The server does not notify the browser. The browser learns about the end in one 
 
 ## Have the avatar say something
 
-`await server.say(session_id, text)` makes the avatar of a running call say exactly these words, for example from `on_session_event` when the call is idle. The LLM is not asked. See [how it works and what it returns](/docs/browser-client#have-the-avatar-say-something). Like the methods above, it does not check who calls it.
+<ServerName python={"await server.say(session_id, text)"} node={"await server.say(sessionId, text)"} /> makes the avatar of a running call say exactly these words, for example from <ServerName python={"on_session_event"} node={"onSessionEvent"} /> when the call is idle. The LLM is not asked. See [how it works and what it returns](/docs/browser-client#have-the-avatar-say-something). Like the methods above, it does not check who calls it.
 
 ## Session storage
 
-`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Implement the async `SessionStore` protocol to retain sessions across restarts. Save every field of the session and its turns, including fields added by later versions.
+<ServerName python={"InMemoryStore(ttl_seconds=86400)"} node={"new InMemoryStore({ ttlSeconds: 86400 })"} /> keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Python only: `RedisStore` shares calls between [several servers](/docs/several-servers). Implement the async `SessionStore` protocol to retain sessions across restarts of one server in a store of your own. Save every field of the session and its turns, including fields added by later versions.
 
 | Method                                          | Contract                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `create(session)`                               | Insert a session.                                                                       |
-| `get(session_id)`                               | Return a session or `None`.                                                             |
+| <ServerName python={"get(session_id)"} node={"get(sessionId)"} />                               | Return a session or <ServerName python={"None"} node={"null"} />.                                                             |
 | `update(session)`                               | Save state while preserving the stored history.                                         |
-| `append_turn(session_id, turn)`                 | Append a turn. This operation owns changes to history.                                  |
-| `find_by_provider_session(provider_session_id)` | Find the session that owns a provider attempt, or return `None`.                        |
-| `list_active()`                                 | Return sessions still active or in progress and ended sessions that still need cleanup. |
+| <ServerName python={"append_turn(session_id, turn)"} node={"appendTurn(sessionId, turn)"} />                 | Append a turn. This operation owns changes to history.                                  |
+| <ServerName python={"find_by_provider_session(provider_session_id)"} node={"findByProviderSession(providerSessionId)"} /> | Find the session that owns a provider attempt, or return <ServerName python={"None"} node={"null"} />.                        |
+| <ServerName python={"list_active()"} node={"listActive()"} />                                 | Return sessions still active or in progress and ended sessions that still need cleanup. |
 
-Pass `tavus_pal_cache_path` to `InMemoryStore` for a SQLite cache of on-demand PAL IDs that survives restarts. Custom stores can support the cache by implementing `async load_tavus_pals() -> dict[str, str]` and `async save_tavus_pal(digest: str, pal_id: str) -> None`. The SDK calls `save_tavus_pal` on each use. Keep the 128 most recently used entries. Stores without those methods use a process-local PAL cache.
+Pass <ServerName python={"tavus_pal_cache_path"} node={"tavusPalCachePath"} /> to `InMemoryStore` for a SQLite cache of on-demand PAL IDs that survives restarts. Custom stores can support the cache by implementing <ServerName python={"async load_tavus_pals() -> dict[str, str]"} node={"loadTavusPals(): Promise<Record<string, string>>"} /> and <ServerName python={"async save_tavus_pal(digest: str, pal_id: str) -> None"} node={"saveTavusPal(digest: string, palId: string): Promise<void>"} />. The SDK calls `save_tavus_pal` on each use. Keep the 128 most recently used entries. Stores without those methods use a process-local PAL cache.
 
 ## Change personas at runtime
 
-Call `await server.create_session(persona)` from your authenticated endpoint to start a session
+Call <ServerName python={"await server.create_session(persona)"} node={"await server.createSession(persona)"} /> from your authenticated endpoint to start a session
 from a request-scoped persona. [Runtime personas](/docs/runtime-personas)
 
-`set_persona(persona)` validates a model or mapping, registers or replaces it by name and returns the validated `Persona`. `remove_persona(name)` reports whether it removed a registered persona. Existing sessions keep the persona they started with.
+<ServerName python={"set_persona(persona)"} node={"setPersona(persona)"} /> validates a model or mapping, registers or replaces it by name and returns the validated `Persona`. <ServerName python={"remove_persona(name)"} node={"removePersona(name)"} /> reports whether it removed a registered persona. Existing sessions keep the persona they started with.
 
-An async `persona_loader(name)` runs for an unregistered name. Return a persona with that name, a matching mapping, or `None` for an unknown name. Valid results are cached. The loader has 10 seconds to complete. An unresolved name returns `404 persona_not_found`. Loader exceptions, timeouts, name mismatches or results that fail model validation return `503 persona_unavailable`. A persona that passes model validation and fails SDK readiness can return `422 invalid_persona`. A removed name can be loaded again if the loader still serves it.
+An async <ServerName python={"persona_loader(name)"} node={"personaLoader(name)"} /> runs for an unregistered name. Return a persona with that name, a matching mapping, or <ServerName python={"None"} node={"null"} /> for an unknown name. Valid results are cached. The loader has 10 seconds to complete. An unresolved name returns `404 persona_not_found`. Loader exceptions, timeouts, name mismatches or results that fail model validation return `503 persona_unavailable`. A persona that passes model validation and fails SDK readiness can return `422 invalid_persona`. A removed name can be loaded again if the loader still serves it.

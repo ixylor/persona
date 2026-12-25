@@ -1,26 +1,52 @@
 export const metadata = {
   title: 'Deployment',
   description:
-    'Deploy one FastAPI worker with persistent sessions and a separately hosted browser app.',
+    'Deploy the backend and host the browser app separately.',
 };
 
 # Deployment
 
 <SideBadge side={['backend', 'frontend']} />
 
-Run FastAPI on a host that keeps a Python process alive for the lifespan and background cleanup loops. The browser app can be hosted separately.
+Run your server on a host that keeps the process alive for the background cleanup loops. The browser app can be hosted separately.
 
 ![An application deployment connected to a globe](/illustrations/deploy-globally.svg)
 
-## Run one Python worker
+## Run the server
+
+<ServerCode>
+<InPython>
 
 ```sh title="Start the production ASGI worker"
 uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Use one server process per `SessionStore`, including deployments that set `--workers 1`. If your application runs several instances, run the SDK as its own service with exactly one instance and call it from your application. On platforms that pause idle instances, such as Cloud Run, keep the CPU always allocated so the watchdog can stop abandoned calls. Deploy when no calls are open: check `await server.list_sessions()`. If your application has authentication middleware, keep your start endpoint behind it and exempt the SDK's routes, which check their own credentials. One of them needs your help: `POST /sessions` starts paid calls of registered personas and accepts everyone unless you pass an [`authorize` hook](/docs/security#authorise-paid-work). Pass one that checks the user, or one that returns `None` when only your own endpoint starts calls. Shut down the old instance before starting its replacement. The concurrency budget, active brain runs, watchdog and push-to-talk state depend on process-local coordination, and shutdown drains all active records in the store. A persistent store preserves records for recovery across sequential restarts.
+</InPython>
+<InNode>
 
-Mount `server.router` at the same prefix used for provider setup and supply `server.lifespan` to FastAPI. If your app has its own lifespan, enter both lifespans so the watchdog and sweeper start and provider cleanup runs on shutdown. Give the process time to drain before terminating it.
+```sh title="Start the server"
+node --env-file=.env dist/app.js
+```
+
+</InNode>
+</ServerCode>
+
+Run one process. With Python, you can also [set up Redis](/docs/several-servers) to run several processes with shared calls and limits. Node.js runs as one process, including when you use a custom store.
+
+On platforms that pause idle instances, such as Cloud Run, keep the CPU always allocated so the watchdog can stop abandoned calls. With one process, deploy when <ServerName python={"await server.list_sessions()"} node={"await server.listSessions()"} /> shows no open calls. Shut the old process down before starting its replacement. With Python and Redis, start the new servers first so they can take over calls.
+
+Protect your start endpoint with application auth and let the SDK routes check their own credentials. `POST /sessions` starts paid calls of registered personas. Pass an [authorize hook](/docs/security#authorise-paid-work) that checks the user or returns <ServerName python={"None"} node={"null"} /> when only your own endpoint starts calls.
+
+<InPython>
+
+Mount `server.router` at the prefix used for provider setup and enter `server.lifespan` with your FastAPI app. Give it time to drain on shutdown.
+
+</InPython>
+<InNode>
+
+Use the same `prefix` as provider setup. Call `await server.start()` before serving requests and `await server.stop()` on shutdown, or let `personaPlugin(server)` manage both in Fastify. Allow at least 15 seconds for shutdown.
+
+</InNode>
 
 ## Public URL and environment
 
@@ -33,12 +59,12 @@ Mount `server.router` at the same prefix used for provider setup and supply `ser
 | `ANAM_API_KEY` and `ANAM_LLM_ID`                    | Use the key for Anam and the deployment LLM ID for SDK mode. `ANAM_API_KEY_ID` is optional for narrowing session listings. |
 | `TAVUS_API_KEY` and `PERSONA_TAVUS_CALLBACK_SECRET` | Use the key for Tavus and the secret for callbacks. `TAVUS_PAL_ID` is the default SDK-mode PAL.                            |
 | Application LLM and authentication settings         | As required by your own `brain` and `authorize` functions.                                                                 |
-| Private voice key variables                         | In the server for on-demand PALs and in setup for explicit PALs when `tts.api_key_env` is set.                             |
+| Private voice key variables                         | In the server for on-demand PALs and in setup for explicit PALs when <ServerName python={"tts.api_key_env"} node={"tts.apiKeyEnv"} /> is set.                             |
 
 Expose the SDK brain and any configured callbacks over HTTPS. Provider-only deployments supply LLM, saved persona or PAL IDs at runtime and omit the brain URL and secret. Configure your proxy to pass through authentication, preserve raw webhook bodies and stream SSE without buffering. Protect your own start endpoint with application auth. Use `authorize` to protect or disable the optional SDK start route.
 
 ## Host the browser app
 
-Host a Next.js frontend on Vercel or another browser-app host. Point `PersonaProvider.baseUrl` or `PersonaClient.baseUrl` at the FastAPI mount URL, or use a same-origin rewrite. The repo's Next.js example uses `PERSONA_SERVER_URL` as the rewrite origin.
+Host a Next.js frontend on Vercel or another browser-app host. Point `PersonaProvider.baseUrl` or `PersonaClient.baseUrl` at the backend mount URL, or use a same-origin rewrite. The repo's Next.js example uses `PERSONA_SERVER_URL` as the rewrite origin.
 
-For direct cross-origin requests, configure FastAPI CORS for the browser app's HTTPS origin and allow `Authorization`, `Content-Type` and your application authentication headers. Keep provider keys and callback secrets on the FastAPI host and out of public frontend environment variables.
+For direct cross-origin requests, configure your backend’s CORS policy for the browser app's HTTPS origin and allow `Authorization`, `Content-Type` and your application authentication headers. Keep provider keys and callback secrets on the backend host and out of public frontend environment variables.

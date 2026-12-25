@@ -14,7 +14,7 @@ from typing import cast
 
 from ixylor_persona.models import BrainContext
 
-from ._types import Finished, LLMAdapter, LLMError, LLMRequest, Message, TextDelta
+from ._types import Finished, LLMAdapter, LLMError, LLMRequest, Message, TextDelta, _error
 
 _Brain = Callable[[BrainContext], AsyncIterator[str]]
 _log = logging.getLogger("ixylor_persona.brains")
@@ -75,7 +75,10 @@ async def _plain(
 
 
 async def _read(stream: AsyncIterator[TextDelta | Finished]) -> TextDelta | Finished:
-    return await anext(stream)
+    try:
+        return await anext(stream)
+    except StopAsyncIteration:
+        return Finished("stop")  # an adapter that forgot to say so
 
 
 class FallbackBrain:
@@ -149,6 +152,12 @@ class FallbackBrain:
             if close := getattr(stream, "aclose", None):
                 await close()
         raise BrainExhaustedError("The primary brain returned no spoken text.")
+
+    async def aclose(self) -> None:
+        """Close the clients of the models at server shutdown."""
+        for close in [getattr(llm, "aclose", None) for llm in self._llms.values()]:
+            if callable(close):
+                await close()
 
     def active_llm(self, session_id: str) -> str | None:
         """Return the current or most recently attempted model."""
@@ -348,6 +357,9 @@ class FallbackBrain:
                                 return
                 except LLMError as exc:
                     kind, status, error_class = exc.kind, exc.status, exc.error_class
+                except Exception as exc:  # noqa: BLE001 - an adapter's own bug is a failure like any other
+                    error = _error(exc)
+                    kind, status, error_class = error.kind, error.status, error.error_class
                 if ctx.cancelled.is_set():
                     return
                 sticky = kind in ("refusal", "content_filter")

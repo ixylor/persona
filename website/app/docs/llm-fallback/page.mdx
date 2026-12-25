@@ -8,7 +8,7 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
-Configure this chain with `brains=` and `brain_order` in your server code. `from_env` can also load the built-in adapters. Provider-hosted attempts use the provider's LLM and have no SDK model chain. [Provider setup](/docs/provider-setup)
+Configure this chain with <ServerName python={"brains="} node={"brains"} /> and <ServerName python={"brain_order"} node={"brainOrder"} /> in your server code. <ServerName python={"from_env"} node={"fromEnv"} /> can also load the built-in adapters. Provider-hosted attempts use the provider's LLM and have no SDK model chain. [Provider setup](/docs/provider-setup)
 
 Instead of writing your own [brain](/docs/brain), you can configure one or more hosted LLMs. The server tries them in the order you choose. If one fails, refuses or stalls, the next one answers, usually before the avatar has said a word.
 
@@ -16,7 +16,10 @@ This is separate from avatar [failover](/docs/failover). Avatar failover moves t
 
 ## Install
 
-Install only the extras for the LLMs you use. They add the official Python SDKs.
+Install only the packages for the LLMs you use.
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · install LLM extras"
 pip install 'ixylor-persona[azure]'       # Azure OpenAI (openai SDK)
@@ -24,6 +27,18 @@ pip install 'ixylor-persona[anthropic]'   # Claude (anthropic SDK)
 pip install 'ixylor-persona[google]'      # Gemini (google-genai SDK)
 pip install 'ixylor-persona[azure,anthropic,google]'
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Backend · install LLM packages"
+npm install openai             # Azure OpenAI
+npm install @anthropic-ai/sdk  # Claude
+npm install @google/genai      # Gemini
+```
+
+</InNode>
+</ServerCode>
 
 ## Configure with environment variables
 
@@ -49,6 +64,9 @@ GEMINI_API_KEY=your-gemini-key
 
 Then create the server without a `brain` argument. It builds the chain from the environment. The authorization hook in this example uses the application's authentication and creation rate limiter, returning a stable user ID for admitted callers.
 
+<ServerCode>
+<InPython>
+
 ```python title="app.py · backend"
 from fastapi import FastAPI, Request
 from ixylor_persona import PersonaServer
@@ -63,6 +81,32 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import express from 'express';
+import { PersonaServer } from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { authenticateAndRateLimit } from './auth';
+
+const server = PersonaServer.fromEnv({
+  personas: './personas',
+  authorize: async (request) => {
+    const userId = await authenticateAndRateLimit(request);
+    return userId === null ? null : { user_id: userId };
+  },
+});
+await server.start();
+
+const app = express();
+app.use(toNodeHandler(server));
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
 <Callout kind="security">
   LLM keys stay on the server. They are never sent to the browser or the avatar provider, and the
   SDK never logs prompts, replies or keys.
@@ -70,7 +114,10 @@ app.include_router(server.router, prefix="/persona")
 
 ## Configure in code
 
-Pass `brains` (a name for each LLM) and `brain_order`. An entry can also be your own async generator brain, so a hosted LLM can fall back to your code or the other way round. `brain` and `brains` can't be used together.
+Pass `brains` (a name for each LLM) and <ServerName python={"brain_order"} node={"brainOrder"} />. An entry can also be your own async generator brain, so a hosted LLM can fall back to your code or the other way round. `brain` and `brains` can't be used together.
+
+<ServerCode>
+<InPython>
 
 ```python title="app.py · backend"
 import os
@@ -96,7 +143,42 @@ server = PersonaServer.from_env(
 )
 ```
 
-`AzureOpenAIBrain` also accepts `azure_ad_token_provider` for Microsoft Entra ID instead of a key. `GoogleBrain(model=..., vertexai=True, project=..., location=...)` uses Vertex AI.
+</InPython>
+<InNode>
+
+```ts title="server.ts · backend"
+import { AnthropicBrain, AzureOpenAIBrain, PersonaServer } from '@ixylor/persona-server';
+import { authorize } from './auth';
+import { brain } from './brain';
+
+export const server = PersonaServer.fromEnv({
+  personas: './personas',
+  authorize,
+  brains: {
+    claude: new AnthropicBrain({ apiKey: process.env.ANTHROPIC_API_KEY, effort: 'low' }),
+    azure: new AzureOpenAIBrain({
+      endpoint: 'https://your-resource.openai.azure.com',
+      deployment: 'your-deployment',
+      apiVersion: '2025-03-01-preview',
+      apiKey: process.env.AZURE_OPENAI_API_KEY,
+    }),
+    mine: brain, // your own async generator
+  },
+  brainOrder: ['claude', 'azure', 'mine'],
+  brainOptions: { holdBackWords: 2, exhaustedLine: 'Sorry, let me think about that.' },
+});
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+`AnthropicBrain` needs `apiKey` when you create it in code. A missing package is reported by `server.start()`, with the command to install it.
+
+</InNode>
+
+`AzureOpenAIBrain` also accepts <ServerName python={"azure_ad_token_provider"} node={"azureADTokenProvider"} /> for Microsoft Entra ID instead of a key. <ServerName python={"GoogleBrain(model=..., vertexai=True, project=..., location=...)"} node={"new GoogleBrain({ model, vertexai: true, project, location })"} /> uses Vertex AI.
 
 ## Per persona
 
@@ -138,17 +220,17 @@ With a persona [`language`](/docs/personas#language), every LLM in the chain get
 
 ## Options
 
-Pass these in `brain_options`.
+Pass these in <ServerName python={"brain_options"} node={"brainOptions"} />.
 
 | Option                        | Default                                   | What it does                                         |
 | ----------------------------- | ----------------------------------------- | ---------------------------------------------------- |
-| `hold_back_words`             | `3`                                       | Words held before speaking. `0` turns hold-back off. |
-| `hold_back_max_seconds`       | `0.6`                                     | Longest hold before the text is released anyway.     |
-| `first_token_timeout_seconds` | `6.0`                                     | Time each LLM gets to start answering.               |
-| `idle_timeout_seconds`        | `10.0`                                    | Longest gap between chunks once it has started.      |
-| `breaker_threshold`           | `3`                                       | Errors or timeouts in a row that open the circuit.   |
-| `breaker_cooldown_seconds`    | `30.0`                                    | How long an open circuit skips the LLM.              |
-| `exhausted_line`              | `"Sorry, I can't answer that right now."` | Spoken when every LLM fails. `""` for silence.       |
+| <ServerName python={"hold_back_words"} node={"holdBackWords"} />             | `3`                                       | Words held before speaking. `0` turns hold-back off. |
+| <ServerName python={"hold_back_max_seconds"} node={"holdBackMaxSeconds"} />       | `0.6`                                     | Longest hold before the text is released anyway.     |
+| <ServerName python={"first_token_timeout_seconds"} node={"firstTokenTimeoutSeconds"} /> | `6.0`                                     | Time each LLM gets to start answering.               |
+| <ServerName python={"idle_timeout_seconds"} node={"idleTimeoutSeconds"} />        | `10.0`                                    | Longest gap between chunks once it has started.      |
+| <ServerName python={"breaker_threshold"} node={"breakerThreshold"} />           | `3`                                       | Errors or timeouts in a row that open the circuit.   |
+| <ServerName python={"breaker_cooldown_seconds"} node={"breakerCooldownSeconds"} />    | `30.0`                                    | How long an open circuit skips the LLM.              |
+| <ServerName python={"exhausted_line"} node={"exhaustedLine"} />              | `"Sorry, I can't answer that right now."` | Spoken when every LLM fails. `""` for silence.       |
 
 Server-wide limits for any brain, built in or your own, are `PERSONA_BRAIN_FIRST_TOKEN_TIMEOUT_SECONDS` and `PERSONA_BRAIN_IDLE_TIMEOUT_SECONDS`. Both are off by default. SSE keepalives never reset them.
 
@@ -164,4 +246,4 @@ Each switch is logged without any prompt or reply text, so you can see which LLM
 | `brain.llm.circuit_closed` | INFO    | `llm`                                              |
 | `brain.llm.exhausted`      | ERROR   | `tried`                                            |
 
-All carry `session_id` and `generation_id`. Session and circuit state live in each server process. With several workers, each keeps its own.
+All carry `session_id` and `generation_id`. Circuit state lives in each server process. With [several servers](/docs/several-servers), each keeps its own.
