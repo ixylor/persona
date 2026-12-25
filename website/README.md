@@ -29,6 +29,7 @@ To check a production build, run `npm run build -w ixylor-persona-website`.
 | `components/logo.tsx`                | The logo mark and wordmark                                              |
 | `components/call-demo.tsx`           | The hero call, and the voice line that is its timeline                  |
 | `components/call-map.tsx`            | The drawing of who talks to whom during a call                          |
+| `components/person-switch.tsx`       | Choose a persona, or change its provider during the call                |
 | `components/llm-demo.tsx`            | Break an LLM and see the next one answer                                |
 | `components/call-events.tsx`         | The events of a call, and the code that hears them                      |
 | `components/failover-lanes.tsx`      | The next provider, and rejoining after a lost connection                |
@@ -41,10 +42,11 @@ Code fences are highlighted at build time; give them a title with ` ```python ti
 
 ## Design
 
-One call, two colours. The tokens are at the top of `app/globals.css`.
+Mostly white, with one accent. The tokens are at the top of `app/globals.css`.
 
-- **Cobalt** is the provider on the call, **pink** is the one that takes over, and **coral** marks a stall.
-- Large areas are flat colour: `field-cobalt`, `field-ink` and `field-pink`. Each one sets the text, border and focus colours for what is inside it.
+- **Blue** (`live`) marks what is live: the avatar speaking, or the provider or LLM that answers. It is also the colour of links in the guide.
+- **Red** (`trouble`) is only text for something that failed. Everything else is ink and grey.
+- Sections are white or light grey (`bg-muted`), with thin lines in place of boxes.
 - Type is Red Hat Display for headings, Red Hat Text for reading and Red Hat Mono for code.
 - Buttons are round because they are call controls. Code and tables are not.
 - Light and dark follow the visitor's system setting.

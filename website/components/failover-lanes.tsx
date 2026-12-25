@@ -1,38 +1,27 @@
 import { X } from 'lucide-react';
 import { ProviderLogo } from '@/components/logos';
 import { NewMark } from '@/components/new-mark';
-import { cn } from '@/lib/utils';
 
 /** One bar that stops, the reason, and the bar that carries on in its place. */
 function Lane({
   from,
   reason,
   to,
-  same = false,
 }: {
   from: React.ReactNode;
   reason: string;
   to: React.ReactNode;
-  /** The call goes on with the provider it had. */
-  same?: boolean;
 }) {
   return (
-    <div className="flex h-16 items-stretch sm:h-20">
-      <div className="flex w-[32%] items-center rounded-l-lg bg-cobalt px-3 text-white sm:px-6">
-        {from}
-      </div>
-      <div className="flex w-[22%] items-center justify-center gap-1.5 bg-[repeating-linear-gradient(90deg,var(--cobalt)_0_3px,transparent_3px_10px)] px-1 sm:w-[18%]">
-        <span className="flex items-center gap-1.5 rounded-full bg-coral p-1.5 text-sm font-bold text-ink lg:px-3 lg:py-1">
-          <X className="size-4 shrink-0" strokeWidth={3} aria-hidden="true" />
+    <div className="flex h-14 items-stretch sm:h-16">
+      <div className="flex w-[32%] items-center rounded-l-lg bg-fill px-3 sm:px-6">{from}</div>
+      <div className="flex w-[22%] items-center justify-center gap-1.5 bg-[repeating-linear-gradient(90deg,var(--border)_0_2px,transparent_2px_9px)] px-1 sm:w-[18%]">
+        <span className="flex items-center gap-1.5 bg-background px-2 py-1 text-[0.9375rem] font-medium text-trouble">
+          <X className="size-4 shrink-0" strokeWidth={2.5} aria-hidden="true" />
           <span className="max-lg:sr-only">{reason}</span>
         </span>
       </div>
-      <div
-        className={cn(
-          'flex flex-1 items-center rounded-r-lg px-3 sm:px-6',
-          same ? 'bg-cobalt text-white' : 'bg-pink text-ink',
-        )}
-      >
+      <div className="flex flex-1 items-center rounded-r-lg bg-live px-3 text-live-foreground sm:px-6">
         {to}
       </div>
     </div>
@@ -42,7 +31,7 @@ function Lane({
 function Points({ title, items }: { title: string; items: readonly string[] }) {
   return (
     <div>
-      <p className="font-bold">{title}</p>
+      <p className="font-semibold">{title}</p>
       <ul className="mt-2 space-y-1 text-muted-foreground">
         {items.map((item) => (
           <li key={item}>{item}</li>
@@ -94,7 +83,6 @@ export function FailoverLanes() {
             from={<ProviderLogo name="Anam" className="h-4 sm:h-6" />}
             reason="offline"
             to={<ProviderLogo name="Anam" className="h-4 sm:h-6" />}
-            same
           />
         </div>
         <div className="mt-6 grid gap-x-14 gap-y-6 sm:grid-cols-2">

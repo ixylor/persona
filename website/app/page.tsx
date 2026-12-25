@@ -12,6 +12,7 @@ import { Install } from '@/components/install';
 import { LanguageDemo } from '@/components/language-demo';
 import { LlmDemo } from '@/components/llm-demo';
 import { NewMark } from '@/components/new-mark';
+import { PersonSwitch } from '@/components/person-switch';
 import { RoomPicture } from '@/components/room-picture';
 import { SpeakingFace } from '@/components/speaking-face';
 import { TurnTracks } from '@/components/turn-tracks';
@@ -131,7 +132,7 @@ const endings: { when: string; time: string; share: number; how: string; isNew?:
 export default function Home() {
   return (
     <main id="main">
-      <section className="field-cobalt overflow-hidden">
+      <section className="overflow-hidden">
         <CallDemo>
           <h1 className="title-1">Talking avatars that don’t drop the call</h1>
           <p className="mt-6 max-w-[34rem] text-lg leading-relaxed text-muted-foreground lg:text-xl lg:leading-relaxed">
@@ -183,7 +184,27 @@ export default function Home() {
         </p>
       </section>
 
-      <section id="llm" className="field-ink">
+      <section id="people" className="bg-muted">
+        <div className="page py-16 lg:py-24">
+          <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
+            <h2 className="title-2">Switch the person, keep the app</h2>
+            <p className="lead max-w-[36rem]">
+              A persona is a face, a voice, instructions and an LLM. Choose one for each call, from
+              your own code or database.
+            </p>
+          </div>
+          <div className="mt-8">
+            <PersonSwitch />
+          </div>
+          <p className="mt-10">
+            <Link href="/docs/runtime-personas" className="text-link">
+              Choose a persona in code
+            </Link>
+          </p>
+        </div>
+      </section>
+
+      <section id="llm">
         <div className="page py-16 lg:py-24">
           <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">Bring any LLM, and give it backups</h2>
@@ -241,7 +262,7 @@ export default function Home() {
             Push to talk
           </Link>
         </p>
-        <div className="mt-14 grid gap-x-14 gap-y-10 border-t-2 border-foreground pt-10 lg:grid-cols-3">
+        <div className="mt-14 grid gap-x-14 gap-y-10 border-t pt-10 lg:grid-cols-3">
           <div>
             <h3 className="title-3">Interrupt it</h3>
             <p className="mt-2 text-muted-foreground">
@@ -279,7 +300,7 @@ export default function Home() {
       </section>
 
       <section className="page pb-20 lg:pb-28">
-        <div className="border-t-2 border-foreground pt-14 lg:pt-20">
+        <div className="border-t pt-14 lg:pt-20">
           <h2 className="title-2 max-w-[18em]">A lost connection is not the end of the call</h2>
           <div className="mt-12">
             <FailoverLanes />
@@ -295,7 +316,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section id="events" className="field-cobalt">
+      <section id="events" className="bg-muted">
         <div className="page py-16 lg:py-24">
           <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">Your app hears the whole call</h2>
@@ -340,7 +361,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section id="cost" className="field-pink">
+      <section id="cost" className="bg-muted">
         <div className="page py-16 lg:py-24">
           <div className="grid gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">A forgotten call ends itself</h2>
@@ -357,13 +378,13 @@ export default function Home() {
                     {ending.when}
                     {ending.isNew ? <NewMark /> : null}
                   </h3>
-                  <p className="font-display text-[clamp(1.5rem,1.2rem+1.2vw,2.25rem)] font-black tracking-tight">
+                  <p className="font-display text-2xl font-semibold tracking-tight">
                     {ending.time}
                   </p>
                 </div>
-                <div className="mt-2 h-5 bg-[var(--pink-field-line)]/45" aria-hidden="true">
+                <div className="mt-2 h-1.5 rounded-full bg-border" aria-hidden="true">
                   <div
-                    className="h-full min-w-1.5 bg-[var(--pink-field-bar)]"
+                    className="h-full min-w-1.5 rounded-full bg-foreground"
                     style={{ width: `${(ending.share * 100).toFixed(2)}%` }}
                   />
                 </div>
@@ -371,7 +392,7 @@ export default function Home() {
               </li>
             ))}
           </ul>
-          <div className="mt-16 grid gap-x-14 gap-y-8 border-t-2 border-foreground pt-10 lg:grid-cols-3">
+          <div className="mt-16 grid gap-x-14 gap-y-8 border-t pt-10 lg:grid-cols-3">
             <div>
               <h3 className="title-3">A limit on open calls</h3>
               <p className="mt-2 text-muted-foreground">
@@ -417,7 +438,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="field-ink">
+      <section>
         <div className="page py-16 lg:py-24">
           <div className="grid gap-x-14 gap-y-10 lg:grid-cols-[1fr_1.7fr]">
             <div>
@@ -454,7 +475,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section id="features" className="bg-muted">
+      <section id="features" className="border-t">
         <div className="page pt-16 pb-8 lg:pt-24 lg:pb-14">
           <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">Everything it does</h2>
@@ -468,7 +489,7 @@ export default function Home() {
         </div>
       </section>
 
-      <section className="field-cobalt relative overflow-hidden">
+      <section className="relative overflow-hidden border-t">
         <SpeakingFace className="absolute bottom-0 left-0 h-56 sm:h-72 lg:h-[26rem]" />
         <div className="page relative grid pt-16 pb-72 sm:pb-88 lg:min-h-[34rem] lg:grid-cols-[1fr_1.35fr] lg:pt-24 lg:pb-52">
           <div className="lg:col-start-2">

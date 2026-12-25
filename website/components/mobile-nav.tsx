@@ -18,7 +18,7 @@ export function MobileNav() {
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger
-        className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-4 text-[0.9375rem] font-bold text-ink md:hidden"
+        className="inline-flex h-11 items-center gap-2 rounded-full border px-4 text-[0.9375rem] font-semibold md:hidden"
         aria-label="Open menu"
       >
         <Menu className="size-4" aria-hidden="true" />
@@ -28,7 +28,7 @@ export function MobileNav() {
         side="right"
         className="gap-0 overflow-y-auto overscroll-contain p-6 text-base data-[side=right]:w-[min(22rem,88vw)]"
       >
-        <SheetTitle className="font-display text-2xl font-black tracking-tight">Menu</SheetTitle>
+        <SheetTitle className="font-display text-2xl font-semibold tracking-tight">Menu</SheetTitle>
         <nav aria-label="Main" className="mt-4">
           <ul>
             {mainNav.map((link) => (
@@ -54,7 +54,7 @@ export function MobileNav() {
             </li>
           </ul>
         </nav>
-        <nav aria-label="Docs" className="mt-4 border-t-2 border-foreground pt-6">
+        <nav aria-label="Docs" className="mt-4 border-t pt-6">
           <DocsNavList pathname={pathname} onNavigate={close} roomy />
         </nav>
       </SheetContent>

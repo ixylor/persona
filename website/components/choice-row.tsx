@@ -32,8 +32,10 @@ export function ChoiceRow({
             onChoose(i);
           }}
           className={cn(
-            'min-h-11 rounded-full border-2 px-4 font-bold transition-colors sm:px-5',
-            i === active ? 'border-pink bg-pink text-ink' : 'hover:border-current',
+            'min-h-11 rounded-full border bg-background px-4 font-medium transition-colors',
+            i === active
+              ? 'border-foreground ring-1 ring-foreground'
+              : 'hover:border-muted-foreground',
           )}
         >
           {option}

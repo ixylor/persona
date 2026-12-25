@@ -86,7 +86,7 @@ export function DocsToc({
           aria-label="On this page"
           className="sticky top-16 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain py-14"
         >
-          <p className="mb-2 font-display text-[0.9375rem] font-extrabold">On this page</p>
+          <p className="mb-2 font-display text-[0.9375rem] font-semibold">On this page</p>
           {list(false)}
         </nav>
       </div>

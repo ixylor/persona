@@ -20,7 +20,7 @@ export interface DocsNavListProps {
 export function DocsNavList({ pathname, onNavigate, roomy = false }: DocsNavListProps) {
   return docsNav.map((group) => (
     <div key={group.title} className="mb-7">
-      <p className="font-display text-[0.9375rem] font-extrabold">{group.title}</p>
+      <p className="font-display text-[0.9375rem] font-semibold">{group.title}</p>
       <ul className="mt-1.5">
         {group.items.map((item) => {
           const current = pathname === item.href;
@@ -34,7 +34,7 @@ export function DocsNavList({ pathname, onNavigate, roomy = false }: DocsNavList
                   '-mx-3 flex items-center rounded-md px-3 transition-colors',
                   roomy ? 'min-h-11 text-base' : 'py-1 text-[0.9375rem] leading-snug',
                   current
-                    ? 'bg-pink font-bold text-ink'
+                    ? 'bg-fill font-semibold'
                     : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                 )}
               >

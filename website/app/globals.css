@@ -10,8 +10,8 @@
 }
 
 /*
- * One call, two colours. Cobalt is the provider that is on the call, pink is the one that takes
- * over, and coral marks a stall. Everything else is ink on white (or the same at night).
+ * Mostly white, with one accent. Blue marks what is live: the avatar speaking, or the provider or
+ * LLM that answers. Red is only text for something that failed. Everything else is ink and grey.
  */
 @theme inline {
   --font-heading: var(--font-display);
@@ -38,11 +38,10 @@
   --color-destructive: var(--destructive);
   --color-link: var(--link);
   --color-code: var(--code-bg);
-  --color-cobalt: var(--cobalt);
-  --color-cobalt-deep: var(--cobalt-deep);
-  --color-pink: #ffb3c7;
-  --color-ink: #14163a;
-  --color-coral: #ff8a73;
+  --color-live: var(--live);
+  --color-live-foreground: var(--live-foreground);
+  --color-fill: var(--fill);
+  --color-trouble: var(--trouble);
   --radius-sm: 0.25rem;
   --radius-md: 0.375rem;
   --radius-lg: 0.625rem;
@@ -53,93 +52,49 @@
 :root {
   color-scheme: light;
   --background: #ffffff;
-  --foreground: #14163a;
+  --foreground: #17181c;
   --card: #ffffff;
-  --primary: #1a39e0;
+  --primary: #17181c;
   --primary-foreground: #ffffff;
-  --accent: #ffe6ec;
-  --accent-foreground: #14163a;
-  --muted: #f1f3fe;
-  --muted-foreground: #4d5178;
-  --border: #d5d9f1;
-  --ring: #1a39e0;
-  --link: #1a39e0;
-  --destructive: #b3261e;
-  --code-bg: #f5f6ff;
-  --code-inline: #e4e9ff;
-  --cobalt: #1a39e0;
-  --cobalt-deep: #1229ad;
-  --ink-field: #14163a;
-  --pink-field: #ffc6d5;
-  --pink-field-text: #14163a;
-  --pink-field-muted: #4a2f50;
-  --pink-field-bar: #1a39e0;
-  --pink-field-line: #e693ab;
+  --accent: #ebecf0;
+  --accent-foreground: #17181c;
+  --muted: #f6f6f8;
+  --muted-foreground: #5f626b;
+  --border: #e3e4e8;
+  --ring: #2f4be0;
+  --link: #2f4be0;
+  --destructive: #b23a2c;
+  --code-bg: #ffffff;
+  --code-inline: #f0f0f3;
+  --live: #2f4be0;
+  --live-foreground: #ffffff;
+  --fill: #ebecf0;
+  --trouble: #b23a2c;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --background: #11132f;
-    --foreground: #eef0ff;
-    --card: #1a1d45;
-    --primary: #a9b6ff;
-    --primary-foreground: #11132f;
-    --accent: #3a2347;
-    --accent-foreground: #ffe3ea;
-    --muted: #1b1e47;
-    --muted-foreground: #b3b8dd;
-    --border: #343968;
-    --ring: #ffb3c7;
-    --link: #b4bfff;
-    --destructive: #ff9c8f;
-    --code-bg: #0b0d26;
-    --code-inline: #292e64;
-    --cobalt: #1c36c9;
-    --cobalt-deep: #142896;
-    --ink-field: #0b0d26;
-    --pink-field: #47193b;
-    --pink-field-text: #ffe9ee;
-    --pink-field-muted: #f2bfcd;
-    --pink-field-bar: #ffb3c7;
-    --pink-field-line: #7d3f69;
+    --background: #111214;
+    --foreground: #ededf0;
+    --card: #191a1e;
+    --primary: #ededf0;
+    --primary-foreground: #111214;
+    --accent: #26282d;
+    --accent-foreground: #ededf0;
+    --muted: #191a1e;
+    --muted-foreground: #a2a5ae;
+    --border: #2c2e33;
+    --ring: #8fa0ff;
+    --link: #a5b2ff;
+    --destructive: #f0968a;
+    --code-bg: #15161a;
+    --code-inline: #26282d;
+    --live: #8fa0ff;
+    --live-foreground: #111214;
+    --fill: #26282d;
+    --trouble: #f0968a;
   }
-}
-
-/* Flat colour fields. Each one swaps the tokens its content is drawn with. */
-.field-cobalt {
-  color-scheme: dark;
-  --foreground: #ffffff;
-  --muted-foreground: #dce1ff;
-  --border: #6f85f5;
-  --ring: #ffb3c7;
-  --link: #ffffff;
-  --accent: #2f4df0;
-  --accent-foreground: #ffffff;
-  background: var(--cobalt);
-  color: #ffffff;
-}
-.field-ink {
-  color-scheme: dark;
-  --foreground: #eef0ff;
-  --muted-foreground: #b9bfe6;
-  --border: #373c70;
-  --ring: #ffb3c7;
-  --link: #ffffff;
-  --muted: #232757;
-  --accent: #232757;
-  --accent-foreground: #ffffff;
-  --code-bg: #0d0f2b;
-  background: var(--ink-field);
-  color: #eef0ff;
-}
-.field-pink {
-  --foreground: var(--pink-field-text);
-  --muted-foreground: var(--pink-field-muted);
-  --border: var(--pink-field-line);
-  --link: var(--pink-field-text);
-  background: var(--pink-field);
-  color: var(--pink-field-text);
 }
 
 @layer base {
@@ -153,44 +108,41 @@
     @apply bg-background text-foreground font-sans antialiased;
   }
   :focus-visible {
-    outline: 3px solid var(--ring);
+    outline: 2px solid var(--ring);
     outline-offset: 3px;
   }
   ::selection {
-    background: #ffb3c7;
-    color: #14163a;
+    background: color-mix(in oklab, var(--live) 25%, transparent);
   }
 }
 
 @layer components {
   .page {
     width: 100%;
-    max-width: 80rem;
+    max-width: 76rem;
     margin-inline: auto;
     padding-inline: clamp(1rem, 4vw, 2.5rem);
   }
   .title-1 {
     font-family: var(--font-red-hat-display);
-    font-weight: 900;
-    font-size: clamp(2.75rem, 1.7rem + 3.6vw, 4.875rem);
-    line-height: 0.98;
+    font-weight: 600;
+    font-size: clamp(2.5rem, 1.7rem + 3vw, 4.1rem);
+    line-height: 1.04;
     letter-spacing: -0.035em;
     text-wrap: balance;
   }
   .title-2 {
     font-family: var(--font-red-hat-display);
-    font-weight: 900;
-    font-size: clamp(2rem, 1.4rem + 2.3vw, 3.25rem);
-    line-height: 1.04;
+    font-weight: 600;
+    font-size: clamp(1.8rem, 1.4rem + 1.5vw, 2.6rem);
+    line-height: 1.1;
     letter-spacing: -0.03em;
     text-wrap: balance;
   }
   .title-3 {
-    font-family: var(--font-red-hat-display);
-    font-weight: 800;
-    font-size: 1.375rem;
-    line-height: 1.2;
-    letter-spacing: -0.015em;
+    font-weight: 600;
+    font-size: 1.125rem;
+    line-height: 1.35;
   }
   .lead {
     font-size: 1.125rem;
@@ -200,16 +152,16 @@
   }
   .text-link {
     font-weight: 600;
-    color: var(--link);
+    color: var(--foreground);
     text-decoration: underline;
-    text-decoration-thickness: 2px;
+    text-decoration-thickness: 1px;
     text-underline-offset: 5px;
     text-decoration-color: color-mix(in oklab, currentColor 40%, transparent);
   }
   .text-link:hover {
     text-decoration-color: currentColor;
   }
-  /* Buttons are round because they are call controls; code and tables are not. */
+  /* Buttons are round because they are call controls. */
   .btn {
     display: inline-flex;
     min-height: 3rem;
@@ -218,7 +170,7 @@
     gap: 0.5rem;
     border-radius: 999px;
     padding: 0.5rem clamp(1.125rem, 4vw, 1.5rem);
-    font-weight: 700;
+    font-weight: 600;
     line-height: 1.2;
     text-align: center;
     transition:
@@ -226,14 +178,14 @@
       color 0.15s;
   }
   .btn-solid {
-    background: #ffffff;
-    color: #14163a;
+    background: var(--foreground);
+    color: var(--background);
   }
   .btn-solid:hover {
-    background: #ffb3c7;
+    background: color-mix(in oklab, var(--foreground) 85%, var(--background));
   }
   .btn-line {
-    border: 2px solid var(--border);
+    border: 1px solid var(--border);
     color: var(--foreground);
   }
   .btn-line:hover {
@@ -241,7 +193,7 @@
   }
 }
 
-/* Shiki: both themes are in the markup as variables; the page or the ink field picks one. */
+/* Shiki: both themes are in the markup as variables; the system setting picks one. */
 .shiki,
 .shiki span,
 [data-rehype-pretty-code-figure] code,
@@ -256,23 +208,14 @@
     color: var(--shiki-dark);
   }
 }
-.field-ink .shiki,
-.field-ink .shiki span {
-  color: var(--shiki-dark);
-}
 pre [data-line] {
   padding: 0 1.25rem;
 }
 pre [data-highlighted-line] {
-  background: color-mix(in oklab, #ffb3c7 32%, transparent);
-}
-@media (prefers-color-scheme: dark) {
-  pre [data-highlighted-line] {
-    background: color-mix(in oklab, #ffb3c7 18%, transparent);
-  }
+  background: color-mix(in oklab, var(--live) 9%, transparent);
 }
 pre [data-highlighted-chars] {
-  background: color-mix(in oklab, #ffb3c7 45%, transparent);
+  background: color-mix(in oklab, var(--live) 16%, transparent);
   border-radius: 0.25rem;
   padding: 0.1rem 0.2rem;
 }
@@ -333,28 +276,28 @@ pre [data-highlighted-chars] {
 .docs-prose h1 {
   margin-bottom: 1rem;
   font-size: clamp(2.25rem, 1.75rem + 2vw, 3.25rem);
-  font-weight: 900;
-  line-height: 1.02;
+  font-weight: 600;
+  line-height: 1.08;
   letter-spacing: -0.03em;
 }
 .docs-prose h2 {
   margin-top: 2.6em;
   margin-bottom: 0.7em;
   font-size: 1.75rem;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.02em;
 }
 .docs-prose h3 {
   margin-top: 2em;
   font-size: 1.3125rem;
-  font-weight: 800;
+  font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.01em;
 }
 .docs-prose a:not([class]) {
   font-weight: 600;
-  text-decoration-thickness: 2px;
+  text-decoration-thickness: 1px;
   text-decoration-color: color-mix(in oklab, currentColor 35%, transparent);
   text-underline-offset: 4px;
 }
@@ -397,7 +340,7 @@ pre [data-highlighted-chars] {
   line-height: 1.6;
 }
 .docs-prose thead {
-  border-bottom: 2px solid var(--foreground);
+  border-bottom: 1px solid var(--muted-foreground);
 }
 .docs-prose th {
   padding: 0 1.25rem 0.6rem 0;
@@ -427,7 +370,7 @@ pre [data-highlighted-chars] {
     display: block;
   }
   .docs-prose tbody {
-    border-top: 2px solid var(--foreground);
+    border-top: 1px solid var(--muted-foreground);
   }
   .docs-prose tbody tr {
     padding-block: 0.9rem;
@@ -476,18 +419,11 @@ pre [data-highlighted-chars] {
   color: var(--foreground);
 }
 
-/* Logo colours per surface (see components/logo.tsx). */
-.logo-field {
-  --logo-back: #ffb3c7;
-  --logo-front: #ffffff;
-  --logo-gap: var(--cobalt);
-  --logo-wave: #ffffff;
-  --logo-wave-far: #ffb3c7;
-}
-.logo-ink {
-  --logo-back: #ffb3c7;
-  --logo-front: #ffffff;
-  --logo-gap: var(--ink-field);
-  --logo-wave: #ffffff;
-  --logo-wave-far: #ffb3c7;
+/* Logo colours (see components/logo.tsx). */
+.logo {
+  --logo-back: color-mix(in oklab, var(--foreground) 28%, var(--background));
+  --logo-front: var(--foreground);
+  --logo-gap: var(--background);
+  --logo-wave: var(--live);
+  --logo-wave-far: color-mix(in oklab, var(--live) 50%, var(--background));
 }

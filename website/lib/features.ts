@@ -41,7 +41,8 @@ export const featureGroups: readonly { title: string; items: readonly Feature[] 
       },
       { title: 'One voice on both providers', href: '/docs/personas#keep-the-voice-consistent' },
       { title: 'Camera for Tavus avatars that see', href: '/docs/browser-client#camera' },
-      { title: 'Personas from code, a database or files', href: '/docs/runtime-personas' },
+      { title: 'A different person for each call', href: '/docs/runtime-personas' },
+      { title: 'Personas from code, a database or files', href: '/docs/personas' },
     ],
   },
   {

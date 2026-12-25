@@ -18,6 +18,7 @@ export const site = {
 export const mainNav = [
   { href: '/docs', title: 'Docs' },
   { href: '/docs/quick-start', title: 'Quick start' },
+  { href: '/#people', title: 'People' },
   { href: '/#llm', title: 'LLMs' },
   { href: '/#features', title: 'Features' },
 ] as const;

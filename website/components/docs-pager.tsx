@@ -18,11 +18,11 @@ export function DocsPager() {
         {next ? (
           <Link
             href={next.href}
-            className="field-cobalt flex flex-1 items-center justify-between gap-4 rounded-lg px-5 py-4 transition-colors hover:bg-cobalt-deep"
+            className="flex flex-1 items-center justify-between gap-4 rounded-lg border px-5 py-4 transition-colors hover:bg-muted"
           >
             <span>
               <span className="block text-sm text-muted-foreground">Next</span>
-              <span className="font-display text-xl font-extrabold">{next.title}</span>
+              <span className="font-display text-xl font-semibold">{next.title}</span>
             </span>
             <ArrowRight className="size-5 shrink-0" aria-hidden="true" />
           </Link>
@@ -35,7 +35,7 @@ export function DocsPager() {
             <ArrowLeft className="size-5 shrink-0" aria-hidden="true" />
             <span>
               <span className="block text-sm text-muted-foreground">Previous</span>
-              <span className="font-display text-xl font-extrabold">{prev.title}</span>
+              <span className="font-display text-xl font-semibold">{prev.title}</span>
             </span>
           </Link>
         ) : null}

@@ -43,9 +43,10 @@ const bars = Array.from({ length: BARS }, (_, i): { part: Part; height: number }
   const syllable = Math.abs(Math.sin(i * 1.7) * 0.6 + Math.sin(i * 0.83) * 0.4);
   return { part, height: Math.round(8 + 80 * phrase * (0.25 + 0.75 * syllable)) };
 });
-const barColour = { first: 'fill-white', stall: 'fill-coral', next: 'fill-pink' } as const;
+const barColour = { first: 'fill-live', stall: 'fill-trouble', next: 'fill-live' } as const;
 
-function VoiceBars({ className }: { className?: string }) {
+/** The voice line: grey for the whole call, or in colour for the part that has played. */
+function VoiceBars({ played = false, className }: { played?: boolean; className?: string }) {
   return (
     <svg
       viewBox={`0 0 ${BARS * 10} 96`}
@@ -60,7 +61,7 @@ function VoiceBars({ className }: { className?: string }) {
           y={48 - bar.height / 2}
           width="4"
           height={bar.height}
-          className={barColour[bar.part]}
+          className={played ? barColour[bar.part] : 'fill-border'}
         />
       ))}
     </svg>
@@ -140,13 +141,13 @@ export function CallDemo({
 
   return (
     <>
-      <div className="page grid items-center gap-x-12 gap-y-10 pt-10 pb-8 lg:grid-cols-2 lg:pt-14 lg:pb-10">
+      <div className="page grid items-center gap-x-14 gap-y-10 pt-12 pb-10 lg:grid-cols-2 lg:pt-18 lg:pb-14">
         <div className="min-w-0">{children}</div>
 
         <div
           role="group"
           aria-label="Demo call"
-          className="min-w-0 overflow-hidden rounded-2xl bg-ink"
+          className="min-w-0 overflow-hidden rounded-2xl border bg-card"
         >
           <p className="sr-only">
             A demo of one call. The avatar’s video stalls on Anam, the SDK moves the call to Tavus,
@@ -183,16 +184,15 @@ export function CallDemo({
             />
 
             {stalled ? (
-              <p className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center font-display text-xl font-extrabold">
-                <LoaderCircle className="spin size-9 text-coral" aria-hidden="true" />
+              <p className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center font-display text-xl font-semibold text-white">
+                <LoaderCircle className="spin size-8" aria-hidden="true" />
                 {at < 0.52 ? 'No new video for 8 s' : 'Moving the call to Tavus'}
               </p>
             ) : null}
 
             <span
               className={cn(
-                'absolute bottom-4 left-4 inline-flex h-9 items-center rounded-full px-4 text-ink',
-                moved ? 'bg-pink' : 'bg-white',
+                'absolute bottom-4 left-4 inline-flex h-9 items-center rounded-full bg-white px-4 text-[#17181c]',
               )}
             >
               <ProviderLogo name={moved ? 'Tavus' : 'Anam'} className="h-3.5" />
@@ -204,7 +204,7 @@ export function CallDemo({
                 setChoice(!playing);
               }}
               aria-label={playing ? 'Pause the demo' : 'Play the demo'}
-              className="absolute right-4 bottom-4 inline-flex size-11 items-center justify-center rounded-full bg-white text-ink transition-colors hover:bg-pink"
+              className="absolute right-4 bottom-4 inline-flex size-11 items-center justify-center rounded-full bg-white text-[#17181c] transition-opacity hover:opacity-85"
             >
               {playing ? (
                 <Pause className="size-5 fill-current" aria-hidden="true" />
@@ -226,7 +226,7 @@ export function CallDemo({
                   at < line.at && 'opacity-0',
                 )}
               >
-                <span className={cn('font-bold', line.who === 'Coach' && 'text-pink')}>
+                <span className={cn('font-semibold', line.who === 'Coach' && 'text-live')}>
                   {line.who}
                 </span>
                 {line.text}
@@ -237,15 +237,15 @@ export function CallDemo({
       </div>
 
       {/* The call's timeline: the voice line, then its parts. */}
-      <div className="pb-8 lg:pb-10">
+      <div className="page pb-10 lg:pb-14">
         <div
           ref={voice}
-          className="relative h-16 lg:h-24"
+          className="relative h-14 lg:h-18"
           style={{ '--t': at } as React.CSSProperties}
         >
-          <VoiceBars className="opacity-45" />
-          <VoiceBars className="voice-played" />
-          <span className="voice-head absolute inset-y-0 w-0.5 bg-white" aria-hidden="true" />
+          <VoiceBars />
+          <VoiceBars played className="voice-played" />
+          <span className="voice-head absolute inset-y-0 w-px bg-foreground" aria-hidden="true" />
         </div>
         <div
           role="group"
@@ -261,11 +261,11 @@ export function CallDemo({
                 show(item.from + 0.005);
               }}
               className={cn(
-                'min-h-12 px-[clamp(0.5rem,1.6vw,1.5rem)] py-2 text-left leading-tight transition-colors hover:bg-accent focus-visible:-outline-offset-4',
-                item.id === part.id ? 'text-white' : 'text-muted-foreground',
+                'min-h-12 rounded-md py-2 pr-2 text-left leading-tight transition-colors hover:text-foreground',
+                item.id === part.id ? 'text-foreground' : 'text-muted-foreground',
               )}
             >
-              <span className="block font-display text-[clamp(0.875rem,0.7rem+0.8vw,1.25rem)] font-extrabold">
+              <span className="block font-display text-[clamp(0.875rem,0.75rem+0.5vw,1.0625rem)] font-semibold">
                 {item.title}
               </span>
               <span className="mt-0.5 hidden text-sm sm:block">{item.detail}</span>

@@ -9,16 +9,16 @@ const files = [
   { id: 'setup', label: 'Terminal', side: 'backend', lang: 'sh', code: snippets.setup },
 ] as const;
 
-/** The whole integration, highlighted at build time. Sits on the ink field. */
+/** The whole integration, highlighted at build time. */
 export function CodeTour() {
   return (
     <Tabs defaultValue="server" className="min-w-0 gap-4">
-      <TabsList className="h-auto max-w-full justify-start overflow-x-auto rounded-full bg-muted p-1 group-data-horizontal/tabs:h-auto">
+      <TabsList className="h-auto max-w-full justify-start overflow-x-auto rounded-full bg-fill p-1 group-data-horizontal/tabs:h-auto">
         {files.map((file) => (
           <TabsTrigger
             key={file.id}
             value={file.id}
-            className="h-10 flex-none rounded-full px-4 text-[0.9375rem] font-bold text-muted-foreground hover:text-white data-active:bg-pink data-active:text-ink dark:data-active:border-transparent dark:data-active:bg-pink dark:data-active:text-ink"
+            className="h-10 flex-none rounded-full px-4 text-[0.9375rem] font-medium text-muted-foreground"
           >
             {file.label}
           </TabsTrigger>

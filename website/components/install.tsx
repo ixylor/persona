@@ -61,9 +61,9 @@ function InstallSide({ side, title, packages }: (typeof sides)[number]) {
                 setActive(item.id);
               }}
               className={cn(
-                'min-h-10 rounded-full px-3.5 text-[0.9375rem] font-bold transition-colors',
+                'min-h-10 rounded-full px-3.5 text-[0.9375rem] font-medium transition-colors',
                 item.id === current.id
-                  ? 'bg-muted text-foreground'
+                  ? 'bg-fill text-foreground'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
@@ -72,7 +72,7 @@ function InstallSide({ side, title, packages }: (typeof sides)[number]) {
           ))}
         </div>
       </div>
-      <div className="field-ink mt-3 flex min-h-20 items-center justify-between gap-3 rounded-lg py-3 pr-2 pl-5">
+      <div className="mt-3 flex min-h-20 items-center justify-between gap-3 rounded-lg border py-3 pr-2 pl-5">
         <code className="min-w-0 font-mono text-[0.9375rem] leading-6">
           {current.command.split(' ').map((word, index) => (
             // Each word stays whole, so a package name never breaks at its hyphen.

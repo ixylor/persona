@@ -61,19 +61,19 @@ function theme(name: string, type: 'light' | 'dark', tones: Tones): ThemeRegistr
 /** Code colours on light and dark surfaces. Every tone passes AA on its code background. */
 export const codeThemes = {
   light: theme('persona-light', 'light', {
-    text: '#14163a',
-    comment: '#5d6289',
-    keyword: '#1a39e0',
-    string: '#a81f5b',
-    callable: '#0b5f73',
-    value: '#9a3b12',
+    text: '#17181c',
+    comment: '#6b6e78',
+    keyword: '#5f626b',
+    string: '#2f4be0',
+    callable: '#17181c',
+    value: '#2f4be0',
   }),
   dark: theme('persona-dark', 'dark', {
-    text: '#e6e9ff',
-    comment: '#9298c6',
-    keyword: '#a9b6ff',
-    string: '#ffb3c7',
-    callable: '#8fe0ea',
-    value: '#ffc39a',
+    text: '#ededf0',
+    comment: '#9195a0',
+    keyword: '#a2a5ae',
+    string: '#a5b2ff',
+    callable: '#ededf0',
+    value: '#a5b2ff',
   }),
 };

@@ -7,8 +7,6 @@ import { cn } from '@/lib/utils';
 export interface CallEvent {
   /** Name your server receives. */
   name: string;
-  /** Colour of the dot: plain, trouble for the user, or a change in the call. */
-  tone: 'plain' | 'trouble' | 'change';
   /** What happened, in plain words. */
   title: string;
   /** What to know about it. */
@@ -16,8 +14,6 @@ export interface CallEvent {
   /** Highlighted handler code. */
   html: string;
 }
-
-const dot = { plain: 'bg-white', trouble: 'bg-coral', change: 'bg-pink' } as const;
 
 /** The events as buttons on a line (wrapped buttons on small screens), and the chosen one below. */
 export function EventLine({ events }: { events: readonly CallEvent[] }) {
@@ -28,7 +24,7 @@ export function EventLine({ events }: { events: readonly CallEvent[] }) {
       <div
         role="group"
         aria-label="Events of a call"
-        className="flex flex-wrap gap-2 lg:grid lg:grid-cols-9 lg:gap-0 lg:border-t-[5px]"
+        className="flex flex-wrap gap-2 lg:grid lg:grid-cols-9 lg:gap-0 lg:border-t lg:border-t-muted-foreground"
       >
         {events.map((item, i) => (
           <button
@@ -39,18 +35,17 @@ export function EventLine({ events }: { events: readonly CallEvent[] }) {
               setActive(i);
             }}
             className={cn(
-              'relative flex min-h-11 items-center gap-2 rounded-full border-2 px-4 font-mono text-sm font-semibold transition-colors lg:min-h-16 lg:rounded-md lg:border-0 lg:px-0 lg:pt-4',
+              'relative flex min-h-11 items-center gap-2 rounded-full border px-4 font-mono text-sm font-medium transition-colors lg:min-h-14 lg:rounded-md lg:border-0 lg:px-0 lg:pt-3',
               i === active
-                ? 'max-lg:border-white max-lg:bg-white max-lg:text-ink'
-                : 'text-muted-foreground hover:text-white',
+                ? 'max-lg:border-foreground max-lg:ring-1 max-lg:ring-foreground'
+                : 'text-muted-foreground hover:text-foreground',
             )}
           >
             <span
               aria-hidden="true"
               className={cn(
-                'size-3 shrink-0 rounded-full transition-[scale] lg:absolute lg:-top-[1.0625rem] lg:left-0 lg:size-7 lg:border-[5px] lg:border-cobalt',
-                dot[item.tone],
-                i === active && 'max-lg:ring-2 max-lg:ring-ink lg:scale-140',
+                'absolute -top-1.5 left-0 hidden size-[0.6875rem] rounded-full border-2 lg:block',
+                i === active ? 'border-live bg-live' : 'border-muted-foreground bg-muted',
               )}
             />
             {item.name}
@@ -59,13 +54,13 @@ export function EventLine({ events }: { events: readonly CallEvent[] }) {
       </div>
       <div className="mt-8 grid items-start gap-x-14 gap-y-8 lg:mt-10 lg:grid-cols-[1fr_1.25fr]">
         <div aria-live="polite" className="lg:min-h-40">
-          <h3 className="font-display text-[clamp(1.6rem,1.2rem+1.6vw,2.4rem)] leading-[1.1] font-black tracking-tight">
+          <h3 className="font-display text-[clamp(1.35rem,1.1rem+1vw,1.7rem)] leading-[1.2] font-semibold tracking-tight">
             {event.title}
           </h3>
-          <p className="mt-3 text-lg text-muted-foreground">{event.body}</p>
+          <p className="mt-2 text-muted-foreground">{event.body}</p>
         </div>
-        <figure className="field-ink min-w-0 overflow-hidden rounded-lg">
-          <figcaption className="border-b px-5 py-3 text-sm font-semibold">
+        <figure className="min-w-0 overflow-hidden rounded-lg border bg-code">
+          <figcaption className="border-b px-5 py-3 text-sm text-muted-foreground">
             app.py, backend
           </figcaption>
           <div

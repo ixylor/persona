@@ -26,10 +26,10 @@ const tracks: readonly {
 ];
 
 const look: Record<Kind, string> = {
-  user: 'bg-cobalt text-white',
+  user: 'bg-fill',
   pause:
-    'justify-center bg-[repeating-linear-gradient(90deg,var(--link)_0_3px,transparent_3px_10px)]',
-  avatar: 'bg-pink text-ink',
+    'justify-center bg-[repeating-linear-gradient(90deg,var(--border)_0_2px,transparent_2px_9px)]',
+  avatar: 'bg-live text-live-foreground',
 };
 
 /** The same sentence in both input modes, drawn as two calls side by side. */
@@ -39,18 +39,18 @@ export function TurnTracks() {
       {tracks.map((track) => (
         <div key={track.title}>
           <h3 className="title-3">{track.title}</h3>
-          <div className="mt-3 flex h-16 gap-[3px] overflow-hidden rounded-lg">
+          <div className="mt-2.5 flex h-13 gap-[3px] overflow-hidden rounded-lg">
             {track.parts.map((part) => (
               <div
                 key={part.text}
                 style={{ flex: `${String(part.share)} 1 0` }}
                 className={cn(
-                  'flex min-w-0 items-center px-2 text-[clamp(0.8125rem,0.7rem+0.5vw,1.0625rem)] leading-tight font-bold sm:px-5',
+                  'flex min-w-0 items-center px-2 text-[clamp(0.8125rem,0.7rem+0.5vw,1.0625rem)] leading-tight font-medium sm:px-5',
                   look[part.kind],
                 )}
               >
                 {part.kind === 'pause' ? (
-                  <span className="rounded-full bg-background px-2 py-0.5">{part.text}</span>
+                  <span className="bg-background px-2 text-muted-foreground">{part.text}</span>
                 ) : (
                   part.text
                 )}

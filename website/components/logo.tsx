@@ -8,8 +8,6 @@ export const HEAD_PATH =
 export interface LogoMarkProps {
   /** Rendered size in pixels (square). */
   size?: number;
-  /** Colour scheme of the surface the mark sits on. */
-  tone?: 'field' | 'ink';
   /** Extra classes. */
   className?: string;
   /** Accessible name; omit when the mark sits next to visible text. */
@@ -18,16 +16,16 @@ export interface LogoMarkProps {
 
 /**
  * The Ixylor Persona mark: a speaking human profile with a second profile behind it. One
- * conversation, and another provider ready to carry it on. Colours come from the `logo-*`
- * classes in globals.css: one set for the cobalt field and one for the ink field.
+ * conversation, and another provider ready to carry it on. Colours come from the `logo`
+ * class in globals.css.
  */
-export function LogoMark({ size = 32, tone = 'field', className, title }: LogoMarkProps) {
+export function LogoMark({ size = 32, className, title }: LogoMarkProps) {
   return (
     <svg
       viewBox="0 0 64 64"
       width={size}
       height={size}
-      className={cn('shrink-0', `logo-${tone}`, className)}
+      className={cn('logo shrink-0', className)}
       role={title ? 'img' : undefined}
       aria-hidden={title ? undefined : true}
     >
@@ -66,17 +64,17 @@ export interface LogoProps extends Omit<LogoMarkProps, 'title'> {
 }
 
 /** Mark plus the "ixylor persona" wordmark. */
-export function Logo({ size = 34, tone = 'field', className, compact = false }: LogoProps) {
+export function Logo({ size = 32, className, compact = false }: LogoProps) {
   return (
     <span className={cn('inline-flex items-center gap-2', className)}>
-      <LogoMark size={size} tone={tone} />
+      <LogoMark size={size} />
       <span
         className={cn(
-          'font-display whitespace-nowrap text-[1.3rem] leading-none tracking-[-0.03em]',
+          'font-display whitespace-nowrap text-xl leading-none tracking-[-0.03em]',
           compact && 'max-sm:sr-only',
         )}
       >
-        <span className="font-black">ixylor</span> <span className="font-medium">persona</span>
+        <span className="font-bold">ixylor</span> <span className="font-normal">persona</span>
       </span>
     </span>
   );

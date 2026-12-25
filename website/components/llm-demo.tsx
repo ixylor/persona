@@ -85,11 +85,15 @@ const scenarios: readonly Scenario[] = [
   },
 ];
 
-const look: Record<Part, string> = {
-  first: 'border-cobalt bg-cobalt text-white',
-  failed: 'border-coral text-white',
-  next: 'border-pink bg-pink text-ink',
-  ready: 'border-dashed text-muted-foreground',
+const look: Record<Part, { row: string; name: string; status: string }> = {
+  first: { row: '', name: 'font-bold', status: 'font-semibold text-live' },
+  failed: {
+    row: 'text-muted-foreground',
+    name: 'line-through decoration-1',
+    status: 'text-trouble',
+  },
+  next: { row: '', name: 'font-bold', status: 'font-semibold text-live' },
+  ready: { row: 'text-muted-foreground', name: '', status: '' },
 };
 
 /** Break the first LLM and see which one answers, what the avatar says and what happens next. */
@@ -104,35 +108,36 @@ export function LlmDemo() {
         active={active}
         onChoose={setActive}
       />
-      <div className="mt-8 grid gap-x-14 gap-y-10 lg:grid-cols-[1.25fr_1fr]">
-        <ol className="grid content-start gap-2" aria-label="LLMs in the order they are asked">
+      <div className="mt-8 grid gap-x-18 gap-y-10 lg:grid-cols-[1.1fr_1fr]">
+        <ol className="content-start border-t" aria-label="LLMs in the order they are asked">
           {llms.map((llm, i) => {
             const { part, status } = scenario.parts[i] ?? { part: 'ready', status: 'ready' };
             return (
               <li
                 key={llm.name}
                 className={cn(
-                  'flex min-h-[4.5rem] items-center gap-3 rounded-lg border-2 px-4 transition-colors duration-300 sm:gap-4 sm:px-6',
-                  look[part],
+                  'flex min-h-17 items-center gap-4 border-b transition-colors duration-300',
+                  look[part].row,
                 )}
               >
                 <svg
                   viewBox="0 0 24 24"
-                  className="size-6 shrink-0"
+                  className="size-5 shrink-0"
                   fill="currentColor"
                   aria-hidden="true"
                 >
                   <path d={llm.path} />
                 </svg>
-                <span className="font-display text-lg leading-tight font-extrabold sm:text-xl">
-                  {llm.name}
-                </span>
+                <span className={cn('text-lg leading-tight', look[part].name)}>{llm.name}</span>
                 <span
                   className={cn(
-                    'ml-auto shrink-0 text-[0.9375rem] font-bold',
-                    part === 'failed' && 'rounded-full bg-coral px-3 py-0.5 text-ink',
+                    'ml-auto flex shrink-0 items-center gap-2 text-[0.9375rem]',
+                    look[part].status,
                   )}
                 >
+                  {part === 'first' || part === 'next' ? (
+                    <span className="size-2 rounded-full bg-current" aria-hidden="true" />
+                  ) : null}
                   {status}
                 </span>
               </li>
@@ -141,17 +146,17 @@ export function LlmDemo() {
         </ol>
         <div aria-live="polite">
           <p className="text-muted-foreground">The avatar says</p>
-          <p className="mt-1 min-h-[3.9em] font-display text-[clamp(1.4rem,1rem+1.6vw,2rem)] leading-[1.3] font-extrabold tracking-tight">
+          <p className="mt-1 min-h-[3.9em] font-display text-[clamp(1.35rem,1rem+1.3vw,1.8rem)] leading-[1.3] font-semibold tracking-tight">
             {scenario.spoken}
-            {scenario.added ? <span className="text-pink">{scenario.added}</span> : null}
+            {scenario.added ? <span className="text-live">{scenario.added}</span> : null}
           </p>
           <dl className="mt-6 space-y-4">
             <div>
-              <dt className="font-bold">What happened</dt>
+              <dt className="font-semibold">What happened</dt>
               <dd className="text-muted-foreground">{scenario.happened}</dd>
             </div>
             <div>
-              <dt className="font-bold">On the next turn</dt>
+              <dt className="font-semibold">On the next turn</dt>
               <dd className="text-muted-foreground">{scenario.nextTurn}</dd>
             </div>
           </dl>

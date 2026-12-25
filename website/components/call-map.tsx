@@ -13,7 +13,7 @@ function Voice({ x, y, step }: { x: number; y: number; step: number }) {
       y={y - height / 2}
       width="5"
       height={height}
-      className={i < 11 ? 'fill-cobalt dark:fill-white' : 'fill-pink'}
+      className="fill-live"
     />
   ));
 }
@@ -30,7 +30,7 @@ function VoiceRail({ x, from, to }: { x: number; from: number; to: number }) {
         y={from + i * 13}
         width={width}
         height="5"
-        className={i < count / 2 ? 'fill-cobalt dark:fill-white' : 'fill-pink'}
+        className="fill-live"
       />
     );
   });
@@ -44,7 +44,7 @@ function StepNumber({ x, y, n }: { x: number; y: number; n: number }) {
         x={x}
         y={y + 6}
         textAnchor="middle"
-        className="fill-background font-display text-[18px] font-black"
+        className="fill-background font-display text-[18px] font-semibold"
       >
         {n}
       </text>
@@ -62,7 +62,7 @@ function Wordmark({ name, x, y, h }: { name: ProviderLogoName; x: number; y: num
       width={h * 5}
       viewBox={logo.viewBox}
       preserveAspectRatio="xMinYMid meet"
-      className="fill-white"
+      className="fill-foreground"
     >
       <path d={logo.path} />
     </svg>
@@ -73,28 +73,28 @@ function Wordmark({ name, x, y, h }: { name: ProviderLogoName; x: number; y: num
 function AppNode({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <rect width="320" height="260" rx="14" className="fill-ink dark:fill-[#2b2f63]" />
-      <circle cx="22" cy="20" r="5" fill="#ff8a73" />
-      <circle cx="40" cy="20" r="5" fill="#ffb3c7" />
-      <circle cx="58" cy="20" r="5" fill="#ffffff" />
+      <rect width="320" height="260" rx="14" className="fill-card stroke-border" />
+      <circle cx="22" cy="20" r="5" className="fill-border" />
+      <circle cx="40" cy="20" r="5" className="fill-border" />
+      <circle cx="58" cy="20" r="5" className="fill-border" />
       <clipPath id={`tile-${x}-${y}`}>
         <rect x="14" y="40" width="292" height="152" rx="8" />
       </clipPath>
       <g clipPath={`url(#tile-${x}-${y})`}>
-        <rect x="14" y="40" width="292" height="152" fill="#ffb3c7" />
-        <path d={HEAD_PATH} transform="translate(70 46) scale(2.5)" fill="#1a39e0" />
+        <rect x="14" y="40" width="292" height="152" className="fill-fill" />
+        <path d={HEAD_PATH} transform="translate(70 46) scale(2.5)" className="fill-foreground" />
         <path
           d="M212 150q10 10 0 22M224 140q19 20 0 42M236 130q28 30 0 62"
-          stroke="#14163a"
+          className="stroke-live"
           strokeWidth="6"
           strokeLinecap="round"
           fill="none"
         />
       </g>
-      <text x="16" y="222" className="fill-white font-display text-[20px] font-extrabold">
+      <text x="16" y="222" className="fill-foreground font-display text-[20px] font-semibold">
         Your web app
       </text>
-      <text x="16" y="244" className="fill-[#c8ceff] text-[15px]">
+      <text x="16" y="244" className="fill-muted-foreground text-[15px]">
         React room, or your own UI
       </text>
     </g>
@@ -104,11 +104,11 @@ function AppNode({ x, y }: { x: number; y: number }) {
 function ProviderNode({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <rect width="320" height="150" rx="14" className="fill-cobalt" />
-      <text x="24" y="42" className="fill-white font-display text-[20px] font-extrabold">
+      <rect width="320" height="150" rx="14" className="fill-card stroke-border" />
+      <text x="24" y="42" className="fill-foreground font-display text-[20px] font-semibold">
         Avatar provider
       </text>
-      <text x="24" y="65" className="fill-[#dce1ff] text-[15px]">
+      <text x="24" y="65" className="fill-muted-foreground text-[15px]">
         Hears, speaks and draws the face
       </text>
       <Wordmark name="Anam" x={24} y={92} h={30} />
@@ -120,21 +120,21 @@ function ProviderNode({ x, y }: { x: number; y: number }) {
 function ServerNode({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x} ${y})`}>
-      <rect width="320" height="170" rx="14" fill="#ffb3c7" />
-      <g transform="translate(24 24) scale(1.1)" fill="#14163a">
+      <rect width="320" height="170" rx="14" className="fill-card stroke-border" />
+      <g transform="translate(24 24) scale(1.1)" className="fill-foreground">
         <path d={siFastapi.path} />
       </g>
-      <text x="62" y="43" className="fill-ink font-display text-[20px] font-extrabold">
+      <text x="62" y="43" className="fill-foreground font-display text-[20px] font-semibold">
         Your FastAPI server
       </text>
-      <text x="24" y="76" className="fill-ink text-[15px]">
+      <text x="24" y="76" className="fill-muted-foreground text-[15px]">
         Holds the keys, the limits and the history
       </text>
-      <rect x="16" y="94" width="288" height="60" rx="8" className="fill-ink" />
-      <text x="30" y="119" className="fill-white text-[16px] font-bold">
+      <rect x="16" y="94" width="288" height="60" rx="8" className="fill-fill" />
+      <text x="30" y="119" className="fill-foreground text-[16px] font-semibold">
         Your LLM writes each reply
       </text>
-      <text x="30" y="140" className="fill-[#c8ceff] text-[15px]">
+      <text x="30" y="140" className="fill-muted-foreground text-[15px]">
         Your code, or a built-in LLM
       </text>
     </g>
@@ -164,15 +164,15 @@ export function CallMap() {
           Video, sound and mic go direct
         </text>
 
-        <path d="M336 262H824" strokeWidth="3" className={line} />
-        <path d="M812 253l13 9-13 9" strokeWidth="3" className={line} />
+        <path d="M336 262H824" strokeWidth="1.5" className={line} />
+        <path d="M812 253l13 9-13 9" strokeWidth="1.5" className={line} />
         <StepNumber x={580} y={262} n={1} />
         <text x={580} y={306} textAnchor="middle" className={label}>
           Start, heartbeat, end
         </text>
 
-        <path d="M900 162V218" strokeWidth="3" className={line} />
-        <path d="M891 206l9 13 9-13" strokeWidth="3" className={line} />
+        <path d="M900 162V218" strokeWidth="1.5" className={line} />
+        <path d="M891 206l9 13 9-13" strokeWidth="1.5" className={line} />
         <StepNumber x={940} y={190} n={3} />
         <text x={968} y={196} className={label}>
           Asks for each reply
@@ -188,8 +188,8 @@ export function CallMap() {
         <VoiceRail x={346} from={56} to={700} />
         <AppNode x={0} y={0} />
 
-        <path d="M34 270V338" strokeWidth="3" className={line} />
-        <path d="M25 326l9 13 9-13" strokeWidth="3" className={line} />
+        <path d="M34 270V338" strokeWidth="1.5" className={line} />
+        <path d="M25 326l9 13 9-13" strokeWidth="1.5" className={line} />
         <StepNumber x={76} y={304} n={1} />
         <text x={104} y={310} className={label}>
           Start, heartbeat, end
@@ -197,8 +197,8 @@ export function CallMap() {
 
         <ServerNode x={0} y={350} />
 
-        <path d="M34 600V532" strokeWidth="3" className={line} />
-        <path d="M25 544l9-13 9 13" strokeWidth="3" className={line} />
+        <path d="M34 600V532" strokeWidth="1.5" className={line} />
+        <path d="M25 544l9-13 9 13" strokeWidth="1.5" className={line} />
         <StepNumber x={76} y={566} n={3} />
         <text x={104} y={572} className={label}>
           Asks for each reply

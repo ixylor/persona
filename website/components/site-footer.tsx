@@ -32,15 +32,15 @@ const columns = [
 ];
 
 const linkClass =
-  'inline-flex min-h-9 items-center text-muted-foreground underline-offset-4 hover:text-white hover:underline';
+  'inline-flex min-h-9 items-center text-muted-foreground underline-offset-4 hover:text-foreground hover:underline';
 
 /** Footer with links and the developer credit. */
 export function SiteFooter() {
   return (
-    <footer className="field-ink">
+    <footer className="border-t">
       <div className="page grid gap-12 py-14 lg:grid-cols-[1.2fr_2fr]">
         <div>
-          <Logo tone="ink" />
+          <Logo />
           <p className="mt-5 max-w-sm text-muted-foreground">{site.description}</p>
           <p className="mt-5 text-muted-foreground">
             Built by{' '}
@@ -53,7 +53,7 @@ export function SiteFooter() {
         <div className="grid gap-8 sm:grid-cols-3">
           {columns.map((column) => (
             <nav key={column.title} aria-label={column.title}>
-              <p className="font-display text-lg font-extrabold">{column.title}</p>
+              <p className="font-display text-lg font-semibold">{column.title}</p>
               <ul className="mt-2">
                 {column.links.map((link) => (
                   <li key={link.href}>

@@ -16,7 +16,7 @@ export function LanguageDemo() {
   const [active, setActive] = useState(0);
   const language = languages[active];
   return (
-    <div className="grid items-center gap-x-14 gap-y-8 rounded-2xl bg-muted p-6 sm:p-10 lg:grid-cols-[1fr_1.4fr]">
+    <div className="grid items-center gap-x-16 gap-y-8 border-t pt-12 lg:grid-cols-2">
       <div>
         <h3 className="title-3">One setting for the language</h3>
         <p className="mt-2 text-muted-foreground">
@@ -32,10 +32,10 @@ export function LanguageDemo() {
         />
       </div>
       <div aria-live="polite">
-        <code className="font-mono font-semibold">language=&quot;{language.code}&quot;</code>
+        <code className="font-mono text-[0.95em]">language=&quot;{language.code}&quot;</code>
         <p
           lang={language.code}
-          className="mt-4 min-h-[2.4em] font-display text-[clamp(1.6rem,1rem+2.6vw,2.9rem)] leading-[1.2] font-black tracking-tight"
+          className="mt-3 min-h-[2.4em] font-display text-[clamp(1.5rem,1rem+1.8vw,2.2rem)] leading-[1.2] font-semibold tracking-tight"
         >
           {language.greeting}
         </p>

@@ -10,8 +10,8 @@ export function SpeakingFace({ className }: { className?: string }) {
       aria-hidden="true"
       preserveAspectRatio="xMinYMax meet"
     >
-      <path d={HEAD_PATH} transform="translate(-130 -38) scale(7.2)" className="fill-cobalt-deep" />
-      <path d={HEAD_PATH} transform="translate(-60 -28) scale(7.2)" fill="#ffb3c7" />
+      <path d={HEAD_PATH} transform="translate(-130 -38) scale(7.2)" className="fill-border" />
+      <path d={HEAD_PATH} transform="translate(-60 -28) scale(7.2)" className="fill-foreground" />
       {Array.from({ length: 150 }, (_, i) => {
         const phrase = Math.abs(Math.sin(i * 0.17 + 0.5));
         const syllable = Math.abs(Math.sin(i * 1.7) * 0.6 + Math.sin(i * 0.83) * 0.4);
@@ -24,7 +24,7 @@ export function SpeakingFace({ className }: { className?: string }) {
             y={290 - height / 2}
             width="5"
             height={height}
-            fill="#fff"
+            className="fill-live"
           />
         );
       })}
