@@ -7,6 +7,13 @@ jobs:
   python:
     runs-on: ubuntu-latest
     strategy: { matrix: { python: ['3.11', '3.13'] } }
+    # The tests for several servers run on a real Redis as well as on a simulated one.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 15
+    env: { PERSONA_TEST_REDIS_URL: 'redis://127.0.0.1:6379/0' }
     defaults: { run: { working-directory: packages/python } }
     steps:
       # actions/checkout cannot fetch from a SHA-256 repository; git clone detects the format.

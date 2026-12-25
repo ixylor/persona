@@ -682,6 +682,21 @@ def _brain_history(
     return messages
 
 
+def _request_session(body: bytes) -> str | None:
+    """Return the session a provider request is for, or ``None`` when it does not name one."""
+    try:
+        messages = json.loads(body)["messages"]
+        found = {
+            sid
+            for message in messages
+            if message.get("role") == "system" and isinstance(message.get("content"), str)
+            for sid, _ in find_all_markers(message["content"])
+        }
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None  # refused by the route itself
+    return found.pop() if len(found) == 1 else None
+
+
 async def handle_brain(
     request: Request,
     store: SessionStore,

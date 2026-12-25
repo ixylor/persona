@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.6 — unreleased
+
+Applications on 0.4.5 can upgrade without code changes. With one server and the store in memory nothing changes.
+
+### Several servers
+
+- New `RedisStore` in `ixylor_persona.redis` (install `ixylor-persona[redis]`): run calls on several workers or containers. Any request may reach any server. See [Several servers](https://ixylor-persona.vercel.app/docs/several-servers).
+- `max_concurrent_sessions` and `max_sessions_per_user` then count the calls of all servers.
+- Calls move to another server when theirs is restarted or crashes, so a deployment no longer ends them.
+- A loud warning, `cluster.no_shared_store`, when several servers run without a shared store.
+
 ## 0.4.5 — 2026-12-24
 
 Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Rejoining and the new server-driven features use 0.4.5 on both sides.

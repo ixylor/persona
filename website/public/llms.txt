@@ -17,7 +17,7 @@ Use provider keys and `PersonaServer.from_env(brain_mode="provider")`. Supply An
 
 ## Integrate the backend and browser
 
-- Install `pip install ixylor-persona uvicorn`. Mount `app.include_router(server.router, prefix="/persona")` and use `app = FastAPI(lifespan=server.lifespan)`. Run a single worker.
+- Install `pip install ixylor-persona uvicorn`. Mount `app.include_router(server.router, prefix="/persona")` and use `app = FastAPI(lifespan=server.lifespan)`. Run a single worker, or pass `store=RedisStore(url)` from `ixylor_persona.redis` (extra `redis`) to run several servers; without it the SDK logs `cluster.no_shared_store` when it notices a second one.
 - Authenticate the application's Start endpoint. Pass the authenticated user ID to `create_session` for per-user limits, forward the requested input mode, return `grant.model_dump(mode="json")`, and map `SessionStartError` to `HTTPException(error.http_status, detail=error.to_dict())`. Protect or disable the optional SDK Start route with `authorize`.
 - Use `npm install @ixylor/persona` for browser code. Add `@ixylor/persona-react` for React. Mount `<PersonaProvider baseUrl="/persona">` with `<PersonaRoom createSession={callback} />`. The callback posts to your own endpoint, forwards `inputMode` as `input_mode` and returns the fetch response. Use `client.connect({ createSession: callback })` without React.
 - Browser Start order: prepare a working microphone with `await client.prepareMicrophone()` (and `await client.prepareCamera()` when the persona's camera is `required`); call the authenticated customer endpoint to create and return a grant; call `await client.connect({ grant })`. On cancellation before connect, call `client.releaseMicrophone()` and `client.releaseCamera()`. `connect({ createSession, camera })`, named personas and `<PersonaRoom createSession={...} camera="..." />` perform the same pre-flight automatically. A denied microphone or required camera never calls the endpoint. A grant without a prepared microphone fails with `microphone_not_ready`, one requiring an unprepared camera with `camera_not_ready`; both end the grant. A different grant passed while a connect is in flight fails with `connect_in_progress` and is ended.
@@ -38,4 +38,5 @@ Use provider keys and `PersonaServer.from_env(brain_mode="provider")`. Supply An
 - [Browser package reference](https://www.npmjs.com/package/@ixylor/persona)
 - [React package reference](https://www.npmjs.com/package/@ixylor/persona-react)
 - [Deployment](https://ixylor-persona.vercel.app/docs/deployment)
+- [Several servers with Redis](https://ixylor-persona.vercel.app/docs/several-servers)
 - [Cost safety](https://ixylor-persona.vercel.app/docs/cost-safety)

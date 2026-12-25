@@ -29,7 +29,7 @@ Anam and Tavus sessions can accrue charges while they are open. The SDK limits b
 | Graceful shutdown    | The lifespan cancels brain work and drains tracked sessions with a 10-second drain budget. Incomplete stops are logged and still subject to provider caps.                                                                                                                                                                                                                                            |
 | Development mode     | `dev_mode` defaults to `False`. Enabling it sends `test_mode` to Tavus, which prevents the conversation from connecting. Anam still uses its normal session path.                                                                                                                                                                                                                                     |
 
-After a hard crash (SIGKILL or OOM), `InMemoryStore` loses its records and reservations. Previously started calls can keep running under provider-side caps while a replacement process admits new work. A persistent `SessionStore` lets a replacement reconcile tracked attempts. Run one process per store and avoid overlapping deployments.
+After a hard crash (SIGKILL or OOM), `InMemoryStore` loses its records and reservations. Previously started calls can keep running under provider-side caps while a replacement process admits new work. A persistent `SessionStore` lets a replacement reconcile tracked attempts. With [Redis](/docs/several-servers), another server takes the calls over at once.
 
 Apply a session creation rate limit per user or IP in your application's `authorize` hook. The hook has 10 seconds to complete. Request limits also cap session metadata at 8 KiB, client transcript batches at 50 turns of 4,000 characters each and Tavus webhook bodies at 256 KiB. `InMemoryStore` keeps up to 500 brain turns and up to 500 additional client and provider transcript turns. See the [authorization example](/docs/security#authorise-paid-work).
 
@@ -127,4 +127,4 @@ Cleanup requires matching ownership marks. Anam SDK-brain sessions use the SDK c
 
 Check the concurrency limit for your plan with Anam and Tavus. Other applications using the same provider account draw from that capacity.
 
-Set your SDK budget to fit the provider capacity available to your deployment. A provider can reject a start at its own limit, and the SDK can try the next provider. Run [one Python worker](/docs/deployment) to enforce one process-wide budget.
+Set your SDK budget to fit the provider capacity available to your deployment. A provider can reject a start at its own limit, and the SDK can try the next provider. The budget belongs to one process, or to all servers together when they share a [`RedisStore`](/docs/several-servers).

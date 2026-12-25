@@ -85,7 +85,7 @@ app.include_router(server.router, prefix="/persona")
 
 `POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
 
-The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. An invalid request body on an SDK route returns a bounded `422 {"detail": {"error": "invalid_request", "message": ..., "field": ...}}` and never echoes the submitted values. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run the Python app with **one worker process**. The budget lock, brain runs and push-to-talk commits are process-local even with persistent storage.
+The router exposes session, brain and webhook routes and a public `GET /health` under the mount prefix. An invalid request body on an SDK route returns a bounded `422 {"detail": {"error": "invalid_request", "message": ..., "field": ...}}` and never echoes the submitted values. Health returns `{"ok":true}` without session data or provider calls. The lifespan starts the watchdog and orphan sweeper and runs bounded provider cleanup on graceful shutdown. Run **one worker process**, or [several with Redis](/docs/several-servers).
 
 `PersonaServer.from_env()` also reads `PERSONA_RECONNECT_SECONDS`. The wait uses the original session deadline and holds the call's place in the session limits. Calls from older browsers end at the first watchdog stop. End, page exit and `server.end_session()` skip the wait.
 
@@ -156,7 +156,7 @@ The server does not notify the browser. The browser learns about the end in one 
 
 ## Session storage
 
-`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. Implement the async `SessionStore` protocol to retain sessions across restarts. Save every field of the session and its turns, including fields added by later versions.
+`InMemoryStore(ttl_seconds=86400)` keeps records in the current process and lazily expires old entries. The store keeps the most recent 500 turns per session and retains records awaiting cleanup. `RedisStore` shares calls between [several servers](/docs/several-servers). Implement the async `SessionStore` protocol to retain sessions across restarts of one server in a store of your own. Save every field of the session and its turns, including fields added by later versions.
 
 | Method                                          | Contract                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------- |

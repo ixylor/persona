@@ -480,7 +480,7 @@ export default function Home() {
           <div className="grid items-end gap-x-14 gap-y-4 lg:grid-cols-2">
             <h2 className="title-2">Everything it does</h2>
             <p className="lead">
-              Each line opens its guide. <NewMark /> marks what came with {site.version}.
+              Each line opens its guide. <NewMark /> marks the latest additions.
             </p>
           </div>
           <div className="mt-12">

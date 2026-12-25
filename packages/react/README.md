@@ -227,7 +227,7 @@ Returns `TranscriptEvent[]`, initially empty, with ordered partial and final cap
 
 ## Going to production
 
-- Serve over HTTPS and forward the authenticated Start request and SDK routes to the FastAPI backend. Run one worker with the default backend store.
+- Serve over HTTPS and forward the authenticated Start request and SDK routes to the FastAPI backend. Run one worker, or several servers with the Redis store.
 - Enforce limits on the server and keep the room's `createSession` callback tied to Start and microphone permission.
 - Keep End accessible in custom controls and display failures or pending cleanup. Use the SDK watchdog and provider caps for abandoned sessions.
 

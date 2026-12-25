@@ -22,10 +22,10 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeVar, cast
 
@@ -43,7 +43,10 @@ from ._hooks import HOOK_TIMEOUT_SECONDS, _HookDispatcher
 from ._languages import language_label
 from ._logging import _install_json_handler
 from ._preflight import ValidationReport, _brain_error, _Check, _Preflight
-from .brain import Brain, BrainRuns, _dispatch_transcript, handle_brain
+from ._relay import RELAYED, OwnerUnavailableError, Relay
+from ._several import SessionIds, SeveralServersWarning
+from ._shared import LIVE_STOP_STATES, NotOwnerError, SharedStore, held_units, never_opened
+from .brain import Brain, BrainRuns, _dispatch_transcript, _request_session, handle_brain
 from .brains import FallbackBrain, LLMAdapter, brains_from_env
 from .brains.fallback import _EXHAUSTED_LINE
 from .brains.registry import _BUILTINS, _validate_builtin_order
@@ -112,8 +115,6 @@ _MAX_BROWSER_LINES = 50
 """Lines a browser may add to its call: the LLM reads every one of them in every turn."""
 _QUICK_HEARTBEAT_SECONDS = 2
 """Heartbeat interval while the application may want the avatar to say something soon."""
-_LIVE_STOP_STATES = ("none", "pending", "failed")
-"""Attempt stop states that may still cost money (and count against the budget)."""
 _CLEANUP_DEADLINE_SECONDS = 20.0
 """Total time one cleanup pass spends stopping one session's attempts (all retries)."""
 _TRANSLATION_SECONDS = 4.0
@@ -166,6 +167,7 @@ _FAILOVER_LOG_REASONS = {
     "quota",
 }
 
+_LONG_AGO = datetime.min.replace(tzinfo=UTC)
 _T = TypeVar("_T")
 
 
@@ -238,8 +240,16 @@ def _validation_field(exc: RequestValidationError) -> str:
     return ".".join(parts)[:128]
 
 
+_PassOn = Callable[[Request, str, str], Awaitable[Response | None]]
+
+
 class _BoundedRoute(APIRoute):
-    """SDK route whose request-validation errors never echo the request."""
+    """SDK route whose request-validation errors never echo the request.
+
+    A request for one call first goes to the server that owns it, see :meth:`_pass_on`.
+    """
+
+    pass_on: _PassOn | None = None
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
@@ -267,7 +277,14 @@ class _BoundedRoute(APIRoute):
 
                 request = Request(request.scope, receive=limited_receive)
             try:
+                sid = request.path_params.get("sid")
+                if self.pass_on is not None and sid is not None and request.method != "GET":
+                    path = self.path[self.path.rindex("/sessions/") :].replace("{sid}", sid)
+                    if (answer := await self.pass_on(request, sid, path)) is not None:
+                        return answer
                 return await handler(request)
+            except NotOwnerError:
+                raise _call_moved() from None
             except RequestValidationError as exc:
                 detail = {"error": "invalid_request", "message": "The request is invalid."}
                 if field := _validation_field(exc):
@@ -275,6 +292,11 @@ class _BoundedRoute(APIRoute):
                 return JSONResponse({"detail": detail}, status_code=422)
 
         return bounded
+
+
+def _call_moved() -> HTTPException:
+    """The answer when the call is changing servers: browsers and providers ask again."""
+    return HTTPException(503, detail={"error": "call_server_unavailable"})
 
 
 def _session_input(field: str, message: str) -> SessionStartError:
@@ -395,22 +417,6 @@ async def _together(work: Iterable[Awaitable[object]]) -> None:
     for result in await asyncio.gather(*work, return_exceptions=True):
         if isinstance(result, BaseException):
             raise result
-
-
-def _never_opened(session: Session) -> bool:
-    """True for an ended session whose Anam call nobody opened, as far as we know.
-
-    It holds its place in the global budget until that is certain, but one of them must not lock
-    its user out: starting, cancelling and starting again is normal. A call that turns up is
-    stopped. A Tavus call without an id may well be running, so it counts.
-    """
-    unsettled = [a for a in session.attempts if a.stop_state not in ("confirmed", "abandoned")]
-    return (
-        session.status == "ended"
-        and len(unsettled) == 1
-        and unsettled[0].provider == "anam"
-        and unsettled[0].provider_session_id is None
-    )
 
 
 class _HoldAction(BaseModel):
@@ -580,7 +586,8 @@ class PersonaServer:
         self._max_switches_per_session = max_switches_per_session
         self._max_sessions_per_user = max_sessions_per_user
         self._warned_missing_user_id = False
-        # Serializes counting and reserving provider attempts and per-user sessions.
+        # Serializes counting and reserving provider attempts and per-user sessions. A shared
+        # store counts across servers instead, in one step with the write.
         # Always taken after a session lock, never before (lock order: session, then budget).
         self._budget_lock = asyncio.Lock()
         self._last_discovery: datetime | None = None
@@ -628,6 +635,14 @@ class PersonaServer:
         else:
             self._adapters = adapters
         self._locks = _SessionLocks()
+        self._shared = self.store if isinstance(self.store, SharedStore) else None
+        self._relay: Relay | None = None
+        """Set while the lifespan runs with a shared store."""
+        self._ids = SessionIds(brain_secret or anam_api_key or tavus_api_key or "", clock)
+        self._several = SeveralServersWarning(self._ids, clock)
+        self._store_failed = False
+        self._store_back: datetime | None = None
+        """When the store answered again after it had failed."""
         self._log_key = secrets.token_bytes(32)
         self._runs = BrainRuns()
         self._translations: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -646,7 +661,17 @@ class PersonaServer:
         self._old_browsers: set[str] = set()
         """Sessions whose browser is older than 0.4.5: it neither reports silence nor says lines."""
         self._claim_delays: tuple[float, ...] = (2.0, 2.0, 3.0, 5.0, 8.0, 15.0)
-        self.router = APIRouter(route_class=_BoundedRoute)
+        route_class: type[_BoundedRoute] = _BoundedRoute
+        if self._shared is not None:
+            self._shared.unopened = self._unopened
+            pass_on = self._pass_on
+
+            class _OwnedRoute(_BoundedRoute):
+                """Route of a server that shares its calls with others."""
+
+            _OwnedRoute.pass_on = staticmethod(pass_on)
+            route_class = _OwnedRoute
+        self.router = APIRouter(route_class=route_class)
 
         self._routes()
 
@@ -905,7 +930,7 @@ class PersonaServer:
             return None
         # A task of its own: a caller that times out, or a brain ending its own session (which
         # cancels the brain), must not interrupt a stop that is already under way.
-        task = asyncio.create_task(self._end_by_id(session_id, reason[:_END_REASON_MAX_CHARS]))
+        task = asyncio.create_task(self._end_anywhere(session_id, reason[:_END_REASON_MAX_CHARS]))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return await asyncio.shield(task)
@@ -922,6 +947,13 @@ class PersonaServer:
         line = _line(text)
         if not _SID.fullmatch(session_id):
             return False
+        if self._relay is not None:
+            answer = await self._relay.method(session_id, "say", text=line)
+            if answer is not None:
+                return bool(answer[0])
+        return await self._say(session_id, line)
+
+    async def _say(self, session_id: str, line: str) -> bool:
         async with self._locks.hold(session_id):
             session = await self.store.get(session_id)
             if session is None or session.status == "ended" or session_id in self._unreported_ends:
@@ -933,6 +965,71 @@ class PersonaServer:
             session.lines.append(PendingLine(uuid.uuid4().hex, line, while_idle=idle))
             await self.store.update(session)
             return True
+
+    async def _end_anywhere(self, sid: str, reason: str) -> Literal["confirmed", "pending"] | None:
+        """End a call on the server that owns it."""
+        if self._relay is not None:
+            answer = await self._relay.method(sid, "end", reason=reason)
+            if answer is not None:
+                return cast(Literal["confirmed", "pending"] | None, answer[0])
+        return await self._end_by_id(sid, reason)
+
+    async def _run_for_other(self, method: str, header: dict[str, Any]) -> object:
+        """Run a server method that another server passed on, because this one owns the call."""
+        sid, values = header["sid"], header["values"]
+        if method == "say":
+            return await self._say(sid, values["text"])
+        return await self._end_by_id(sid, values["reason"])
+
+    async def _pass_on(self, request: Request, sid: str, path: str) -> Response | None:
+        """Return the owner's answer to a request for one call; ``None`` when this server is it."""
+        if self._relay is None or request.scope.get(RELAYED) or not _SID.fullmatch(sid):
+            return None
+        names = ["content-type", "x-tavus-signature"]
+        if not path.startswith("/brain/"):
+            names.append("authorization")
+        headers = {name: value for name in names if (value := request.headers.get(name))}
+        body = await request.body()
+        try:
+            answer = await self._relay.request(sid, path, headers, body)
+        except OwnerUnavailableError:
+            raise _call_moved() from None
+        except Exception as exc:  # noqa: BLE001 - the store's own errors, whatever it is made of
+            self._log_failure("cluster.store_failed", exc, session_id=sid)
+            raise HTTPException(503, detail={"error": "session_store_unavailable"}) from None
+        if answer is not None and answer.status_code >= 400 and isinstance(answer.body, bytes):
+            # Raised, as the owner did, so that the application's own error handlers see it.
+            try:
+                content = json.loads(answer.body)
+            except ValueError:
+                return answer
+            if isinstance(content, dict) and content.keys() == {"detail"}:
+                raise HTTPException(answer.status_code, detail=content["detail"])
+        return answer
+
+    async def _handles(self, sid: str) -> bool:
+        """True when this server looks after the call."""
+        return self._relay is None or await self._relay.here(sid)
+
+    def _took_over(self, sid: str) -> None:
+        _log.warning(
+            "cluster.call_taken_over",
+            extra={
+                "event": "cluster.call_taken_over",
+                "session_id": sid,
+                "provider": None,
+                "attempt": None,
+            },
+        )
+
+    def _lost_call(self, sid: str) -> None:
+        """Another server took the call: whatever this one still does for it is void."""
+        task = asyncio.create_task(self._runs.cancel_session(sid))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def _unopened(self, session: Session) -> bool:
+        return never_opened(session) and not any(sid == session.id for sid, _ in self._claims)
 
     async def _end_by_id(
         self, sid: str, reason: str = ""
@@ -954,7 +1051,7 @@ class PersonaServer:
         check: _Check,
     ) -> SessionGrant:
         self._require_lifespan()
-        sid = "ps_" + uuid.uuid4().hex[:26]
+        sid = self._ids.new()
         token = secrets.token_urlsafe(32)
         order = persona.failover.order
         assert order is not None  # Persona preparation resolves inherited orders.
@@ -1481,8 +1578,8 @@ class PersonaServer:
                 try:
                     await self._bind_anam(sid, provider_id)
                 except HTTPException as exc:
-                    if exc.status_code == 503:
-                        self._keep_claim(sid, provider_id)
+                    if exc.status_code == 503 and self._keep_claim(sid, provider_id):
+                        await self._recount(sid)
                     raise
                 return {"ok": True}
 
@@ -1577,6 +1674,11 @@ class PersonaServer:
                 raise HTTPException(401, detail={"error": "unauthorized"})
             if self._brain is None:
                 raise HTTPException(403, detail={"error": "provider_brain"})
+            if self._relay is not None and not request.scope.get(RELAYED):
+                sid = _request_session(await request.body())
+                path = "/brain/v1/chat/completions"
+                if sid is not None and (passed := await self._pass_on(request, sid, path)):
+                    return passed
             return await self._answer(request)
 
         for path in (
@@ -1586,8 +1688,8 @@ class PersonaServer:
         ):
             router.add_api_route(path, brain_route, methods=["POST"])
 
-        @router.post("/webhooks/tavus")
-        async def tavus_webhook(request: Request) -> dict[str, bool]:
+        @router.post("/webhooks/tavus", response_model=None)
+        async def tavus_webhook(request: Request) -> dict[str, bool] | Response:
             if not self._callback_secret.strip():
                 raise HTTPException(404, detail={"error": "not_found"})
             raw = bytearray()
@@ -1595,6 +1697,7 @@ class PersonaServer:
                 if len(raw) + len(chunk) > _MAX_WEBHOOK_BYTES:
                     raise HTTPException(413, detail={"error": "webhook_too_large"})
                 raw.extend(chunk)
+            request._body = bytes(raw)  # read in full: it may have to be passed on
             if not verify_signature(
                 bytes(raw), request.headers.get("x-tavus-signature"), self._callback_secret
             ):
@@ -1608,6 +1711,14 @@ class PersonaServer:
             if not isinstance(event, dict):
                 self._log_webhook_rejected()
                 raise HTTPException(400, detail={"error": "invalid_json"})
+            if self._relay is not None and not request.scope.get(RELAYED):
+                # Its owner remembers what it has handled already.
+                conversation = str(event.get("conversation_id", ""))
+                known = await self.store.find_by_provider_session(conversation)
+                if known is not None:
+                    passed = await self._pass_on(request, known.id, "/webhooks/tavus")
+                    if passed is not None:
+                        return passed
             key = "|".join(
                 str(event.get(k, "")) for k in ("conversation_id", "event_type", "timestamp")
             )
@@ -1647,8 +1758,18 @@ class PersonaServer:
             self._hooks,
             self._brain_first,
             self._brain_idle,
-            admission_lock=self._locks.hold,
+            admission_lock=self._hold_for_brain,
         )
+
+    @asynccontextmanager
+    async def _hold_for_brain(self, sid: str) -> AsyncIterator[None]:
+        self._check_server(sid)
+        async with self._locks.hold(sid):
+            yield
+
+    def _check_server(self, sid: str) -> None:
+        if self._shared is None:
+            self._several.check(sid)
 
     async def _handle_webhook(self, event: dict[str, object], key: str) -> None:
         kind = event.get("event_type")
@@ -1733,6 +1854,7 @@ class PersonaServer:
         """
         if not _SID.fullmatch(sid):
             raise HTTPException(404, detail={"error": "session_not_found"})
+        self._check_server(sid)
         if not token:
             raise HTTPException(401, detail={"error": "unauthorized"})
         session = await self.store.get(sid)
@@ -1906,7 +2028,12 @@ class PersonaServer:
         await self.store.update(session)
         return
 
-    def _keep_claim(self, sid: str, provider_id: str) -> None:
+    async def _recount(self, sid: str) -> None:
+        """Have a shared store see whether this call counts against its user's limit."""
+        if self._shared is not None and (session := await self.store.get(sid)) is not None:
+            await self.store.update(session)
+
+    def _keep_claim(self, sid: str, provider_id: str) -> bool:
         """Go on verifying a reported call that Anam does not show yet.
 
         The browser retries too, but it may be gone: without this, a call that ended within
@@ -1914,7 +2041,7 @@ class PersonaServer:
         """
         claim = (sid, provider_id)
         if claim in self._claims or sum(s == sid for s, _ in self._claims) >= _MAX_CLAIMS:
-            return
+            return False
 
         async def verify() -> None:
             try:
@@ -1936,6 +2063,7 @@ class PersonaServer:
         task = self._claims[claim] = asyncio.create_task(verify())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return True
 
     async def _lookup_anam_attempt(self, session: Session, provider_id: str) -> str | None:
         # The session lock joins lookups for the same session. Keep the most recent result
@@ -1985,14 +2113,27 @@ class PersonaServer:
                 "Per-user session limit skipped: authorize must return a string user_id.",
                 extra={"event": "security.user_id_missing"},
             )
+        if self._shared is not None:
+            try:
+                return await self._shared.admit(
+                    session,
+                    limit=self._max_concurrent_sessions,
+                    user_limit=self._max_sessions_per_user,
+                )
+            except TypeError:
+                raise  # the application's own values: say so instead of "try again"
+            except Exception as exc:  # noqa: BLE001 - the store's own errors
+                self._log_failure("cluster.store_failed", exc, session_id=session.id)
+                raise SessionStartError(
+                    "session_store_unavailable",
+                    "The session could not be saved.",
+                    http_status=503,
+                ) from None
         async with self._budget_lock:
             active = await self.store.list_active()
             if self._max_sessions_per_user is not None and isinstance(user_id, str):
                 own = [s for s in active if s.auth and s.auth.get("user_id") == user_id]
-                unopened = sum(
-                    _never_opened(s) and not any(sid == s.id for sid, _ in self._claims)
-                    for s in own
-                )
+                unopened = sum(map(self._unopened, own))
                 if len(own) - min(unopened, 1) >= self._max_sessions_per_user:
                     return "user_session_limit"
             # _reserve repeats this check when it records each attempt.
@@ -2013,21 +2154,8 @@ class PersonaServer:
 
     @staticmethod
     def _outstanding(active: list[Session], *, starting_sid: str | None = None) -> int:
-        """Provider attempts that may still cost money, across every tracked session.
-
-        Counts each attempt that is live or whose stop is not confirmed (including attempts
-        whose provider id is not known yet), not SDK sessions: a session that switched
-        providers while an old attempt is still unstopped holds two units of budget.
-        """
-        count = 0
-        for session in active:
-            attempts = sum(attempt.stop_state in _LIVE_STOP_STATES for attempt in session.attempts)
-            reserved = session.id != starting_sid and (
-                session.status == "starting"
-                or (session.status == "active" and session.reconnect_until is not None)
-            )
-            count += max(attempts, int(reserved))
-        return count
+        """Provider attempts that may still cost money, across every tracked session."""
+        return sum(held_units(session, starting=session.id == starting_sid) for session in active)
 
     async def _reserve(self, session: Session, provider: ProviderName) -> Attempt:
         """Record a new attempt before the provider is asked to create anything.
@@ -2036,6 +2164,18 @@ class PersonaServer:
         lock, so concurrent creates and failovers can never overshoot it. The recorded
         attempt is the recoverable intent; cleanup finds it even if the request dies.
         """
+        if self._shared is not None:
+            attempt = Attempt(provider, started_at=self._clock())
+            session.attempts.append(attempt)
+            reserved = False
+            try:
+                reserved = await self._shared.reserve(session, limit=self._max_concurrent_sessions)
+            finally:
+                if not reserved:
+                    session.attempts.remove(attempt)
+            if not reserved:
+                raise _BudgetExceededError
+            return attempt
         async with self._budget_lock:
             if (
                 self._outstanding(await self.store.list_active(), starting_sid=session.id)
@@ -2085,7 +2225,7 @@ class PersonaServer:
         except AmbiguousStartError as exc:
             self._log_start_failure(session, provider, exc.__cause__ or exc)
             await self._compensate_start(session, attempt, exc.provider_session_id)
-            if attempt.stop_state in _LIVE_STOP_STATES:
+            if attempt.stop_state in LIVE_STOP_STATES:
                 raise SessionStartError(
                     "providers_failed",
                     "Provider startup could not be reconciled.",
@@ -2573,7 +2713,28 @@ class PersonaServer:
             except Exception as exc:  # noqa: BLE001 - keep sweeping the other sessions
                 self._log_failure("sweeper.session.failed", exc, session_id=session.id)
 
-        await self._bounded(await self.store.list_active(), sweep_one)
+        try:
+            sessions = await self._own_calls()
+        except Exception:
+            self._store_failed = True
+            raise
+        if self._store_failed:
+            # No heartbeat could be recorded meanwhile: that is not the browsers' silence.
+            self._store_failed, self._store_back = False, self._clock()
+        await self._bounded(sessions, sweep_one)
+
+    async def _own_calls(self) -> list[Session]:
+        """Return the sessions this server looks after that may still cost money.
+
+        With a shared store that includes calls whose server is gone: they are taken over.
+        """
+        if self._shared is None or self._relay is None:
+            return await self.store.list_active()
+        sids, taken = await self._shared.take_calls()
+        for sid, before in taken:
+            await self._relay.announce(sid, before)
+        found = [await self.store.get(sid) for sid in sids]
+        return [session for session in found if session is not None]
 
     async def _discover_unbound(self) -> None:
         now = self._clock()
@@ -2586,7 +2747,7 @@ class PersonaServer:
             elapsed >= _DISCOVERY_INTERVAL_SECONDS
             and any(
                 attempt.provider_session_id is None and attempt.stop_state in ("pending", "failed")
-                for session in await self.store.list_active()
+                for session in await self._own_calls()
                 for attempt in session.attempts
             )
         ):
@@ -2616,7 +2777,7 @@ class PersonaServer:
                     elif current.attempts[-1].stop_state == "none":
                         await self._stop_current(current, "heartbeat_lost")
                 elif (
-                    now - current.last_heartbeat_at
+                    now - max(current.last_heartbeat_at, self._store_back or _LONG_AGO)
                 ).total_seconds() > self._heartbeat_timeout_seconds:
                     if current.can_rejoin and self._reconnect_seconds and current.attempts:
                         until = now + timedelta(
@@ -2723,7 +2884,11 @@ class PersonaServer:
         tracked = (
             await self.store.get(sid) if isinstance(sid, str) and _SID.fullmatch(sid) else None
         )
+        if isinstance(sid, str) and _SID.fullmatch(sid):
+            self._check_server(sid)
         if tracked is not None:
+            if not await self._handles(tracked.id):
+                return  # its own server lists it too
             await self._reconcile_listed(
                 tracked.id, provider, identifier, key if isinstance(key, str) else None
             )
@@ -2744,7 +2909,8 @@ class PersonaServer:
                 },
             )
             return
-        await self._stop_stray(str(sid), provider, identifier)
+        if self._shared is None or await self._shared.first(f"stray:{identifier}", 60):
+            await self._stop_stray(str(sid), provider, identifier)
 
     async def _reconcile_listed(
         self, sid: str, provider: ProviderName, identifier: str, key: str | None
@@ -2815,17 +2981,37 @@ class PersonaServer:
             await self._end_session(current, "shutdown")
 
     async def _drain(self) -> None:
-        """End every session this process still tracks and try to confirm their stops."""
+        """End every session this process still tracks and try to confirm their stops.
+
+        With a shared store another running server takes the calls instead: the user keeps
+        talking, and only a reply that is being spoken is cut off.
+        """
         await self._runs.cancel_all()
+        if self._shared is not None:
+            await self._shared.leaving()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_HOOKS_DRAIN_SECONDS):
+                    await self._hooks.idle()  # the next server's callbacks come after ours
 
         async def end_one(session: Session) -> None:
             try:
+                if self._shared is not None:
+                    async with self._locks.hold(session.id):
+                        if await self._shared.hand_over(session.id):
+                            self._log("cluster.call_handed_over", session)
+                            return
                 await self._end_for_shutdown(session.id)
             except Exception as exc:  # noqa: BLE001 - keep draining the others
                 self._log_failure("shutdown.session.failed", exc, session_id=session.id)
 
         # All at once: there is no time to wait for a provider that cannot be reached.
-        await asyncio.gather(*(end_one(session) for session in await self.store.list_active()))
+        await asyncio.gather(*(end_one(session) for session in await self._own_calls()))
+
+    async def _left_calls(self) -> list[Session]:
+        active = await self.store.list_active()
+        if self._shared is None:
+            return active
+        return [session for session in active if await self._shared.own(session.id)]
 
     async def _shutdown(self) -> None:
         # A verification holds its session's lock while it waits for Anam; the drain needs it.
@@ -2839,7 +3025,7 @@ class PersonaServer:
         except Exception as exc:  # noqa: BLE001 - includes the bounded-time TimeoutError
             self._log_failure("shutdown.drain.failed", exc)
         try:
-            left = [s.id for s in await self.store.list_active()]
+            left = [s.id for s in await self._left_calls()]
         except Exception as exc:  # noqa: BLE001 - report and finish shutting down
             self._log_failure("shutdown.drain.failed", exc)
             left = []
@@ -2862,6 +3048,7 @@ class PersonaServer:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         self._anam_lookups.clear()
+        await self._leave_others()
         for adapter in self._owned_adapters:
             try:
                 await adapter.aclose()
@@ -2877,6 +3064,33 @@ class PersonaServer:
                     await close()
             except Exception as exc:  # noqa: BLE001 - close the remaining clients
                 self._log_failure("shutdown.brain_close.failed", exc)
+
+    async def _join_others(self) -> None:
+        """Start to share calls with other servers. Raises when the store cannot be reached."""
+        if self._shared is None:
+            self._several.check_start()
+            return
+        inner = FastAPI(openapi_url=None)
+        inner.include_router(self.router)
+        self._relay = Relay(
+            self._shared,
+            inner,
+            brain_secret=self._secret.decode("utf-8"),
+            run=self._run_for_other,
+            taken=self._took_over,
+            lost=self._lost_call,
+        )
+        await self._shared.open(self._relay.receive)
+
+    async def _leave_others(self) -> None:
+        if self._shared is None or self._relay is None:
+            return
+        await self._relay.close()
+        self._relay = None
+        try:
+            await self._shared.close()
+        except Exception as exc:  # noqa: BLE001 - the others notice the silence
+            self._log_failure("cluster.leave_failed", exc)
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
@@ -2902,6 +3116,7 @@ class PersonaServer:
                         persona.name,
                         extra={"event": "security.hosted_anam_prompt"},
                     )
+            await self._join_others()
             try:
                 await asyncio.wait_for(self._sweep_orphans(), _INITIAL_SWEEP_SECONDS)
             except Exception as exc:  # noqa: BLE001 - retain watchdog even if startup sweep fails

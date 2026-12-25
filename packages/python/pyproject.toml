@@ -1,6 +1,6 @@
 [project]
 name = "ixylor-persona"
-version = "0.4.5"
+version = "0.4.6"
 description = "Server SDK for real-time avatar personas (Anam, Tavus) with your own LLM and automatic failover"
 readme = "README.md"
 authors = [
@@ -47,6 +47,9 @@ anthropic = [
 google = [
     "google-genai>=1.67",
 ]
+redis = [
+    "redis>=5.0.1",
+]
 
 [build-system]
 requires = ["uv_build>=0.9.6,<0.10.0"]
@@ -55,6 +58,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "anthropic>=2.23.0",
+    "fakeredis[lua]>=2.42.0",
     "google-genai>=3.12.0",
     "hypothesis>=6.177.1",
     "mypy>=2.5.0",
@@ -64,6 +68,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "pytest-socket>=0.8.1",
     "python-dotenv>=1.2.4",
+    "redis>=8.2.1",
     "respx>=0.23.1",
     "ruff>=0.17.8",
     "types-pyyaml>=6.0.12.20261217",

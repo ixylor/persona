@@ -11,7 +11,7 @@ export const site = {
   npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
   npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
   author: 'Vikas Patel',
-  version: '0.4.5',
+  version: '0.4.6',
 } as const;
 
 /** Links in the top bar and the mobile menu. */
@@ -79,6 +79,7 @@ export const docsNav: DocGroup[] = [
       { href: '/docs/cli', title: 'CLI' },
       { href: '/docs/security', title: 'Security' },
       { href: '/docs/deployment', title: 'Deployment' },
+      { href: '/docs/several-servers', title: 'Several servers' },
       { href: '/docs/troubleshooting', title: 'Troubleshooting' },
     ],
   },

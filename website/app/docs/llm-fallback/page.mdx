@@ -164,4 +164,4 @@ Each switch is logged without any prompt or reply text, so you can see which LLM
 | `brain.llm.circuit_closed` | INFO    | `llm`                                              |
 | `brain.llm.exhausted`      | ERROR   | `tried`                                            |
 
-All carry `session_id` and `generation_id`. Session and circuit state live in each server process. With several workers, each keeps its own.
+All carry `session_id` and `generation_id`. Circuit state lives in each server process. With [several servers](/docs/several-servers), each keeps its own.

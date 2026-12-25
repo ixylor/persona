@@ -271,7 +271,7 @@ The SDK also preserves stable error codes returned by your server, including Fas
 
 ## Going to production
 
-- Use HTTPS for media permissions and keep the FastAPI backend on one worker with its default store.
+- Use HTTPS for media permissions and keep the FastAPI backend on one worker, or run several servers with its Redis store.
 - Obtain grants through an authenticated endpoint. Keep capabilities in memory and use `createSession` on Start.
 - Call `session.end()` on explicit exit or UI teardown and display its stop state if you need confirmation. Cap session duration and concurrency on the server.
 
