@@ -11,7 +11,7 @@ export const metadata = {
 
 ## A. Your own LLM through the SDK brain
 
-Use your own brain function, or configure Azure OpenAI, Anthropic or Google through `brains=` and `brain_order`. Put provider keys, `PERSONA_PUBLIC_BASE_URL` and `PERSONA_BRAIN_SECRET` in the server environment. With Tavus, also set `PERSONA_TAVUS_CALLBACK_SECRET`. Mount the SDK router and start FastAPI so the public HTTPS origin can reach `/persona/health`.
+Use your own brain function, or configure Azure OpenAI, Anthropic or Google through `brains=` and `brain_order`. Put provider keys, `PERSONA_PUBLIC_BASE_URL` and `PERSONA_BRAIN_SECRET` in the server environment. With Tavus, also set `PERSONA_TAVUS_CALLBACK_SECRET`. Mount the SDK and start your server so the public HTTPS origin can reach `/persona/health`.
 
 | Provider | Resource                                                         | Where to save the ID |
 | -------- | ---------------------------------------------------------------- | -------------------- |
@@ -20,11 +20,26 @@ Use your own brain function, or configure Azure OpenAI, Anthropic or Google thro
 
 For Tavus setup only, supply `TAVUS_DEFAULT_FACE_ID` or pass `--personas` with a Tavus face to seed the default PAL. Each session chooses its face and greeting in code. The SDK provisions a reusable PAL at runtime for SDK-mode voice, perception or turn-taking variants.
 
+<ServerCode>
+<InPython>
+
 ```sh title="One-time deployment setup"
 ixylor-persona setup --public-base-url https://persona.example.com
 # Save the printed IDs in the server environment and restart FastAPI.
 ixylor-persona check
 ```
+
+</InPython>
+<InNode>
+
+```sh title="One-time deployment setup"
+npx ixylor-persona setup --public-base-url https://persona.example.com
+# Save the printed IDs in the server environment and restart the server.
+npx ixylor-persona check
+```
+
+</InNode>
+</ServerCode>
 
 Use the HTTPS origin without the mount prefix. If you mount at a path other than `/persona`, pass the same `--prefix` to setup, check and the server. Setup waits up to 60 seconds by default for DNS and HTTPS health. Preview with `--dry-run`. Rerun with `--replace` when you change the public URL or mount prefix, or rotate `PERSONA_BRAIN_SECRET`. Each deployment needs its own LLM and PAL, see [below](#a-second-deployment-on-the-same-account). Run `check --verify-brain-secret` against your deployment after restarting it with the new settings. Setup verifies SDK ownership before writing an existing resource, and `--replace` refuses any LLM or PAL that a persona marks as provider-hosted, before any provider request. [CLI](/docs/cli)
 

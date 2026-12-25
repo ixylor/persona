@@ -13,6 +13,9 @@ Deployment setup happens once for the SDK brain. At runtime your app chooses the
 
 The browser sends a preset name and its same-origin sign-in cookie. Keep the approved prompt, avatar, voice, and provider order on the server or in a database. Replace the example's `require_user` import with your application's authentication dependency. Apply your application's creation rate limit in that dependency or at the start endpoint.
 
+<ServerCode>
+<InPython>
+
 ```python
 import asyncio
 from collections.abc import Awaitable
@@ -106,6 +109,97 @@ async def start(
     return grant.model_dump(mode="json")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import express from 'express';
+import {
+  buildPersona,
+  PersonaServer,
+  SessionStartError,
+  type InputMode,
+} from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { requireUser } from './auth'; // Returns the signed-in user's stable ID, or null.
+import { brain } from './brain';
+
+const server = PersonaServer.fromEnv({ brain, authorize: () => null, maxSessionsPerUser: 1 });
+await server.start();
+const app = express();
+app.use(toNodeHandler(server));
+
+const PRESETS = new Map([
+  [
+    'coach',
+    {
+      prompt: 'Coach the caller in short sentences.',
+      avatarId: 'my-avatar-id',
+      voiceId: 'my-voice-id',
+    },
+  ],
+  [
+    'guide',
+    {
+      prompt: 'Help the caller get started.',
+      avatarId: 'my-other-avatar-id',
+      voiceId: 'my-other-voice-id',
+    },
+  ],
+]);
+
+app.post('/api/avatar/start', express.json(), async (request, response) => {
+  const userId = await requireUser(request);
+  if (!userId) {
+    response.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  const body = (request.body ?? {}) as { preset?: string; input_mode?: InputMode };
+  const preset = PRESETS.get(body.preset ?? '');
+  if (!preset) {
+    response.status(422).json({ error: 'invalid_request', field: 'preset' });
+    return;
+  }
+  // Give the start up when the browser leaves meanwhile.
+  const gone = new AbortController();
+  response.once('close', () => gone.abort());
+  try {
+    const persona = buildPersona({
+      prompt: preset.prompt,
+      greeting: 'Hi! What would you like to work on?',
+      providers: ['anam', 'tavus'],
+      anam: { avatarId: preset.avatarId, voiceId: preset.voiceId, language: 'en' },
+      tavus: {
+        faceId: 'my-tavus-face',
+        tts: { engine: 'cartesia', externalVoiceId: 'my-cartesia-voice' },
+      },
+      maxSessionSeconds: 300,
+    });
+    const grant = await server.createSession(persona, {
+      userId,
+      metadata: { preset: body.preset },
+      inputMode: body.input_mode,
+      signal: gone.signal,
+    });
+    response.json(grant);
+  } catch (error) {
+    if (gone.signal.aborted) return; // nobody is there to answer
+    if (!(error instanceof SessionStartError)) throw error;
+    response.status(error.httpStatus).json(error);
+  }
+});
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+`signal` gives the start up when the browser leaves. In a framework with web requests, pass `request.signal`.
+
+</InNode>
+
 FastAPI's default 422 response for an invalid request body echoes the submitted values. Add an exception handler for `RequestValidationError` that returns only `{"error": "invalid_request", "field": ...}`, as in the [Python README example](https://pypi.org/project/ixylor-persona/). The SDK's own routes already answer `422 {"detail": {"error": "invalid_request", "message", "field"}}` and never echo the input.
 
 The disconnect watcher reads ASGI messages after FastAPI has parsed the body. If the browser leaves during startup, it cancels creation and lets the SDK reconcile any provider request already dispatched. Use the SDK lifespan so the watchdog can finish pending cleanup. The `authorize` hook above disables the optional SDK start route while your endpoint owns authentication. The session capability still authorizes the rest of the SDK's session routes. Use a server-side allow-list for provider identifiers and settings such as `tts.api_key_env`.
@@ -135,6 +229,9 @@ With the browser core, pass the same `createSession` callback to `client.connect
 
 Pass `language` to hold the whole call in one language, for example the one your user chose:
 
+<ServerCode>
+<InPython>
+
 ```python
 persona = build_persona(
     prompt="You are a calm sales coach.",
@@ -143,6 +240,23 @@ persona = build_persona(
     anam=AnamSettings(avatar_id=avatar_id, voice_id=voice_id),
 )
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend"
+import { buildPersona } from '@ixylor/persona-server';
+
+export const persona = buildPersona({
+  prompt: 'You are a calm sales coach.',
+  greeting: 'Hi! What would you like to practise?',
+  language: 'es',
+  anam: { avatarId: 'your-avatar', voiceId: 'your-voice' },
+});
+```
+
+</InNode>
+</ServerCode>
 
 The LLM is told to speak Spanish in every reply, the greeting is translated, and the provider listens for Spanish. Choose a voice that speaks it. For your own wording, the greeting's rules and custom brains, see [Language](/docs/personas#language).
 

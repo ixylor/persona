@@ -15,17 +15,31 @@ the same room, and the transcript, input mode and devices come along.
 
 ## What you install
 
-| Package                 | Where it runs | What it does                                                       |
-| ----------------------- | ------------- | ------------------------------------------------------------------ |
-| `ixylor-persona`        | Your server   | FastAPI routes, provider sessions, the brain endpoint, cost safety |
-| `@ixylor/persona`       | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
-| `@ixylor/persona-react` | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
+| Package                  | Where it runs | What it does                                                       |
+| ------------------------ | ------------- | ------------------------------------------------------------------ |
+| `ixylor-persona`         | Your server   | FastAPI routes, provider sessions, the brain endpoint, cost safety |
+| `@ixylor/persona-server` | Your server   | The same server for Node.js: Express, Fastify, Next.js and others  |
+| `@ixylor/persona`        | The browser   | Provider adapters, failover, devices, push to talk, transcript     |
+| `@ixylor/persona-react`  | The browser   | `<PersonaRoom/>` and hooks, themable and accessible                |
 
 The backend and the frontend are installed separately, each in its own project.
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · Python server (FastAPI)"
 pip install ixylor-persona
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Backend · Node.js server"
+npm install @ixylor/persona-server
+```
+
+</InNode>
+</ServerCode>
 
 ```sh title="Frontend · browser app (React)"
 npm install @ixylor/persona @ixylor/persona-react

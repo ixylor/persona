@@ -53,6 +53,9 @@ For the SDK brain, run [Provider setup](/docs/provider-setup) once for your depl
   max_session_seconds: 180
 ```
 
+<ServerCode>
+<InPython>
+
 ```python title="Register a persona from Python"
 from ixylor_persona import Persona
 
@@ -64,6 +67,23 @@ config = {
 }
 server.set_persona(Persona.model_validate(config))
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Register a persona from code"
+import { server } from './persona';
+
+server.setPersona({
+  name: 'guide',
+  prompt: 'Give a concise answer.',
+  failover: { order: ['anam'] },
+  providers: { anam: { avatarId: 'avatar-id', voiceId: 'voice-id' } },
+});
+```
+
+</InNode>
+</ServerCode>
 
 `set_persona(config)` accepts the mapping directly. `load_personas(source)` returns a list of validated models. For database-backed personas, pass `persona_loader` to [PersonaServer](/docs/server). It accepts the same model or mapping as its result.
 
@@ -185,6 +205,9 @@ Set `language_instruction: ""` to turn it off. The SDK then adds nothing to the 
 
 Cara 4 avatars can follow a ready-made style or your own description:
 
+<ServerCode>
+<InPython>
+
 ```python title="Backend · a warm avatar"
 anam = AnamSettings(
     avatar_id="avatar",
@@ -193,6 +216,23 @@ anam = AnamSettings(
     director_notes={"preset_style": "warm", "expressivity": 0.5},
 )
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend · a warm avatar"
+import type { AnamSettings } from '@ixylor/persona-server';
+
+export const anam: AnamSettings = {
+  avatarId: 'avatar',
+  voiceId: 'voice',
+  avatarModel: 'cara-4.1-express',
+  directorNotes: { presetStyle: 'warm', expressivity: 0.5 },
+};
+```
+
+</InNode>
+</ServerCode>
 
 For your own style, use `custom_style_prompt`, for example `"Calm and serious, rarely smiles."`. This changes how the avatar looks and moves, not what it says. It has no effect after a failover to Tavus. The SDK refuses these notes for `cara-3` and for a saved `persona_id`, because Anam ignores them there. See [Anam's Director Notes](https://anam.ai/docs/personas/director-notes).
 

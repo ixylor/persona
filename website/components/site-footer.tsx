@@ -17,6 +17,7 @@ const columns = [
     title: 'Packages',
     links: [
       { href: site.pypi, label: 'ixylor-persona on PyPI' },
+      { href: site.npmServer, label: '@ixylor/persona-server on npm' },
       { href: site.npmClient, label: '@ixylor/persona on npm' },
       { href: site.npmReact, label: '@ixylor/persona-react on npm' },
     ],

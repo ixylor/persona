@@ -254,6 +254,18 @@ pre [data-highlighted-chars] {
   }
 }
 
+/* Server examples in two languages: the choice is on <html>, Python without one. */
+html:not([data-server='node']) [data-for='node'],
+html[data-server='node'] [data-for='python'] {
+  display: none;
+}
+.server-code {
+  margin-block: 1.5rem;
+}
+.docs-prose .server-code figure[data-rehype-pretty-code-figure] {
+  margin-block: 0.6rem 0;
+}
+
 /* Docs article typography on top of @tailwindcss/typography. */
 .docs-prose {
   --tw-prose-body: var(--foreground);

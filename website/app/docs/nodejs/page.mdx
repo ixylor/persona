@@ -1,0 +1,68 @@
+export const metadata = {
+  title: 'Node.js server',
+  description: 'Run the server SDK in Node.js, and what differs from the Python one.',
+};
+
+# Node.js server
+
+<SideBadge side="backend" />
+
+`@ixylor/persona-server` is the server SDK for Node.js, written in TypeScript. It has the same routes, persona files, environment variables, limits and commands as the Python package, so the browser packages work with either one. It needs Node.js 22.13 or newer.
+
+```sh title="Backend · install"
+npm install @ixylor/persona-server express
+```
+
+Follow the [quick start](/docs/quick-start) and choose **Node.js** above the first example. Your choice stays for all guides. The [README on npm](https://www.npmjs.com/package/@ixylor/persona-server) lists every option.
+
+## Mount it in your framework
+
+| Framework                                  | Import from                      | Use                                         |
+| ------------------------------------------ | -------------------------------- | ------------------------------------------- |
+| Express, or plain `node:http`              | `@ixylor/persona-server/node`    | `app.use(toNodeHandler(server))`            |
+| Fastify                                    | `@ixylor/persona-server/fastify` | `await app.register(personaPlugin(server))` |
+| Next.js, on a server that keeps running    | `@ixylor/persona-server/next`    | `toNextHandlers(server)`                    |
+| Anything with web `Request` and `Response` | `@ixylor/persona-server`         | `await server.fetch(request)`               |
+
+Mount it before any body parser: Tavus webhooks are checked on the exact bytes. The path prefix is the option `prefix` of the server, `/persona` by default.
+
+## Start and stop
+
+FastAPI starts and stops the SDK through its lifespan. In Node.js you do it:
+
+- `await server.start()` before the first request. It starts the watchdog and the clean-up of calls left behind.
+- `await server.stop()` when the process ends, for example on `SIGTERM`. It ends the running calls. Give the process at least 15 seconds for it.
+
+A stopped server cannot start again. Run one process: no `cluster`, no `pm2 -i 2`, no second replica, no serverless functions. [Several servers with Redis](/docs/several-servers) need the Python package for now.
+
+## Names
+
+Names in code are written the Node.js way. Persona files, HTTP bodies, webhooks and log fields stay as they are, so both servers read the same files.
+
+| Python                                                 | Node.js                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `PersonaServer(brain=..., max_sessions_per_user=1)`    | `new PersonaServer({ brain, maxSessionsPerUser: 1 })`                       |
+| `PersonaServer.from_env(...)`                          | `PersonaServer.fromEnv({ ... })`                                            |
+| `build_persona(anam=AnamSettings(avatar_id=...))`      | `buildPersona({ anam: { avatarId } })`, with plain objects for all settings |
+| `create_session(persona, user_id=..., input_mode=...)` | `createSession(persona, { userId, inputMode })`                             |
+| `grant.model_dump(mode="json")`                        | `response.json(grant)`                                                      |
+| `error.http_status`, `error.to_dict()`                 | `error.httpStatus`, `response.json(error)`                                  |
+| `ctx.cancelled.is_set()`                               | `ctx.cancelled`, or the `AbortSignal` in `ctx.signal`                       |
+| `event == "idle"`, `event.ends_in_seconds`             | `event.name === 'idle'`, `event.endsInSeconds`                              |
+| `pip install 'ixylor-persona[azure]'`                  | `npm install openai`                                                        |
+| `pip install 'ixylor-persona[anthropic]'`              | `npm install @anthropic-ai/sdk`                                             |
+| `pip install 'ixylor-persona[google]'`                 | `npm install @google/genai`                                                 |
+| `ixylor-persona setup`                                 | `npx ixylor-persona setup`                                                  |
+| `ValueError`                                           | `ConfigError`, `PersonaConfigError`, or `RangeError` from `say`             |
+
+## Other differences
+
+- `authorize(request, info)` gets a web `Request`. Return `null` to refuse and an object to allow. The key for the limit per user stays `user_id`.
+- Logs go to standard error from level `warn` on. Change that with `logLevel`, `logJson` or a `logger` of your own.
+- Requests to the providers use the built-in `fetch`. Pass `fetch` to replace it.
+- When a `personaLoader` returns a persona that is not valid, the browser gets `503 persona_unavailable` and the log says why.
+- [Local mode](/docs/local-mode) needs the address of the caller. Express and Fastify pass it on, the Next.js adapter cannot.
+
+## Change from Python to Node.js
+
+The two servers can use the same provider registrations when the public URL, the prefix and the brain secret stay the same. Stop the old server first: each one ends only its own calls and counts only its own.

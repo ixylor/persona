@@ -39,6 +39,9 @@ You don't have to write a brain. Azure OpenAI, Claude and Gemini are built in, w
 
 `BrainChunk` is a public alias for `str`. Yield plain text as it becomes available. The example assumes a server-side OpenAI-compatible client named `my_llm`, configured with your model and credentials.
 
+<ServerCode>
+<InPython>
+
 ```python title="brain.py" {8-10,15-18}
 from collections.abc import AsyncIterator
 
@@ -60,6 +63,40 @@ async def brain(ctx: BrainContext) -> AsyncIterator[BrainChunk]:
     finally:
         await stream.close()
 ```
+
+</InPython>
+<InNode>
+
+```ts title="brain.ts"
+import type { BrainContext } from '@ixylor/persona-server';
+import OpenAI from 'openai';
+
+const llm = new OpenAI();
+
+export async function* brain(ctx: BrainContext) {
+  const stream = await llm.chat.completions.create(
+    {
+      model: 'your-model',
+      messages: [{ role: 'system', content: ctx.persona.prompt }, ...ctx.messages],
+      stream: true,
+    },
+    { signal: ctx.signal }, // stops the model when the user interrupts
+  );
+  for await (const event of stream) {
+    const text = event.choices[0]?.delta.content;
+    if (text) yield text;
+  }
+}
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+Pass `ctx.signal` to your client. It stops the model when the user interrupts, so the loop needs no check of its own.
+
+</InNode>
 
 Pass this function as `brain=brain` to [PersonaServer](/docs/server). Keep upstream credentials server-side. Close upstream streams in `finally` and let task cancellation propagate so an abandoned reply stops consuming model tokens. The SDK cancels generation on downstream disconnect, session end or failover, and when a newer turn supersedes it. An interrupted partial answer can remain in the transcript.
 

@@ -20,7 +20,12 @@ const sides: {
       {
         name: 'ixylor-persona',
         href: site.pypi,
-        body: 'FastAPI routes, provider sessions, built-in LLMs, limits and a CLI.',
+        body: 'Python with FastAPI: provider sessions, built-in LLMs, limits and a CLI.',
+      },
+      {
+        name: '@ixylor/persona-server',
+        href: site.npmServer,
+        body: 'The same for Node.js: Express, Fastify, Next.js and others.',
       },
     ],
   },

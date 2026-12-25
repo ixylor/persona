@@ -23,7 +23,7 @@ import { brainSnippets } from '@/lib/snippets';
 const steps = [
   {
     title: 'Your server opens the call',
-    body: 'Your app asks your FastAPI route to start. The server checks who is asking and how many calls are open, then returns a short-lived grant. Provider keys never reach the browser.',
+    body: 'Your app asks your server, in Python or Node.js, to start. The server checks who is asking and how many calls are open, then returns a short-lived grant. Provider keys never reach the browser.',
   },
   {
     title: 'The browser joins the provider',

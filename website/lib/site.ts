@@ -9,6 +9,7 @@ export const site = {
   issues: 'https://github.com/ixylor/persona/issues',
   pypi: 'https://pypi.org/project/ixylor-persona/',
   npmClient: 'https://www.npmjs.com/package/@ixylor/persona',
+  npmServer: 'https://www.npmjs.com/package/@ixylor/persona-server',
   npmReact: 'https://www.npmjs.com/package/@ixylor/persona-react',
   author: 'Vikas Patel',
   version: '0.4.6',
@@ -51,9 +52,10 @@ export const docsNav: DocGroup[] = [
     ],
   },
   {
-    title: 'Backend · Python server',
+    title: 'Backend · Your server',
     items: [
       { href: '/docs/server', title: 'PersonaServer' },
+      { href: '/docs/nodejs', title: 'Node.js server' },
       { href: '/docs/personas', title: 'Personas' },
       { href: '/docs/runtime-personas', title: 'Runtime personas' },
       { href: '/docs/brain', title: 'Your brain' },

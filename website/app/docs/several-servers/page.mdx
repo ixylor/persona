@@ -7,6 +7,10 @@ export const metadata = {
 
 <SideBadge side="backend" />
 
+<Callout kind="note" title="Python only for now">
+  The Node.js server runs as one process: no `cluster`, no `pm2 -i 2`, no second replica.
+</Callout>
+
 One server process with the store in memory is the default and needs nothing on this page. Use Redis when more than one process answers requests: several workers, several containers, or a new version that starts while the old one still runs.
 
 ## Set it up

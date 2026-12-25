@@ -55,6 +55,9 @@ The server knows what your brain generated, not what the user heard. An LLM ofte
 
 This server saves turns in SQLite, links each session to the signed-in user and gives a new call that user's earlier turns. Replace `require_user` and `brain` with your own. The brain must use `ctx.persona.prompt` as its system message, as the built-in LLMs do.
 
+<ServerCode>
+<InPython>
+
 ```python title="app.py · backend"
 import sqlite3
 from typing import Annotated, Literal
@@ -133,6 +136,102 @@ async def start(
         db.execute("INSERT INTO calls VALUES (?, ?)", (grant.session_id, user_id))
     return grant.model_dump(mode="json")
 ```
+
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import { DatabaseSync } from 'node:sqlite';
+import express from 'express';
+import {
+  buildPersona,
+  PersonaServer,
+  SessionStartError,
+  type InputMode,
+  type TranscriptTurn,
+} from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { requireUser } from './auth'; // Returns the signed-in user's stable ID, or null.
+import { brain } from './brain';
+
+const PROMPT = 'You are a friendly coach. Keep replies short.';
+const MAX_TURNS = 20;
+
+const db = new DatabaseSync('conversations.db');
+db.exec(`
+  CREATE TABLE IF NOT EXISTS calls (session_id TEXT PRIMARY KEY, user_id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS turns (
+    session_id TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, at TEXT NOT NULL
+  );
+`);
+
+function saveTurn(sessionId: string, turn: TranscriptTurn): void {
+  db.prepare('INSERT INTO turns VALUES (?, ?, ?, ?)').run(
+    sessionId,
+    turn.role,
+    turn.text,
+    turn.ts.toISOString(),
+  );
+}
+
+function promptFor(userId: string): string {
+  const rows = db
+    .prepare(
+      'SELECT role, text FROM turns JOIN calls USING (session_id)' +
+        ' WHERE user_id = ? ORDER BY at DESC, turns.rowid DESC LIMIT ?',
+    )
+    .all(userId, MAX_TURNS);
+  if (rows.length === 0) return PROMPT;
+  const earlier = rows
+    .reverse()
+    .map(({ role, text }) => `${role === 'user' ? 'User' : 'You'}: ${String(text)}`)
+    .join('\n');
+  return `${PROMPT}\n\nEarlier conversation with this user, oldest first:\n${earlier}`;
+}
+
+const server = PersonaServer.fromEnv({
+  brain,
+  onTranscript: saveTurn,
+  authorize: () => null,
+  maxSessionsPerUser: 1,
+});
+await server.start();
+const app = express();
+app.use(toNodeHandler(server));
+
+app.post('/api/avatar/start', express.json(), async (request, response) => {
+  const userId = await requireUser(request);
+  if (!userId) {
+    response.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  const { input_mode: inputMode } = (request.body ?? {}) as { input_mode?: InputMode };
+  try {
+    const persona = buildPersona({
+      prompt: promptFor(userId),
+      providers: ['anam'],
+      anam: { avatarId: 'your-avatar-id', voiceId: 'your-voice-id' },
+      maxSessionSeconds: 300,
+    });
+    const grant = await server.createSession(persona, { userId, inputMode });
+    db.prepare('INSERT INTO calls VALUES (?, ?)').run(grant.sessionId, userId);
+    response.json(grant);
+  } catch (error) {
+    if (!(error instanceof SessionStartError)) throw error;
+    response.status(error.httpStatus).json(error);
+  }
+});
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+Two turns can have the same time in Node.js, so the query sorts by `rowid` as well.
+
+</InNode>
 
 The link between session and user is written before the browser receives the grant, so it exists before the first turn. `user_id` on `create_session` only applies the per-user session limit. Hooks receive the session ID, not the user ID, so your application keeps that link. SQLite keeps the example short. In production, use your database's async driver so a slow write does not hold up live calls.
 

@@ -2,7 +2,7 @@ import { AppWindow, Server } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const sides = {
-  backend: { icon: Server, label: 'Backend', detail: 'Python server, ixylor-persona' },
+  backend: { icon: Server, label: 'Backend', detail: 'Your server, in Python or Node.js' },
   frontend: {
     icon: AppWindow,
     label: 'Frontend',

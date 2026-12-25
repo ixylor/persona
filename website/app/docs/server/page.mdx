@@ -23,7 +23,7 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 | `personas`                          | Path or sequence of `Persona` or mappings                                 | Empty         | Static registry for the optional SDK start route.                                                                                              |
 | `persona_loader`                    | Async callable from `str` to `Persona`, mapping or `None`                 | `None`        | Resolve unregistered persona names on demand.                                                                                                  |
 | `brain`                             | Callable from `BrainContext` to `AsyncIterator[str]`                      | `None`        | Supply exactly one of `brain` and `brains`.                                                                                                    |
-| `brains`                            | Mapping of names to adapters or brain functions                           | `None`        | Build a shared [fallback chain](/docs/brain#built-in-llms-and-fallback).                                                                       |
+| `brains`                            | Mapping of names to adapters or brain functions                           | `None`        | Build a shared [fallback chain](/docs/llm-fallback).                                                                       |
 | `brain_order`                       | Sequence of names                                                         | `None`        | Try configured built-ins in Azure, Anthropic, Google order, then custom names in insertion order.                                              |
 | `brain_options`                     | Mapping                                                                   | `None`        | Pass options to `FallbackBrain`.                                                                                                               |
 | `brain_first_token_timeout_seconds` | Positive float                                                            | `None`        | Limit time to the first non-empty reply chunk.                                                                                                 |
@@ -57,7 +57,10 @@ the default deployment PAL. [Runtime personas](/docs/runtime-personas)
 
 ## Environment and FastAPI mounting
 
-`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/brain#built-in-llms-and-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. `PERSONA_BRAIN_ORDER` is also honoured when the default is provider mode, for personas that use the SDK brain on one provider; without it a provider-mode server loads no model adapters. In provider-only deployments, the brain function, public URL and brain secret are optional. Hosted-only Tavus setups can omit the callback secret. Supply both a public URL and a callback secret to receive verified Tavus callbacks.
+`PersonaServer.from_env(personas=..., brain=..., brains=..., **kwargs)` reads `PERSONA_PUBLIC_BASE_URL`, `PERSONA_BRAIN_SECRET`, `PERSONA_TAVUS_CALLBACK_SECRET`, `ANAM_API_KEY`, `ANAM_LLM_ID`, `ANAM_API_KEY_ID`, `TAVUS_API_KEY` and `TAVUS_PAL_ID`. Set `PERSONA_BRAIN_ORDER` and omit `brain` to load [built-in models](/docs/llm-fallback). Explicit keyword values override environment settings. `PERSONA_BRAIN_MODE` can supply the server default. `PERSONA_BRAIN_ORDER` is also honoured when the default is provider mode, for personas that use the SDK brain on one provider; without it a provider-mode server loads no model adapters. In provider-only deployments, the brain function, public URL and brain secret are optional. Hosted-only Tavus setups can omit the callback secret. Supply both a public URL and a callback secret to receive verified Tavus callbacks.
+
+<ServerCode>
+<InPython>
 
 ```python title="Mount the SDK on FastAPI" {2-3}
 server = PersonaServer.from_env(personas="./personas", brain=brain, authorize=authorize)
@@ -65,7 +68,31 @@ app = FastAPI(lifespan=server.lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import express from 'express';
+import { PersonaServer } from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+import { authorize } from './auth';
+import { brain } from './brain';
+
+const server = PersonaServer.fromEnv({ personas: './personas', brain, authorize });
+await server.start();
+
+const app = express();
+app.use(toNodeHandler(server));
+app.listen(8000);
+```
+
+</InNode>
+</ServerCode>
+
 If your app already has a lifespan, enter the SDK lifespan inside it after your app's startup code.
+
+<ServerCode>
+<InPython>
 
 ```python title="Compose an existing lifespan"
 from contextlib import asynccontextmanager
@@ -82,6 +109,30 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 app.include_router(server.router, prefix="/persona")
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Start and stop with your application"
+import { server } from './persona';
+
+// Start application resources here.
+await server.start();
+
+process.once('SIGTERM', async () => {
+  await server.stop(); // ends running calls
+  // Close application resources here.
+});
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+Call `await server.start()` before the first request and `await server.stop()` when the process ends. A stopped server cannot start again. With Fastify, `await app.register(personaPlugin(server))` does both.
+
+</InNode>
 
 `POST /sessions` returns `503 server_not_started` and logs one error if the SDK lifespan is missing or the loops are no longer running. Startup gives the first orphan sweep 30 seconds before starting the loops. Shutdown also cancels pending transcript fetches before closing provider clients and awaits `aclose()` on built-in brains and any custom brain that defines it.
 
@@ -112,6 +163,9 @@ You can call it again, or at the same time as any other end. It can take up to 2
 
 This example uses your application's own `require_admin` dependency.
 
+<ServerCode>
+<InPython>
+
 ```python title="Admin endpoints protected by your own authentication"
 from fastapi import Depends, HTTPException
 from ixylor_persona import RunningSession
@@ -130,7 +184,33 @@ async def end_call(session_id: str) -> dict[str, str]:
     return {"stop": stop}
 ```
 
+</InPython>
+<InNode>
+
+```ts title="Admin endpoints protected by your own authentication"
+import type { Express, RequestHandler } from 'express';
+import { server } from './persona';
+
+export function addAdminRoutes(app: Express, requireAdmin: RequestHandler): void {
+  app.get('/admin/calls', requireAdmin, async (_request, response) => {
+    response.json(await server.listSessions());
+  });
+  app.post('/admin/calls/:sessionId/end', requireAdmin, async (request, response) => {
+    const { sessionId } = request.params as { sessionId: string };
+    const stop = await server.endSession(sessionId, { reason: 'ended_by_admin' });
+    if (stop === null) response.status(404).json({ error: 'no_such_call' });
+    else response.json({ stop });
+  });
+}
+```
+
+</InNode>
+</ServerCode>
+
 To end all calls of one user, first make your start endpoint refuse that user. A call that starts after the list was read is not in it.
+
+<ServerCode>
+<InPython>
 
 ```python title="End all calls of one user"
 import asyncio
@@ -142,6 +222,25 @@ async def end_calls_of(user_id: str) -> None:
         *(server.end_session(call.session_id, reason="user_blocked") for call in calls)
     )
 ```
+
+</InPython>
+<InNode>
+
+```ts title="End all calls of one user"
+import { server } from './persona';
+
+export async function endCallsOf(userId: string): Promise<void> {
+  const calls = await server.listSessions();
+  await Promise.all(
+    calls
+      .filter((call) => call.userId === userId)
+      .map((call) => server.endSession(call.sessionId, { reason: 'user_blocked' })),
+  );
+}
+```
+
+</InNode>
+</ServerCode>
 
 ### What the browser does
 

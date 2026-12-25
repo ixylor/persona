@@ -1,4 +1,3 @@
-import { siFastapi } from 'simple-icons';
 import { HEAD_PATH } from '@/components/logo';
 import { providerLogos, type ProviderLogoName } from '@/components/logos';
 
@@ -122,10 +121,10 @@ function ServerNode({ x, y }: { x: number; y: number }) {
     <g transform={`translate(${x} ${y})`}>
       <rect width="320" height="170" rx="14" className="fill-card stroke-border" />
       <g transform="translate(24 24) scale(1.1)" className="fill-foreground">
-        <path d={siFastapi.path} />
+        <path d="M4 3h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm2 3v2h3V6zM4 13h16a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2zm2 3v2h3v-2z" />
       </g>
       <text x="62" y="43" className="fill-foreground font-display text-[20px] font-semibold">
-        Your FastAPI server
+        Your server
       </text>
       <text x="24" y="76" className="fill-muted-foreground text-[15px]">
         Holds the keys, the limits and the history
@@ -150,7 +149,7 @@ const line = 'fill-none stroke-foreground';
  */
 export function CallMap() {
   const title =
-    'Your web app starts the call through your FastAPI server, talks to the avatar provider directly, and the provider asks your server for each reply.';
+    'Your web app starts the call through your server, talks to the avatar provider directly, and the provider asks your server for each reply.';
   return (
     <figure className="m-0">
       <svg viewBox="0 0 1160 400" className="hidden w-full lg:block" role="img" aria-label={title}>

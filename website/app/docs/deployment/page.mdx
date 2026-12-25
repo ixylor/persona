@@ -8,15 +8,28 @@ export const metadata = {
 
 <SideBadge side={['backend', 'frontend']} />
 
-Run FastAPI on a host that keeps a Python process alive for the lifespan and background cleanup loops. The browser app can be hosted separately.
+Run your server on a host that keeps the process alive for the background cleanup loops. The browser app can be hosted separately.
 
 ![An application deployment connected to a globe](/illustrations/deploy-globally.svg)
 
 ## Run the Python server
 
+<ServerCode>
+<InPython>
+
 ```sh title="Start the production ASGI worker"
 uvicorn app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Start the server"
+node --env-file=.env dist/app.js
+```
+
+</InNode>
+</ServerCode>
 
 Run exactly one process, or [set up Redis](/docs/several-servers) and run as many as you like. Without Redis, each process has its own calls and limits, and the SDK logs a loud warning when it notices a second one. On platforms that pause idle instances, such as Cloud Run, keep the CPU always allocated so the watchdog can stop abandoned calls. With one process, deploy when no calls are open: check `await server.list_sessions()`. If your application has authentication middleware, keep your start endpoint behind it and exempt the SDK's routes, which check their own credentials. One of them needs your help: `POST /sessions` starts paid calls of registered personas and accepts everyone unless you pass an [`authorize` hook](/docs/security#authorise-paid-work). Pass one that checks the user, or one that returns `None` when only your own endpoint starts calls. With one process, shut the old instance down before you start its replacement, because shutdown ends all calls. With Redis, start the new servers first: they take the calls over.
 

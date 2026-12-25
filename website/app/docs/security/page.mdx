@@ -23,6 +23,9 @@ Use the async `authorize` hook to check your app's authentication and access pol
 
 Session creation rate limits per user or IP are the application's responsibility. Use your own authentication and rate limiter in `authorize`, for example:
 
+<ServerCode>
+<InPython>
+
 ```python
 from fastapi import HTTPException, Request
 
@@ -36,6 +39,25 @@ async def authorize(request: Request):
         raise HTTPException(429, detail={"error": "rate_limited"})
     return {"user_id": user_id}
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend"
+import { HttpError, type Authorize } from '@ixylor/persona-server';
+import { authenticate, rateLimiter } from './auth';
+
+export const authorize: Authorize = async (request) => {
+  const user = await authenticate(request);
+  if (!user) return null;
+  const userId = String(user.id);
+  if (!(await rateLimiter.allow(userId))) throw new HttpError(429, { error: 'rate_limited' });
+  return { user_id: userId };
+};
+```
+
+</InNode>
+</ServerCode>
 
 Pass the hook to `PersonaServer(authorize=authorize, ...)`. It has 10 seconds to complete before session creation returns `503 authorize_timeout`. Set `max_sessions_per_user` to limit concurrent sessions for the string `user_id` from the hook (`429 user_session_limit`). If the per-user cap is enabled and an admitted request has no string user ID, the server logs one warning and applies the global budget. Convert a numeric ID with `str(...)`. The SDK allows three manual provider switches per session by default (`max_switches_per_session`, `429 switch_limit_reached`).
 

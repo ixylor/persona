@@ -26,21 +26,38 @@ The guide has two parts: the **backend**, a Python FastAPI server that holds you
 
 **B. The provider's own LLM.** Start the server with `brain_mode="provider"` and build each persona with an Anam LLM ID, saved Anam persona ID or hosted Tavus PAL. This path needs provider keys and resource IDs. The provider supplies transcripts. You give up the SDK LLM fallback chain and server-side brain hooks. [Provider setup](/docs/provider-setup#b-the-providers-own-llm)
 
-## Part 1 · Backend (Python server)
+## Part 1 · Backend
 
 <SideBadge side="backend" />
 
 ### Install the server package
 
-Install the Python SDK in a virtual environment.
+Install the server SDK. In Python, use a virtual environment.
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · install"
 pip install ixylor-persona uvicorn "python-dotenv[cli]"
 ```
 
+</InPython>
+<InNode>
+
+```sh title="Backend · install"
+npm install @ixylor/persona-server express
+npm install --save-dev tsx @types/express
+```
+
+</InNode>
+</ServerCode>
+
 ### Mount the server
 
-Save this as `app.py`. The demo access key protects paid session creation, and the room asks you for that key at run time.
+Save this as `app.py`, or `app.ts` in Node.js. The demo access key protects paid session creation, and the room asks you for that key at run time.
+
+<ServerCode>
+<InPython>
 
 ```python title="app.py · backend"
 import os
@@ -105,6 +122,90 @@ async def start(request: Request, data: StartRequest):
     return grant.model_dump(mode="json")
 ```
 
+</InPython>
+<InNode>
+
+```ts title="app.ts · backend"
+import { createHash, timingSafeEqual } from 'node:crypto';
+import express from 'express';
+import {
+  buildPersona,
+  PersonaServer,
+  SessionStartError,
+  type BrainContext,
+  type InputMode,
+} from '@ixylor/persona-server';
+import { toNodeHandler } from '@ixylor/persona-server/node';
+
+async function* brain(ctx: BrainContext) {
+  yield `You said: ${ctx.messages.at(-1)?.content}`;
+}
+
+const server = PersonaServer.fromEnv({
+  brain,
+  authorize: () => null, // the endpoint below starts the calls
+  maxSessionsPerUser: 1,
+});
+await server.start();
+
+const digest = (text: string) => createHash('sha256').update(text).digest();
+const accessKey = process.env.PERSONA_DEMO_ACCESS_KEY ?? '';
+
+const app = express();
+app.use((request, response, next) => {
+  response.set({
+    'Access-Control-Allow-Origin': 'http://localhost:3000',
+    'Access-Control-Allow-Methods': 'GET, POST',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Demo-Access-Key',
+  });
+  if (request.method === 'OPTIONS') response.sendStatus(204);
+  else next();
+});
+app.use(toNodeHandler(server)); // before any body parser
+
+app.post('/api/avatar/start', express.json(), async (request, response) => {
+  const supplied = request.get('X-Demo-Access-Key') ?? '';
+  if (!accessKey || !timingSafeEqual(digest(supplied), digest(accessKey))) {
+    response.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+  const { input_mode: inputMode } = (request.body ?? {}) as { input_mode?: InputMode };
+  try {
+    const persona = buildPersona({
+      prompt: 'Keep replies short and friendly.',
+      greeting: 'Hello. Say something and I will repeat it.',
+      providers: ['anam'],
+      anam: { avatarId: 'your-avatar-id', voiceId: 'your-voice-id' },
+      maxSessionSeconds: 120,
+    });
+    const grant = await server.createSession(persona, {
+      userId: 'demo-user', // Use your signed-in user's stable ID here.
+      inputMode,
+    });
+    response.json(grant);
+  } catch (error) {
+    if (!(error instanceof SessionStartError)) throw error;
+    response.status(error.httpStatus).json(error);
+  }
+});
+
+const http = app.listen(8000);
+for (const signal of ['SIGINT', 'SIGTERM'] as const)
+  process.once(signal, async () => {
+    await server.stop(); // ends running calls
+    http.close();
+  });
+```
+
+</InNode>
+</ServerCode>
+
+<InNode>
+
+Put `"type": "module"` in your `package.json`: the example waits for `server.start()` at the top of the file. Mount `toNodeHandler(server)` before any body parser, because Tavus webhooks are checked on the exact bytes.
+
+</InNode>
+
 `user_id` applies `max_sessions_per_user`. Everyone who has the demo key shares one user here, so only one call can be open at a time. In your application, pass the ID from your own sign-in. `input_mode` starts the call in the mode the browser asked for, or in the persona's mode when it is `None`.
 
 <Callout title="Prefer a built-in SDK brain?">
@@ -124,18 +225,45 @@ PERSONA_DEMO_ACCESS_KEY=replace-with-another-long-random-secret
 ANAM_LLM_ID=
 ```
 
-Start FastAPI so the tunnel can reach `/persona/health`. Leave it running during setup and run the CLI in a second terminal.
+Start the server so the tunnel can reach `/persona/health`. Leave it running during setup and run the CLI in a second terminal.
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · register the Anam custom LLM"
 dotenv run -- uvicorn app:app --port 8000 --workers 1
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Backend · start the server"
+npx tsx --env-file=.env app.ts
+```
+
+</InNode>
+</ServerCode>
+
+<ServerCode>
+<InPython>
 
 ```sh title="Backend · second terminal"
 ixylor-persona setup --public-base-url https://your-tunnel.example --dry-run
 ixylor-persona setup --public-base-url https://your-tunnel.example
 ```
 
-Copy the printed `ANAM_LLM_ID` into `.env`, restart FastAPI, then run `ixylor-persona check`. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
+</InPython>
+<InNode>
+
+```sh title="Backend · second terminal"
+npx ixylor-persona setup --public-base-url https://your-tunnel.example --dry-run
+npx ixylor-persona setup --public-base-url https://your-tunnel.example
+```
+
+</InNode>
+</ServerCode>
+
+Copy the printed `ANAM_LLM_ID` into `.env`, restart the server, then run `ixylor-persona check`. For Tavus or a second provider, follow [Provider setup](/docs/provider-setup).
 
 ### Use a provider-hosted brain instead
 
@@ -212,9 +340,22 @@ To start in push to talk, add `initialInputMode="push_to_talk"` to `PersonaRoom`
 
 In the React app, run `npm run dev`. Open `http://localhost:3000`, enter the demo access key, select **Start** and grant microphone permission. The room displays `Allow microphone` before it asks the backend to create a session. Say a short phrase and listen for the reply. The echo brain repeats it. Select **End** when finished.
 
+<ServerCode>
+<InPython>
+
 ```sh title="Backend · check open provider sessions"
 ixylor-persona list
 ```
+
+</InPython>
+<InNode>
+
+```sh title="Backend · check open provider sessions"
+npx ixylor-persona list
+```
+
+</InNode>
+</ServerCode>
 
 <Callout kind="cost">
   Test with a short cap. If the provider stop is still pending, the server retries it. Check the

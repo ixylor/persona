@@ -108,9 +108,26 @@ The read-only `session.id` is available whenever you have a `PersonaSession`, in
 const spoken = await session.say('Are you still there?');
 ```
 
+<ServerCode>
+<InPython>
+
 ```python title="Backend"
 waiting = await server.say(session_id, "You have two minutes left.")
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend"
+import { server } from './persona';
+
+export async function warn(sessionId: string): Promise<boolean> {
+  return server.say(sessionId, 'You have two minutes left.');
+}
+```
+
+</InNode>
+</ServerCode>
 
 | Situation                                     | What happens                                                                                                                             |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |

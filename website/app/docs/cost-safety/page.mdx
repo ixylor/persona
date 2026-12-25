@@ -39,6 +39,9 @@ A browser that can rejoin gets up to `reconnect_seconds` (60 by default) after t
 
 Someone starts a call and walks away. Without idle detection the call runs, and costs money, until `max_session_seconds`. Switch it on for a persona and your application hears when nobody has spoken for a while. If the silence goes on, the server ends the call.
 
+<ServerCode>
+<InPython>
+
 ```python title="Backend · switch it on"
 from ixylor_persona import IdleSettings, build_persona
 
@@ -51,9 +54,30 @@ persona = build_persona(
 )
 ```
 
+</InPython>
+<InNode>
+
+```ts title="Backend · switch it on"
+import { buildPersona } from '@ixylor/persona-server';
+
+export const persona = buildPersona({
+  prompt: 'Coach sales calls.',
+  anam: { avatarId: 'your-avatar', voiceId: 'your-voice' },
+  idle: true, // after 180 seconds of silence, and the end 120 seconds later
+  // idle: { afterSeconds: 60, endAfterSeconds: 60 },
+  // idle: { afterSeconds: 60, endAfterSeconds: null }, // only tell me, never end
+});
+```
+
+</InNode>
+</ServerCode>
+
 In a persona file write `idle: true`, or `idle: { after_seconds: 60, end_after_seconds: 60 }`. Both times accept 10 to 3,600 seconds.
 
 You can react on either side. A typical reaction is to have the avatar [say something](/docs/browser-client#have-the-avatar-say-something). Do it on one side only, or it asks twice.
+
+<ServerCode>
+<InPython>
 
 ```python title="Backend · ask, and notice the end"
 async def on_session_event(session_id, event):
@@ -64,6 +88,32 @@ async def on_session_event(session_id, event):
     elif event == "ended" and event.reason == "idle_timeout":
         ...  # the call was ended because nobody spoke
 ```
+
+</InPython>
+<InNode>
+
+```ts title="Backend · ask, and notice the end"
+import { PersonaServer } from '@ixylor/persona-server';
+import { brain } from './brain';
+
+const server: PersonaServer = PersonaServer.fromEnv({
+  brain,
+  onSessionEvent: async (sessionId, event) => {
+    if (event.name === 'idle' && sessionId) {
+      // event.endsInSeconds: how long is left, null without an end
+      await server.say(sessionId, 'Are you still there?');
+    } else if (event.name === 'active') {
+      // somebody spoke again, and the clock starts anew
+    } else if (event.name === 'ended' && event.reason === 'idle_timeout') {
+      // the call was ended because nobody spoke
+    }
+  },
+});
+export { server };
+```
+
+</InNode>
+</ServerCode>
 
 ```tsx title="Frontend · the same in the browser"
 const { say } = usePersonaSession();
