@@ -1,5 +1,16 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+
+const source = fileURLToPath(new URL('./src/', import.meta.url));
+
 export default defineConfig({
+  // The examples of the README import the package by its name.
+  resolve: {
+    alias: [
+      { find: /^@ixylor\/persona-server$/, replacement: `${source}index.ts` },
+      { find: /^@ixylor\/persona-server\/(.+)$/, replacement: `${source}$1.ts` },
+    ],
+  },
   test: {
     coverage: {
       provider: 'v8',

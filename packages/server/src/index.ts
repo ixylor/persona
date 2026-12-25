@@ -80,7 +80,15 @@ export type {
   VoiceSource,
 } from './persona';
 export type { CheckLevel, ValidationReport } from './preflight';
-export type { ErrorKind, OwnedCall, ProviderAdapter, StartResult } from './providers/base';
+export {
+  AmbiguousStartError,
+  IncompleteListingError,
+  StopUnconfirmedError,
+  type ErrorKind,
+  type OwnedCall,
+  type ProviderAdapter,
+  type StartResult,
+} from './providers/base';
 export type { RequestInfo } from './routes';
 export {
   PersonaServer,

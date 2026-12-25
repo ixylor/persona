@@ -243,6 +243,22 @@ describe('the handler for Node', () => {
     await expect(fetch(`${plain}/persona/health`)).rejects.toThrow();
   });
 
+  it('leaves the bodies of other routes to them, also large ones', async () => {
+    const h = await build();
+    const app = express();
+    app.use(toNodeHandler(h.server));
+    app.post('/upload', express.json({ limit: '1mb' }), (request, response) => {
+      response.json({ size: (request.body as { text: string }).text.length });
+    });
+    const url = await listen(createServer(app));
+    const answer = await fetch(`${url}/upload`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(500_000) }),
+    });
+    expect(await answer.json()).toEqual({ size: 500_000 });
+  });
+
   it('waits for a slow reader', async () => {
     const h = await build({
       async *brain() {

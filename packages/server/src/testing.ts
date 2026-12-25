@@ -13,6 +13,10 @@ import {
   type LLMRequest,
 } from './brains/types';
 
+// What a test needs to ask for a reply as a provider does.
+export { pttTextHash } from './brain';
+export { placeholder } from './marker';
+
 interface FakeCall {
   sessionId: string;
   attemptKey: string | null;

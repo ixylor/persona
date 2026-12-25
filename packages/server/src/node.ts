@@ -28,15 +28,19 @@ function bodyOf(request: ExtendedRequest): BodyInit | null {
   return body === undefined ? null : JSON.stringify(body);
 }
 
-function toRequest(request: ExtendedRequest, signal: AbortSignal): Request {
-  const headers = new Headers();
-  for (const [name, value] of Object.entries(request.headers))
-    for (const item of Array.isArray(value) ? value : [value])
-      if (item !== undefined && !name.startsWith(':')) headers.append(name, item);
+function urlOf(request: ExtendedRequest): string {
   const protocol = 'encrypted' in request.socket ? 'https' : 'http';
   const host = request.headers.host ?? 'localhost';
   const path = request.originalUrl ?? request.url ?? '/';
   const base = URL.canParse(`${protocol}://${host}`) ? `${protocol}://${host}` : 'http://localhost';
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+function toRequest(request: ExtendedRequest, url: string, signal: AbortSignal): Request {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(request.headers))
+    for (const item of Array.isArray(value) ? value : [value])
+      if (item !== undefined && !name.startsWith(':')) headers.append(name, item);
   const init: RequestInit & { duplex: 'half' } = {
     method: request.method ?? 'GET',
     headers,
@@ -44,7 +48,7 @@ function toRequest(request: ExtendedRequest, signal: AbortSignal): Request {
     signal,
     duplex: 'half',
   };
-  return new Request(`${base}${path.startsWith('/') ? path : `/${path}`}`, init);
+  return new Request(url, init);
 }
 
 /** Resolves when the response can take more, or is closed. */
@@ -94,13 +98,17 @@ export function toNodeHandler(server: PersonaServer): NodeHandler {
       if (!response.writableFinished) gone.abort();
     });
     const handle = async (): Promise<void> => {
-      const webRequest = toRequest(request, gone.signal);
-      if (next && !server.handles(webRequest)) {
+      const url = urlOf(request);
+      // Only then touch the body: another route may want it.
+      if (next && !server.handles(new Request(url))) {
         next();
         return;
       }
       const { remoteAddress } = request.socket;
-      await send(await server.fetch(webRequest, { remoteAddress }), response);
+      await send(
+        await server.fetch(toRequest(request, url, gone.signal), { remoteAddress }),
+        response,
+      );
     };
     handle().catch((error: unknown) => {
       if (next && !response.headersSent) next(error);
