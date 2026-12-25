@@ -22,6 +22,7 @@ type AnamMethods = Pick<
   | 'interruptPersona'
   | 'getActiveSessionId'
   | 'sendUserMessage'
+  | 'talk'
   | 'sendDataMessage'
 >;
 
@@ -35,6 +36,8 @@ interface AnamSdkMock {
   readonly interrupted: number;
   /** Texts passed to `sendUserMessage`, in order. */
   readonly userMessages: string[];
+  /** Texts passed to `talk`, in order. */
+  readonly said: string[];
   /** Raw strings passed to `sendDataMessage`, in order. */
   readonly dataMessages: string[];
   /** Make `sendDataMessage` throw (as the SDK does before a session starts). */
@@ -53,6 +56,7 @@ export function createAnamSdkMock(): AnamSdkMock {
   let inputStream: MediaStream | undefined;
   let sessionId: string | null = null;
   const userMessages: string[] = [];
+  const said: string[] = [];
   const dataMessages: string[] = [];
   let dataFails = false;
   const client = {
@@ -96,6 +100,10 @@ export function createAnamSdkMock(): AnamSdkMock {
     sendUserMessage(content: string): void {
       userMessages.push(content);
     },
+    talk(content: string): Promise<void> {
+      said.push(content);
+      return Promise.resolve();
+    },
     sendDataMessage(message: string): void {
       if (dataFails) throw new Error('Failed to send message: session is not started.');
       dataMessages.push(message);
@@ -124,6 +132,7 @@ export function createAnamSdkMock(): AnamSdkMock {
       return interrupted;
     },
     userMessages,
+    said,
     dataMessages,
     failDataMessages(fail: boolean): void {
       dataFails = fail;

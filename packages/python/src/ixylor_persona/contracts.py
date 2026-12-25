@@ -18,6 +18,10 @@ class _ErrorBody(BaseModel):
     message: str | None = None
     provider: ProviderName | None = None
     field: str | None = None
+    reason: str | None = Field(
+        default=None,
+        description="session_ended only: idle_timeout when the call was ended for silence.",
+    )
     details: list[dict[str, str]] | None = None
 
 
@@ -45,6 +49,13 @@ class _TranscriptTurn(BaseModel):
             "source 'provider' only: the provider's own timing and interruption fields "
             "(Anam timestamp, speaking_duration_seconds, was_interrupted; Tavus timestamp, "
             "seconds_from_start, duration, inference_id). Not part of the brain history."
+        ),
+    )
+    said_by: Literal["server", "browser", "provider"] | None = Field(
+        default=None,
+        description=(
+            "Set when the application had the avatar say these words, from its server or in the "
+            "browser (untrusted)."
         ),
     )
 
@@ -129,6 +140,68 @@ class _TurnResponse(BaseModel):
     mode: Literal["hands_free", "push_to_talk"]
 
 
+class _Heartbeat(BaseModel):
+    """Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none."""
+
+    can_rejoin: bool = False
+    live_attempt: int | None = Field(default=None, ge=1, description="Attempt playing now.")
+    speaking: bool = Field(default=False, description="Somebody is speaking right now.")
+    blocked: bool = Field(default=False, description="The page waits for a tap to play sound.")
+    quiet_seconds: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        description=(
+            "How long nobody has spoken in this call, not counting time in which somebody or "
+            "something held the clock. The server decides what follows from it."
+        ),
+    )
+
+
+class _Idle(BaseModel):
+    ends_in_seconds: float | None = Field(
+        description="Silence left before the server ends the call; null when it will not."
+    )
+
+
+class _EndingSoon(BaseModel):
+    ends_in_seconds: float = Field(ge=0)
+
+
+class _Line(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9]{1,64}$")
+    text: str
+
+
+class _HeartbeatAnswer(BaseModel):
+    ok: Literal[True]
+    idle: _Idle | None = Field(default=None, description="Present while the call is idle.")
+    rejoin: bool | None = Field(
+        default=None, description="Whether the provider was stopped and must be rejoined."
+    )
+    ending_soon: _EndingSoon | None = None
+    say: list[_Line] | None = Field(
+        default=None,
+        description="Words the avatar must say, in order, repeated until reported to /say.",
+    )
+    next_seconds: float | None = Field(
+        default=None, description="When to send the next heartbeat, if not after 10 seconds."
+    )
+
+
+class _Said(BaseModel):
+    """Body of ``POST /sessions/{sid}/say``: what the browser had the avatar say."""
+
+    id: str = Field(
+        pattern=r"^[a-z0-9]{1,64}$",
+        description="Id of a line from the heartbeat, or a new one made by the browser.",
+    )
+    text: str | None = Field(
+        default=None, max_length=4000, description="The words, for a line of the browser's own."
+    )
+    ok: bool = Field(default=True, description="False when the avatar could not say the line.")
+
+
 SCHEMAS: dict[str, dict[str, object]] = {
     "session-grant": SessionGrant.model_json_schema(),
     "error-body": _ErrorResponse.model_json_schema(),
@@ -136,6 +209,9 @@ SCHEMAS: dict[str, dict[str, object]] = {
     "session-get": _SessionGet.model_json_schema(),
     "turn-request": _TurnRequest.model_json_schema(),
     "turn-response": _TurnResponse.model_json_schema(),
+    "heartbeat-request": _Heartbeat.model_json_schema(),
+    "heartbeat-response": _HeartbeatAnswer.model_json_schema(),
+    "say-request": _Said.model_json_schema(),
 }
 
 

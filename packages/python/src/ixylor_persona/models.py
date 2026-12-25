@@ -7,7 +7,7 @@ import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Literal, Self
 
 from pydantic import BaseModel, Field, SkipValidation, field_serializer
 
@@ -39,6 +39,10 @@ class TranscriptTurn:
     it: Anam ``timestamp``, ``speaking_duration_seconds``, ``was_interrupted``; Tavus
     ``timestamp``, ``seconds_from_start``, ``duration``, ``inference_id``. Never part of
     the brain history."""
+    said_by: Literal["server", "browser", "provider"] | None = None
+    """Set when the application had the avatar say these words: through ``PersonaServer.say``, or
+    in the browser, whose claim is untrusted (``source`` is then ``client``). ``provider`` marks
+    Anam's notice that the user is silent, which stands in the user's place but was never said."""
     _delivery_id: str | None = field(default=None, repr=False, compare=False)
 
 
@@ -77,6 +81,16 @@ class PendingCommit:
 
 
 @dataclass
+class PendingLine:
+    """Words from ``PersonaServer.say`` that the browser has not reported as spoken yet."""
+
+    id: str
+    text: str
+    while_idle: bool = False
+    """Asked for while the call was idle: pointless once the person is back."""
+
+
+@dataclass
 class Session:
     """SDK-owned conversation state."""
 
@@ -102,10 +116,28 @@ class Session:
     ptt_commits: list[PendingCommit] = field(default_factory=list)
     """Unexpired push-to-talk commits, oldest first, at most 8; each admits one brain call."""
 
+    lines: list[PendingLine] = field(default_factory=list)
+    """What the application wants the avatar to say next, oldest first."""
+    idle_at: datetime | None = None
+    """When the present silence was reported as idle; ``None`` while the call is not idle."""
+    idle_quiet_seconds: float = 0
+    """How long the call had been quiet at ``idle_at``."""
+
     auth: dict[str, object] | None = field(default=None, repr=False)
     manual_switches: int = 0
     """Manual switch requests admitted after validation, including failed provider starts."""
     _failover_request: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
+    _granted_attempt: int = field(default=0, repr=False)
+
+    can_rejoin: bool = False
+    reconnect_until: datetime | None = None
+    network_back: bool = False
+    rejoins: int = 0
+    live_since: datetime | None = None
+    live_reported: bool = False
+    live_seconds: float = 0
+    ending_soon_reported: bool = False
+    end_reason: str | None = None
 
     def attempt_key(self) -> str | None:
         """Key of the newest attempt (the one being started), for its provider marker."""
@@ -256,4 +288,45 @@ class BrainContext:
 
 
 BrainChunk = str
-SessionEvent = Literal["started", "failover", "ended", "error", "orphan_ended"]
+
+
+class SessionEvent(str):
+    """Name of a lifecycle event, as a plain string with details about it.
+
+    Compare it with the event name, for example ``event == "ended"``.
+    """
+
+    reason: str | None
+    """``ended``: why, for example ``idle_timeout``, ``deadline`` or ``heartbeat_lost``.
+    ``failover``: what the browser reported, ``network`` for a rejoin."""
+    ends_in_seconds: float | None
+    """``idle``, ``network_lost`` and ``ending_soon``: time left, ``None`` when the call goes on."""
+    provider: ProviderName | None
+    """``live`` and ``failover``: the provider now on the call."""
+    from_provider: ProviderName | None
+    """``failover``: the provider before."""
+    seconds: float | None
+    """``ended``: how long the avatar was on screen."""
+    providers: tuple[ProviderName, ...] | None
+    """``ended``: every provider that was used, in order."""
+
+    def __new__(
+        cls,
+        name: str,
+        *,
+        reason: str | None = None,
+        ends_in_seconds: float | None = None,
+        provider: ProviderName | None = None,
+        from_provider: ProviderName | None = None,
+        seconds: float | None = None,
+        providers: tuple[ProviderName, ...] | None = None,
+    ) -> Self:
+        """Name an event; the details are optional."""
+        event = super().__new__(cls, name)
+        event.reason = reason
+        event.ends_in_seconds = ends_in_seconds
+        event.provider = provider
+        event.from_provider = from_provider
+        event.seconds = seconds
+        event.providers = providers
+        return event

@@ -4,6 +4,7 @@ import type { DailyEventObject } from '@daily-co/daily-js';
 import { AnamAdapter } from '../../src/adapters/anam';
 import { TavusAdapter } from '../../src/adapters/tavus';
 import { FakeAdapter } from '../../src/adapters/fake';
+import { expect } from 'vitest';
 import { adapterConformance, conformanceContext } from './adapter.conformance';
 import { createAnamSdkMock, createDailySdkMock } from '../contract/sdk-mocks';
 
@@ -47,6 +48,9 @@ adapterConformance('anam', () => {
     verifyUserMessages: (texts) => {
       if (JSON.stringify(sdk.userMessages) !== JSON.stringify(texts))
         throw new Error(`Anam user messages: ${JSON.stringify(sdk.userMessages)}`);
+    },
+    verifySaid: (text) => {
+      expect(sdk.said).toEqual([text]);
     },
   };
 });
@@ -112,6 +116,14 @@ adapterConformance('tavus', () => {
       if (JSON.stringify(sdk.responds) !== JSON.stringify(expected))
         throw new Error(`Tavus responds: ${JSON.stringify(sdk.responds)}`);
     },
+    verifySaid: (text) => {
+      expect(sdk.sent[sdk.sent.length - 1]).toEqual({
+        message_type: 'conversation',
+        event_type: 'conversation.echo',
+        conversation_id: 'c1',
+        properties: { modality: 'text', text, done: true },
+      });
+    },
   };
 });
 
@@ -153,6 +165,9 @@ adapterConformance('fake', () => {
       const sent = adapter.calls.filter((call) => call.startsWith('user:'));
       if (JSON.stringify(sent) !== JSON.stringify(texts.map((text) => `user:${text}`)))
         throw new Error(`Fake user messages: ${JSON.stringify(sent)}`);
+    },
+    verifySaid: (text) => {
+      expect(adapter.calls).toContain(`say:${text}`);
     },
   };
 });

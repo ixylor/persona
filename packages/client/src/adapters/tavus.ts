@@ -33,6 +33,15 @@ function respondEnvelope(conversationId: string | undefined, text: string): obje
     properties: { text },
   };
 }
+/** The `conversation.echo` interaction: Tavus speaks the text as it is. */
+function echoEnvelope(conversationId: string | undefined, text: string): object {
+  return {
+    message_type: 'conversation',
+    event_type: 'conversation.echo',
+    conversation_id: conversationId,
+    properties: { modality: 'text', text, done: true },
+  };
+}
 /** UTF-8 size of the serialized app message. */
 function messageBytes(message: object): number {
   return new TextEncoder().encode(JSON.stringify(message)).length;
@@ -130,13 +139,34 @@ export class TavusAdapter implements ClientAdapter {
       this.finishStart = resolve;
     });
     call.on('error', (event) => {
-      this.fail('daily_error', event.errorMsg);
+      const error: unknown = event.error;
+      const type =
+        typeof error === 'object' && error !== null && 'type' in error ? error.type : undefined;
+      const rejected = [
+        'ejected',
+        'nbf-room',
+        'nbf-token',
+        'exp-room',
+        'exp-token',
+        'no-room',
+        'meeting-full',
+        'end-of-life',
+        'not-allowed',
+      ].some((reason) => reason === type);
+      this.fail('daily_error', event.errorMsg, !rejected);
+    });
+    call.on('network-quality-change', ({ networkState }) => {
+      if (this.stopping) return;
+      if (networkState === 'warning' || networkState === 'bad')
+        this.events.emit('networkQuality', 'weak');
+      else if (networkState === 'good') this.events.emit('networkQuality', 'good');
     });
     call.on('left-meeting', () => {
-      if (!this.stopping) this.fail('left_meeting');
+      if (!this.stopping) this.fail('left_meeting', undefined, true);
     });
     call.on('participant-left', (event) => {
-      if (event.participant.user_id.includes('tavus-replica')) this.fail('replica_left');
+      if (event.participant.user_id.includes('tavus-replica'))
+        this.fail('replica_left', undefined, true);
     });
     call.on('participant-updated', ({ participant }) => {
       if (participant.local) this.reportCameraSharing(participant);
@@ -204,8 +234,8 @@ export class TavusAdapter implements ClientAdapter {
       video.state === 'playable' && track?.readyState === 'live' && track.enabled,
     );
   }
-  private fail(kind: string, detail?: string): void {
-    if (!this.stopping) this.events.emit('failure', { provider: 'tavus', kind, detail });
+  private fail(kind: string, detail?: string, transport = false): void {
+    if (!this.stopping) this.events.emit('failure', { provider: 'tavus', kind, detail, transport });
   }
   private watchFrames(video: HTMLVideoElement, first: () => void): void {
     this.stopWatchingFrames?.();
@@ -418,5 +448,13 @@ export class TavusAdapter implements ClientAdapter {
     if (!this.call) throw new Error('Tavus call is not started');
     this.validateUserMessage(text);
     this.call.sendAppMessage(respondEnvelope(this.conversationId, text), '*');
+  }
+  /** Speak text without the LLM (`conversation.echo`). */
+  say(text: string): void {
+    if (!this.call) throw new Error('Tavus call is not started');
+    const message = echoEnvelope(this.conversationId, text);
+    if (messageBytes(message) > DAILY_APP_MESSAGE_MAX_BYTES - APP_MESSAGE_MARGIN_BYTES)
+      throw new PersonaError('say_too_long', 'The words are too long for Tavus', 'tavus');
+    this.call.sendAppMessage(message, '*');
   }
 }

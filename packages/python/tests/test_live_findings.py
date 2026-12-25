@@ -376,3 +376,29 @@ async def test_a_very_long_message_is_cut_and_a_broken_end_body_is_refused() -> 
                 f"/persona/sessions/{sid}/end", content=body[:15_000], headers={"Authorization": ""}
             )
             assert ended.status_code == 401
+
+
+async def test_anams_silence_notice_is_not_something_the_user_said(monkeypatch) -> None:
+    told: list[str] = []
+
+    async def on_transcript(_sid: str, turn) -> None:
+        told.append(f"{turn.role}: {turn.text}")
+
+    app, server, _, _, seen, _ = fixture()
+    monkeypatch.setattr(server, "_on_transcript", on_transcript)
+    notice = "**User has been silent for 19 seconds.**"
+    async with client(app) as http:
+        sid = str((await create(http))["session_id"])
+        await http.post(BRAIN, json=brain_body(sid, "Hi"), headers=AUTH)
+        answer = await http.post(BRAIN, json=brain_body(sid, notice), headers=AUTH)
+        assert "Hello" in answer.text  # the LLM may still pick the conversation up again
+        assert seen[-1].messages[-1] == {"role": "user", "content": notice}
+        await server._hooks.idle()
+        session = await server.store.get(sid)
+        assert session
+        assert [t.said_by for t in session.history if t.text == notice] == ["provider"]
+        spoken = "I have been silent for 19 seconds."
+        await http.post(BRAIN, json=brain_body(sid, spoken), headers=AUTH)
+        await server._hooks.idle()
+    users = [line for line in told if line.startswith("user")]
+    assert users == ["user: Hi", f"user: {spoken}"]

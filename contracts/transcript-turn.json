@@ -34,6 +34,24 @@
       "title": "Role",
       "type": "string"
     },
+    "said_by": {
+      "anyOf": [
+        {
+          "enum": [
+            "server",
+            "browser",
+            "provider"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set when the application had the avatar say these words, from its server or in the browser (untrusted).",
+      "title": "Said By"
+    },
     "source": {
       "enum": [
         "brain",

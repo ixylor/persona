@@ -90,6 +90,7 @@ With `createSession` or `persona`, pass `camera: 'required'` to `connect`. The c
 
 - `switchProvider(target?)` starts a manual switch to the next available provider or to a named target. If the target is not available or the server refuses the switch, for example at the switch limit, the promise rejects and the current provider keeps running. If the switch fails after the server stopped the current provider, the session ends in `error`. `getRemainingProviders()` gives the forward order.
 - `interrupt()` asks the active adapter to interrupt avatar speech. `resumeAudio()` retries blocked playback after a user gesture.
+- `say(text)` has the avatar say exactly these words. See [below](#have-the-avatar-say-something).
 - `setInputMode(mode)`, `pushToTalk(pressed)`, `cancelTalk()` and `canTalk` support [push to talk](/docs/push-to-talk).
 - `setMicEnabled(enabled)` and `setCameraEnabled(enabled)` control input. Camera sending depends on the attempt's camera policy and provider. The camera setter reports `{ supported }`. `getCameraPolicy()` and `getBrainMode()` return the current attempt's camera policy and brain mode; both can change on failover. Use `isCameraShared()` and `onCameraSharing()` to observe actual camera sharing.
 - `listDevices()`, `requestPermissions({ audio, video })`, `onDeviceChange(callback)` and `getPreviewStream()` are available on the client. `client.releaseMicrophone()` and `client.releaseCamera()` release a prepared microphone or camera if the user cancels before connecting.
@@ -99,20 +100,62 @@ Use `getState()`, `getActiveProvider()`, `getInputMode()`, `getTranscript()` and
 
 The read-only `session.id` is available whenever you have a `PersonaSession`, including in `onSession`. It stays the same through provider switches.
 
+## Have the avatar say something
+
+`say` makes the avatar speak exactly your words. The LLM is not asked, but it knows afterwards what was said. Call it in the browser or on your server.
+
+```ts title="Frontend"
+const spoken = await session.say('Are you still there?');
+```
+
+```python title="Backend"
+waiting = await server.say(session_id, "You have two minutes left.")
+```
+
+| Situation                                     | What happens                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Somebody is speaking, or push to talk is held | The words wait. `say` never talks over anyone. To cut the avatar off, call `session.interrupt()` first.                                  |
+| The user has just spoken                      | The avatar answers first. After 10 seconds without an answer the words are spoken.                                                       |
+| Several calls in a row                        | Spoken one after the other, in order.                                                                                                    |
+| Connecting, or switching provider             | The words wait until the avatar is live. Words that were being spoken when a provider failed are marked as interrupted and not repeated. |
+| Empty text, or more than 1,000 characters     | Refused: the browser's promise rejects, the server method raises `ValueError`.                                                           |
+| The call ends first                           | The browser's promise resolves to `false`. The server logs `say.not_spoken`.                                                             |
+| The provider refuses the words                | The browser's promise resolves to `false` and an `error` event says why. The call goes on. The server logs `say.failed`.                 |
+
+The words appear once in the transcript, in the stored history and in `on_transcript`, with `said_by` set to `browser` or `server`. They do not count as activity for [idle detection](/docs/cost-safety#end-quiet-calls). With an LLM hosted by the provider, the SDK cannot tell that LLM what was said.
+
+**From your server.** Providers let only the browser speak through both of them, so the server hands the words to the call's browser with its next heartbeat: within 2 seconds while the call is idle or once your server has used `say` in it, otherwise within 10. `True` means that the words are waiting, and `on_transcript` tells you when they were spoken. `False` means that the call is over, that 8 lines are waiting already, or that the browser's SDK is older than 0.4.5. Words asked for while the call was idle are dropped when somebody speaks again first.
+
+**From the browser.** A page can make its own avatar speak, in its own call only. Whoever controls the browser controls these words, so your LLM gets them as a note from the user, never as something it said itself. They have `source="client"` in `on_transcript`. The history takes 50 of them for each call. A server before 0.4.5 does not record them. If the words matter, send them from your server.
+
+## Network problems
+
+The session waits in `failing_over` if media stops and the device is offline or the SDK server cannot be reached. It will rejoin the same provider when it can. If the avatar keeps playing while the SDK server is unreachable, the session stays live. See [Failover](/docs/failover#when-the-connection-drops).
+
+```ts
+session.on('network', ({ state, side }) => showConnection(state, side));
+session.on('ending_soon', ({ ends_in_seconds }) => showTimeLeft(ends_in_seconds));
+```
+
+A weak warning comes from a provider quality signal or two heartbeats in a row that each took over two seconds. Warnings are at least 10 seconds apart. The time warning comes once, if the persona sets `ending_soon_seconds`.
+
 ## Session events
 
-| Event        | Payload                                                                                                                                                                     |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state`      | `idle`, `requesting_permissions`, `connecting`, `live`, `failing_over`, `needs_user_gesture`, `ended` or `error`.                                                           |
-| `transcript` | `TranscriptEvent` with `id`, `role`, `text`, `final`, `interrupted`, `provider` and optional `seq` and `attempt`. Use attempt, provider and ID together to identify a turn. |
-| `failover`   | `{ from, to, reason, manual }`.                                                                                                                                             |
-| `provider`   | The provider that became active.                                                                                                                                            |
-| `speaking`   | `{ role, speaking }` for the user or avatar.                                                                                                                                |
-| `error`      | `PersonaError`. Provider warnings and turn errors can leave the session running.                                                                                            |
-| `turn`       | `TurnEvent` with state, turn ID, optional text and optional timing.                                                                                                         |
-| `talk`       | `{ available }` when push-to-talk availability changes.                                                                                                                     |
-| `metrics`    | `{ turn_id, release_to_first_audio_ms, source }`.                                                                                                                           |
-| `end`        | `EndResult` with the provider stop outcome.                                                                                                                                 |
+| Event         | Payload                                                                                                                                                                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state`       | `idle`, `requesting_permissions`, `connecting`, `live`, `failing_over`, `needs_user_gesture`, `ended` or `error`.                                                                                                         |
+| `network`     | `{ state, side }` with state `weak`, `lost`, `rejoining` or `back`, and side `user`, `provider` or `server`.                                                                                                              |
+| `ending_soon` | `{ ends_in_seconds }` before the configured time limit.                                                                                                                                                                   |
+| `transcript`  | `TranscriptEvent` with `id`, `role`, `text`, `final`, `interrupted`, `provider` and optional `seq` and `attempt`. Use attempt, provider and ID together to identify a turn.                                               |
+| `failover`    | `{ from, to, reason, manual }`.                                                                                                                                                                                           |
+| `provider`    | The provider that became active.                                                                                                                                                                                          |
+| `speaking`    | `{ role, speaking }` for the user or avatar.                                                                                                                                                                              |
+| `error`       | `PersonaError`. Provider warnings and turn errors can leave the session running.                                                                                                                                          |
+| `turn`        | `TurnEvent` with state, turn ID, optional text and optional timing.                                                                                                                                                       |
+| `talk`        | `{ available }` when push-to-talk availability changes.                                                                                                                                                                   |
+| `idle`        | `{ state, ends_in_seconds }` with state `idle`, `active` or `ended`, when [idle detection](/docs/cost-safety#end-quiet-calls) is on. `ended` comes before the state `ended` and only when the call was ended for silence. |
+| `metrics`     | `{ turn_id, release_to_first_audio_ms, source }`.                                                                                                                                                                         |
+| `end`         | `EndResult` with the provider stop outcome.                                                                                                                                                                               |
 
 The [package README on npm](https://www.npmjs.com/package/@ixylor/persona) has the complete browser API reference.
 
@@ -122,10 +165,11 @@ In SDK-brain push to talk, `accepted` reports the server's commit response and `
 
 `PersonaError` exposes a string `code`, a message and optional `provider`, `cause` and HTTP `status`. Server errors can retain their server code. See [Troubleshooting](/docs/troubleshooting) for the HTTP responses.
 
-| Area                    | Browser codes                                                                                                                                                                                                               |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connection and response | `aborted`, `connect_error`, `connect_in_progress`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`, `unauthorized`                                                                                     |
-| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`                                                                                              |
-| Media                   | `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `camera_not_ready`, `media_error`, `media_unsupported`, `autoplay_blocked` |
-| Lifecycle and timeouts  | `ended`, `start_timeout`, `control_timeout`, `connect_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                                                        |
-| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                                                                                                         |
+| Area                    | Browser codes                                                                                                                                                                                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Connection and response | `aborted`, `connect_error`, `connect_in_progress`, `network_error`, `server_error`, `invalid_grant`, `invalid_response`, `unauthorized`                                                                                                        |
+| Providers               | `provider_unavailable`, `no_provider_left`, `provider_error`, `provider_warning`, `daily_call_conflict`, `anam_channel_closed`                                                                                                                 |
+| Media                   | `mic_permission_denied`, `mic_not_found`, `mic_in_use`, `microphone_not_ready`, `microphone_lost`, `camera_permission_denied`, `camera_not_found`, `camera_in_use`, `camera_not_ready`, `media_error`, `media_unsupported`, `autoplay_blocked` |
+| Lifecycle and timeouts  | `ended`, `start_timeout`, `control_timeout`, `connect_timeout`, `heartbeat_timeout`, `server_timeout`, `stop_timeout`, `end_timeout`                                                                                                           |
+| Push to talk            | `turn_too_long`, `turn_mode_mismatch`, `turn_mode_failed`, `turn_commit_failed`, `turn_send_failed`                                                                                                                                            |
+| Say                     | `say_empty`, `say_too_long` (rejected by `say()`); `say_unsupported`, `say_timeout`, `say_failed` (events, the call goes on)                                                                                                                   |

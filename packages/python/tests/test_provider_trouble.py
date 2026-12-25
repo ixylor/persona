@@ -25,7 +25,9 @@ from ixylor_persona._logging import _SAFE_EXTRAS
 from ixylor_persona.brain import _brain_history, _repeats, ptt_text_hash
 from ixylor_persona.contracts import _TurnRequest
 from ixylor_persona.marker import strip_perception
-from ixylor_persona.models import PendingCommit, utcnow
+from ixylor_persona.models import Attempt, PendingCommit, Session, utcnow
+from ixylor_persona.providers.anam import AnamAdapter
+from ixylor_persona.providers.tavus import TavusAdapter
 from ixylor_persona.testing import FakeProviderAdapter
 
 
@@ -812,3 +814,49 @@ async def test_a_call_whose_end_was_not_stored_cannot_start_a_provider_again(mon
             json={"from_provider": "anam", "reason": "manual"},
         )
     assert answer.status_code == 410
+
+
+@pytest.mark.parametrize("provider", ["anam", "tavus"])
+async def test_a_provider_without_credit_is_down_and_the_next_one_starts(
+    provider: str, monkeypatch, caplog
+) -> None:
+    server, anam, tavus = _two_providers()
+    broke, other = (anam, tavus) if provider == "anam" else (tavus, anam)
+    order = [broke.name, other.name]
+    refusal = httpx.HTTPStatusError(
+        "402",
+        request=httpx.Request("POST", "https://provider.invalid"),
+        response=httpx.Response(402, json={"code": "quota_exhausted"}),
+    )
+
+    async def refuse(_session, _persona) -> dict[str, str]:
+        raise refusal
+
+    monkeypatch.setattr(broke, "start", refuse)
+    real = (
+        AnamAdapter("key", "llm")
+        if provider == "anam"
+        else TavusAdapter("k", "s", "c", "https://host")
+    )
+    monkeypatch.setattr(broke, "classify_error", real.classify_error)
+    persona = _persona().model_copy(deep=True)
+    persona.failover.order = order  # type: ignore[assignment]
+    async with server.lifespan(FastAPI()):
+        grant = await server.create_session(persona)
+        assert grant.provider == other.name
+    refused = [r for r in caplog.records if r.message == "provider.start.failed"]
+    assert [(r.provider, r.status_code) for r in refused] == [(broke.name, 402)]  # type: ignore[attr-defined]
+
+
+async def test_tavus_without_credit_is_a_clear_refusal() -> None:
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(402, json={"code": "quota_exhausted"})
+        )
+    )
+    adapter = TavusAdapter("key", "secret", "callback", "https://host", client=http)
+    persona = _persona()
+    session = Session("ps_" + "a" * 26, persona, "tavus", attempts=[Attempt("tavus", key="a" * 12)])
+    with pytest.raises(httpx.HTTPStatusError):
+        await adapter._start_conversation(session, persona, "pal")
+    await http.aclose()

@@ -411,6 +411,9 @@ describe('R8: a Tavus turn must fit one app message', () => {
     expect(() => {
       adapter.sendUserMessage('a'.repeat(DAILY_APP_MESSAGE_MAX_BYTES));
     }).toThrow(expect.objectContaining({ code: 'turn_too_long' }) as Error);
+    expect(() => {
+      adapter.say('\u{1f600}'.repeat(1000));
+    }).toThrow(expect.objectContaining({ code: 'say_too_long' }) as Error);
     expect(sdk.responds).toEqual([]);
     await adapter.stop();
     remove();

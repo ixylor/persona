@@ -31,6 +31,7 @@ from .marker import (
     canonical_turn_text,
     cut_perception,
     find_all_markers,
+    is_silence_notice,
     strip_noise,
 )
 from .models import BrainContext, PerceptionItem, Session, SessionEvent, TranscriptTurn, utcnow
@@ -365,7 +366,7 @@ class _Generation:
         if self.failed and on_event is not None:
             self._hooks.dispatch(
                 "on_session_event",
-                lambda: on_event(self.sid, "error"),
+                lambda: on_event(self.sid, SessionEvent("error")),
                 session_id=self.sid,
                 failure_event="brain.hook.failed",
             )
@@ -441,6 +442,10 @@ class BrainRuns:
             ),
             None,
         )
+
+    def answering(self, sid: str) -> bool:
+        """True while the brain is working on an answer for this session."""
+        return any(g.task is not None and not g.done for g in self._active.get(sid, []))
 
     def dropped(self, generation: _Generation) -> None:
         """Remember a committed turn whose provider request went away before it was answered."""
@@ -623,6 +628,11 @@ class BrainRuns:
             await asyncio.wait(tasks, timeout=timeout)
 
 
+def _note(what: str, text: str) -> dict[str, str]:
+    """Tell the LLM about words of the avatar in a message of the user."""
+    return {"role": "user", "content": f"[{what}: {json.dumps(text, ensure_ascii=False)}]"}
+
+
 def _brain_history(
     turns: list[TranscriptTurn], *, retry_of_last_user: bool
 ) -> list[dict[str, str]]:
@@ -630,9 +640,10 @@ def _brain_history(
 
     A cut-off assistant turn followed by another assistant turn is dropped, and a retry of
     the last user turn drops whatever answers it already got, so the brain always sees
-    history that ends with the user turn it must answer.
+    history that ends with the user turn it must answer. Words the application had the avatar
+    say are part of it.
     """
-    brain_turns = [turn for turn in turns if turn.source == "brain"]
+    brain_turns = [turn for turn in turns if turn.source == "brain" or turn.said_by == "browser"]
     if retry_of_last_user:
         last_user = max(
             (i for i, turn in enumerate(brain_turns) if turn.role == "user"), default=-1
@@ -646,7 +657,26 @@ def _brain_history(
             and turn.interrupted
             and following is not None
             and following.role == "assistant"
+            and following.said_by is None
         ):
+            continue
+        if turn.said_by == "browser":
+            # Anyone can make their own browser claim this. As words of the assistant the LLM
+            # would stand by them, so it gets them with no more weight than what the user says.
+            messages.append(_note("The page had you say", turn.text))
+            continue
+        if turn.said_by == "server" and not messages:
+            # LLM services refuse a conversation that begins with the assistant.
+            messages.append(_note("You said", turn.text))
+            continue
+        previous = brain_turns[index - 1] if messages else None
+        if (
+            turn.role == "assistant"
+            and previous is not None
+            and messages[-1]["role"] == "assistant"
+            and (turn.said_by or previous.said_by)
+        ):
+            messages[-1]["content"] += "\n" + turn.text
             continue
         messages.append({"role": turn.role, "content": turn.text})
     return messages
@@ -835,10 +865,14 @@ async def handle_brain(
                 )
             )
             if not duplicate:
-                user_turn = TranscriptTurn("user", user_text, provider, "brain")
+                notice = provider == "anam" and is_silence_notice(user_text)
+                user_turn = TranscriptTurn(
+                    "user", user_text, provider, "brain", said_by="provider" if notice else None
+                )
                 await store.append_turn(sid, user_turn)
-                # Sent now: what the user said is final, whatever happens to the answer.
-                _dispatch_transcript(hooks, on_transcript, sid, user_turn)
+                if not notice:
+                    # Sent now: what the user said is final, whatever happens to the answer.
+                    _dispatch_transcript(hooks, on_transcript, sid, user_turn)
             # A store may return detached copies. Re-read after append so the new turn is included.
             current = await store.get(sid)
             if current is None:

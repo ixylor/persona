@@ -2,6 +2,7 @@ import { PersonaError } from './errors';
 import { browserClock, type Clock } from './timers';
 import { PROVIDER_REGISTRY, isProviderName } from './providers';
 import type { ProviderName } from './providers';
+import type { ServerLine } from './say';
 import type { InputMode, TurnRequest } from './turn';
 
 /**
@@ -230,6 +231,43 @@ function endResult(value: unknown): EndResult {
   const stop = isRecord(value) ? value.stop : undefined;
   return { stop: stop === 'confirmed' || stop === 'pending' ? stop : 'unknown' };
 }
+/** What the server answers to a heartbeat; an older server says none of this. */
+export interface HeartbeatAnswer {
+  /** Present while the server considers the call idle. */
+  idle?: { endsInSeconds: number | null };
+  /** Words the avatar must say. */
+  say: ServerLine[];
+  /** When to send the next heartbeat, if not at the usual time. */
+  nextMs?: number;
+  rejoin?: boolean;
+  endingSoon?: number;
+}
+function heartbeatAnswer(value: unknown): HeartbeatAnswer {
+  if (!isRecord(value)) return { say: [] };
+  const left = isRecord(value.idle) ? value.idle.ends_in_seconds : undefined;
+  const next = value.next_seconds;
+  const ending = isRecord(value.ending_soon) ? value.ending_soon.ends_in_seconds : undefined;
+  return {
+    ...(isRecord(value.idle)
+      ? { idle: { endsInSeconds: typeof left === 'number' ? left : null } }
+      : {}),
+    say: (Array.isArray(value.say) ? value.say : []).filter(
+      (line): line is ServerLine =>
+        isRecord(line) && typeof line.id === 'string' && typeof line.text === 'string',
+    ),
+    ...(typeof value.rejoin === 'boolean' ? { rejoin: value.rejoin } : {}),
+    ...(typeof ending === 'number' && Number.isFinite(ending) && ending >= 0
+      ? { endingSoon: ending }
+      : {}),
+    ...(typeof next === 'number' && next >= 1 ? { nextMs: next * 1000 } : {}),
+  };
+}
+/** True for the server's answer that it ended the call because nobody spoke. */
+export function endedForSilence(error: PersonaError): boolean {
+  const body = error.cause;
+  const holder = isRecord(body) && isRecord(body.detail) ? body.detail : body;
+  return error.status === 410 && isRecord(holder) && holder.reason === 'idle_timeout';
+}
 /** Answer of `POST /turn`: the input mode the server applied. */
 function turnMode(value: unknown): InputMode {
   if (
@@ -348,8 +386,34 @@ export class Api {
       token,
     );
   }
-  heartbeat(sid: string, signal?: AbortSignal, token?: string): Promise<void> {
-    return this.post(this.sessionPath(sid, 'heartbeat'), undefined, signal, token);
+  /** Say that the browser is there, and for how long nobody has spoken. */
+  async heartbeat(
+    sid: string,
+    signal?: AbortSignal,
+    token?: string,
+    quietSeconds?: number,
+    liveAttempt?: number,
+    speaking = false,
+    blocked = false,
+  ): Promise<HeartbeatAnswer> {
+    const body = {
+      can_rejoin: true,
+      quiet_seconds: quietSeconds,
+      live_attempt: liveAttempt,
+      ...(speaking ? { speaking } : {}),
+      ...(blocked ? { blocked } : {}),
+    };
+    return heartbeatAnswer(
+      await this.post(this.sessionPath(sid, 'heartbeat'), body, signal, token),
+    );
+  }
+  /** Report a line the avatar said, or could not say. */
+  say(
+    sid: string,
+    body: { id: string; text?: string; ok?: boolean },
+    token?: string,
+  ): Promise<void> {
+    return this.post(this.sessionPath(sid, 'say'), body, undefined, token);
   }
   /**
    * Push-to-talk control: set the input mode, commit a finished turn's text hash or withdraw
