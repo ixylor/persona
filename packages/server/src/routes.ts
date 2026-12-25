@@ -1,6 +1,7 @@
 /** The HTTP routes. Paths, bodies, status codes and error codes are those of the Python server. */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { TimeoutError, withTimeout } from './async';
+import { retainBrainRequest } from './brain';
 import type { CallCore } from './calls/core';
 import type { Failovers } from './calls/failovers';
 import type { Heartbeats } from './calls/heartbeats';
@@ -37,10 +38,7 @@ import {
 export interface RequestInfo {
   /** Address of the caller. The framework adapters fill it in. */
   remoteAddress?: string | undefined;
-  /**
-   * Aborts when the caller has gone. Node may collect a `Request` whose stream is still being
-   * answered, and its own signal with it, so adapters pass theirs.
-   */
+  /** Aborts when the caller has gone. Defaults to the request's signal. */
   signal?: AbortSignal | undefined;
 }
 
@@ -570,7 +568,9 @@ export class Routes {
     } catch {
       body = undefined;
     }
-    return answer(body, info.signal ?? request.signal);
+    if (info.signal) return answer(body, info.signal);
+    const response = await answer(body, request.signal);
+    return retainBrainRequest(response, request);
   }
 
   private async webhook({ request }: Call): Promise<Response> {

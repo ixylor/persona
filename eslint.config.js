@@ -12,6 +12,7 @@ export default tseslint.config(
       'website/.next*/**',
       'website/next-env.d.ts',
       '**/*.config.*',
+      '!examples/node-server/vitest.config.ts',
     ],
   },
   js.configs.recommended,

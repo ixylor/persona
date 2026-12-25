@@ -1,14 +1,17 @@
 /** Use a `PersonaServer` with Node's `http` module, Express or anything that is like them. */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Http2ServerRequest, Http2ServerResponse } from 'node:http2';
 import { Readable } from 'node:stream';
 import type { PersonaServer } from './server';
 
 /** What Express and body parsers add to a request. */
-interface ExtendedRequest extends IncomingMessage {
+type ExtendedRequest = (IncomingMessage | Http2ServerRequest) & {
   originalUrl?: string;
   body?: unknown;
   rawBody?: Uint8Array | string;
-}
+};
+
+type NodeResponse = ServerResponse | Http2ServerResponse;
 
 /** A request handler for `http.createServer(handler)` and `app.use(handler)`. */
 export type NodeHandler = (
@@ -17,11 +20,13 @@ export type NodeHandler = (
   next?: (error?: unknown) => void,
 ) => void;
 
+type Http2Handler = (request: Http2ServerRequest, response: Http2ServerResponse) => void;
+
 /**
  * The bytes of a request, touched only when somebody asks for them: Node discards a body nobody
  * read, so an early answer leaves the connection usable for the next request.
  */
-function streamOf(request: IncomingMessage): ReadableStream<Uint8Array> {
+function streamOf(request: ExtendedRequest): ReadableStream<Uint8Array> {
   let parts: AsyncIterator<Buffer> | undefined;
   return new ReadableStream<Uint8Array>(
     {
@@ -43,7 +48,7 @@ function streamOf(request: IncomingMessage): ReadableStream<Uint8Array> {
 function bodyOf(request: ExtendedRequest): BodyInit | null {
   if (request.method === 'GET' || request.method === 'HEAD') return null;
   const { 'transfer-encoding': encoding, 'content-length': length } = request.headers;
-  if (encoding === undefined && !Number(length)) return null;
+  if (request.httpVersionMajor < 2 && encoding === undefined && !Number(length)) return null;
   if (!request.readableDidRead && !request.readableEnded && !Readable.isDisturbed(request))
     return streamOf(request);
   const { rawBody, body } = request;
@@ -85,7 +90,7 @@ function toRequest(request: ExtendedRequest, url: string, signal: AbortSignal): 
 }
 
 /** Resolves when the response can take more, or is closed. */
-function writable(response: ServerResponse): Promise<void> {
+function writable(response: NodeResponse): Promise<void> {
   return new Promise((resolve) => {
     const done = (): void => {
       response.off('drain', done);
@@ -97,7 +102,7 @@ function writable(response: ServerResponse): Promise<void> {
   });
 }
 
-async function send(answer: Response, response: ServerResponse): Promise<void> {
+async function send(answer: Response, response: NodeResponse): Promise<void> {
   response.statusCode = answer.status;
   answer.headers.forEach((value, name) => {
     if (name === 'set-cookie') response.appendHeader(name, value);
@@ -107,13 +112,15 @@ async function send(answer: Response, response: ServerResponse): Promise<void> {
     response.end(Buffer.from(await answer.arrayBuffer()));
     return;
   }
-  response.flushHeaders();
+  if ('flushHeaders' in response) response.flushHeaders();
+  const output = 'stream' in response ? response.stream : response;
+  const writer: { write(chunk: Uint8Array): boolean } = response;
   const reader = answer.body?.getReader();
   for (;;) {
     const next = await reader?.read();
     if (!next || next.done) break;
-    if (!response.destroyed && !response.write(next.value)) await writable(response);
-    if (response.destroyed) {
+    if (!output.destroyed && !writer.write(next.value)) await writable(response);
+    if (output.destroyed) {
       await reader?.cancel();
       return;
     }
@@ -125,12 +132,12 @@ async function send(answer: Response, response: ServerResponse): Promise<void> {
  * Make a request handler. In Express, use it before any body parser: Tavus webhooks are verified
  * on the exact bytes. Requests outside the server's prefix go to `next`, or get a `404`.
  */
-export function toNodeHandler(server: PersonaServer): NodeHandler {
-  return (request, response, next) => {
+export function toNodeHandler(server: PersonaServer): NodeHandler & Http2Handler {
+  return (request: ExtendedRequest, response: NodeResponse, next?: (error?: unknown) => void) => {
     const gone = new AbortController();
     response.on('close', () => {
-      if (!response.writableFinished) gone.abort();
-      request.resume(); // discard what the SDK did not read of the body
+      const output = 'stream' in response ? response.stream : response;
+      if (!output.writableFinished) gone.abort();
     });
     const handle = async (): Promise<void> => {
       const url = urlOf(request);
@@ -139,8 +146,11 @@ export function toNodeHandler(server: PersonaServer): NodeHandler {
         next();
         return;
       }
+      // Discard any body the SDK leaves unread.
+      response.on('close', () => request.resume());
       if (!url) {
-        response.writeHead(404).end();
+        response.statusCode = 404;
+        response.end();
         return;
       }
       const { remoteAddress } = request.socket;

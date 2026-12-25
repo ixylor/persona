@@ -460,6 +460,31 @@ function eventStream(body: BodyInit, status = 200): Response {
   });
 }
 
+/** Keep Node's request signal alive until the answer stream settles. */
+export function retainBrainRequest(answer: Response, request: Request): Response {
+  if (!answer.body) return answer;
+  const reader = answer.body.getReader();
+  const retained = new Set([request]);
+  const release = (): void => {
+    retained.clear();
+  };
+  void reader.closed.then(release, release);
+  return new Response(
+    new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const next = await reader.read();
+          if (next.done) controller.close();
+          else controller.enqueue(next.value);
+        },
+        cancel: (reason: unknown) => reader.cancel(reason),
+      },
+      { highWaterMark: 0 },
+    ),
+    answer,
+  );
+}
+
 function streamed(
   reply: Generation,
   model: string,

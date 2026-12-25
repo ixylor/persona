@@ -6,6 +6,7 @@ import {
   type IncomingHttpHeaders,
   type Server,
 } from 'node:http';
+import { connect as connectHttp2, createServer as createHttp2Server } from 'node:http2';
 import { connect, type AddressInfo } from 'node:net';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -153,6 +154,85 @@ describe.each(servers)('%s', (_name, port) => {
   });
 });
 
+it.each(['node:http2', 'Fastify'])(
+  '%s: reads an HTTP/2 body without content-length',
+  async (name) => {
+    const harness = await build();
+    let url: string;
+    if (name === 'Fastify') {
+      const app = fastify({ http2: true });
+      await app.register(personaPlugin(harness.server));
+      onTestFinished(() => app.close());
+      url = await app.listen({ port: 0, host: '127.0.0.1' });
+    } else {
+      const server = createHttp2Server(toNodeHandler(harness.server));
+      onTestFinished(() => {
+        server.close();
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    }
+    const client = connectHttp2(url);
+    onTestFinished(() => {
+      client.destroy();
+    });
+    const request = client.request({
+      ':method': 'POST',
+      ':path': '/persona/sessions',
+      'content-type': 'application/json',
+    });
+    const status = new Promise((resolve, reject) => {
+      request.once('response', (headers) => resolve(headers[':status']));
+      request.once('error', reject);
+    });
+    request.resume();
+    request.end('{"persona":"coach"}');
+    expect(await status).toBe(200);
+  },
+);
+
+it('Express: a route after the SDK can resume reading after answering', async () => {
+  const harness = await build();
+  const app = express();
+  app.use(toNodeHandler(harness.server));
+  const received = new Promise<number>((resolve, reject) => {
+    app.post('/upload', (request, response) => {
+      let bytes = 0;
+      request.once('error', reject);
+      request.once('end', () => resolve(bytes));
+      request.once('data', (first: Buffer) => {
+        bytes += first.byteLength;
+        request.pause();
+        response.status(202).end();
+        setTimeout(() => {
+          request.on('data', (part: Buffer) => (bytes += part.byteLength));
+          request.resume();
+        }, 150);
+      });
+    });
+  });
+  const port = await listen(createServer(app));
+  const size = 1_000_000;
+  const status = new Promise((resolve, reject) => {
+    const request = httpRequest({
+      host: '127.0.0.1',
+      port,
+      method: 'POST',
+      path: '/upload',
+      headers: { 'content-length': size },
+    });
+    request.once('response', (response) => {
+      response.resume();
+      request.end(Buffer.alloc(size - 1));
+      resolve(response.statusCode);
+    });
+    request.once('error', reject);
+    request.write(Buffer.alloc(1));
+  });
+  expect(await status).toBe(202);
+  expect(await received).toBe(size);
+});
+
 it('Fastify: answers keep the headers that hooks have set', async () => {
   const harness = await build();
   const app = fastify({ forceCloseConnections: true });
@@ -258,4 +338,46 @@ it('Next.js: a stopped server answers 503', async () => {
   await harness.server.stop();
   const answer = await GET(new Request('http://x/persona/health'));
   expect([answer.status, await answer.json()]).toEqual([503, { error: 'server_not_started' }]);
+});
+
+it('fetch: stops the model on abort after garbage collection', async () => {
+  let stoppedAt = 0;
+  const harness = await build({
+    async *brain(ctx) {
+      ctx.signal.addEventListener('abort', () => {
+        stoppedAt = performance.now();
+      });
+      yield 'first';
+      await never;
+    },
+  });
+  const call = await harness.call();
+  const body = JSON.stringify(await call.brainBody('Hi'));
+  const controller = new AbortController();
+  async function answer(): Promise<Response> {
+    return harness.server.fetch(
+      new Request('http://x/persona/brain/chat/completions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${BRAIN_SECRET}` },
+        body,
+        signal: controller.signal,
+      }),
+    );
+  }
+  const reader = (await answer()).body?.getReader();
+  onTestFinished(() => reader?.cancel());
+  await reader?.read();
+  const first = await reader?.read();
+  expect(new TextDecoder().decode(first?.value)).toContain('first');
+
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  for (let round = 0; round < 5; round++) {
+    collect();
+    await pause(20);
+  }
+  const left = performance.now();
+  controller.abort();
+  await until(() => stoppedAt > 0);
+  expect(stoppedAt - left).toBeLessThan(1000);
 });

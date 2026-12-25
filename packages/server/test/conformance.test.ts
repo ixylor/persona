@@ -276,7 +276,7 @@ describe('every model', () => {
     ['Gemini', new TimeoutError('slow')],
   ])('knows a time limit of %s', async (_, reason) => {
     const failing = { generateContentStream: () => Promise.reject(reason) };
-    const model = new GoogleBrain({ model: 'm', client: { models: failing } as never });
+    const model = new GoogleBrain({ model: 'm', client: { models: failing } });
     await expect(Array.fromAsync(model.stream(request()))).rejects.toMatchObject({
       kind: 'timeout',
     });

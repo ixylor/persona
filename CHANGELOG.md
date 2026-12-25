@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.6 — unreleased
+## 0.4.6 — 2026-12-25
 
 Applications on 0.4.5 can upgrade without code changes. With one server and the store in memory nothing changes.
 

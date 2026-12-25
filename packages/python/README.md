@@ -521,7 +521,9 @@ One process needs nothing here. To run several workers or containers, install `i
 ```python
 from ixylor_persona.redis import RedisStore
 
-server = PersonaServer.from_env(brain=brain, store=RedisStore("rediss://..."), max_concurrent_sessions=20)
+server = PersonaServer.from_env(
+    brain=brain, store=RedisStore("rediss://..."), max_concurrent_sessions=20
+)
 ```
 
 Any request may then reach any server, the limits count the calls of all servers, and calls move to another server when theirs restarts or crashes. `RedisStore` takes `url` or `client`, `namespace` (default `ixylor-persona`) and `ttl_seconds` (default 86400). Without a shared store the SDK logs `cluster.no_shared_store` when it notices a second server. See [Several servers](https://ixylor-persona.vercel.app/docs/several-servers).
