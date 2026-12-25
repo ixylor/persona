@@ -13,10 +13,11 @@ Thanks for helping. Bug reports, fixes, docs and new provider adapters are all w
 | Path              | Contents                                                  |
 | ----------------- | --------------------------------------------------------- |
 | `packages/python` | `ixylor-persona`, the FastAPI server SDK (uv, src layout) |
+| `packages/server` | `@ixylor/persona-server`, the Node.js server SDK          |
 | `packages/client` | `@ixylor/persona`, the framework-agnostic browser client  |
 | `packages/react`  | `@ixylor/persona-react`, React hooks and `<PersonaRoom/>` |
 | `contracts`       | JSON schemas shared by server and browser                 |
-| `examples`        | Standalone FastAPI server and Next.js demo                |
+| `examples`        | Standalone FastAPI and Node.js servers and a Next.js demo |
 | `e2e`             | Playwright tests against the examples                     |
 
 ## Setup
@@ -47,7 +48,15 @@ PERSONA_MODE=fake uv run --project ../../packages/python uvicorn app:app --port 
 npm run dev -w ixylor-persona-example-nextjs
 ```
 
-`npm run e2e` starts both servers this way by itself.
+The Node.js example has the same routes and the same fake mode. Run it in place of the FastAPI one, after
+`npm run build`:
+
+```sh
+PERSONA_MODE=fake npm start -w ixylor-persona-example-node
+```
+
+`npm run e2e` starts the FastAPI and Next.js servers this way by itself. `npm run e2e:node` runs the same browser
+tests against the Node.js server, on ports 8010 and 3010.
 
 ## Documentation and demos
 
@@ -74,6 +83,7 @@ npm run typecheck
 npm run test:coverage
 npm run build
 npm run e2e
+npm run e2e:node
 ```
 
 ## Guidelines

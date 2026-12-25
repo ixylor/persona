@@ -57,7 +57,7 @@ jobs:
       # replaces the README is caught here.
       - name: Pack check
         run: |
-          for pkg in @ixylor/persona @ixylor/persona-react; do
+          for pkg in @ixylor/persona @ixylor/persona-server @ixylor/persona-react; do
             dest="$RUNNER_TEMP/packed/${pkg##*/}"
             mkdir -p "$dest"
             npm pack --pack-destination "$dest" -w "$pkg" >&2
@@ -78,6 +78,8 @@ jobs:
       - run: uv sync --locked --cache-dir .uv-cache
         working-directory: packages/python
       - run: npm run e2e
+      # The same browser tests against the Node.js server.
+      - run: npm run e2e:node
   secrets:
     runs-on: ubuntu-latest
     steps:
