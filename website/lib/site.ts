@@ -14,6 +14,15 @@ export const site = {
   version: '0.4.5',
 } as const;
 
+/** Links in the top bar and the mobile menu. */
+export const mainNav = [
+  { href: '/docs', title: 'Docs' },
+  { href: '/docs/quick-start', title: 'Quick start' },
+  { href: '/#people', title: 'People' },
+  { href: '/#llm', title: 'LLMs' },
+  { href: '/#features', title: 'Features' },
+] as const;
+
 /** One page in the docs sidebar. */
 export interface DocLink {
   /** Path under the site root. */

@@ -2,6 +2,7 @@ import type { MDXComponents } from 'mdx/types';
 import Link from 'next/link';
 import type { ComponentProps } from 'react';
 import { Callout } from '@/components/callout';
+import { DocsToc } from '@/components/docs-toc';
 import { MdxPre } from '@/components/mdx-pre';
 import { SideBadge } from '@/components/side-badge';
 
@@ -14,11 +15,12 @@ const components: MDXComponents = {
   a: Anchor,
   pre: MdxPre,
   table: (props) => (
-    <div className="my-6 overflow-x-auto rounded-xl border">
+    <div className="docs-table">
       <table {...props} />
     </div>
   ),
   Callout,
+  DocsToc,
   SideBadge,
 };
 

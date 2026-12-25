@@ -50,14 +50,14 @@ export function CopyButton({
         aria-label={`Copy ${label}`}
         onClick={() => void copy()}
         className={cn(
-          'inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+          'inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
           className,
         )}
       >
         {status === 'copied' ? (
-          <Check className="size-3.5" aria-hidden="true" />
+          <Check className="size-4" aria-hidden="true" />
         ) : (
-          <Copy className="size-3.5" aria-hidden="true" />
+          <Copy className="size-4" aria-hidden="true" />
         )}
         <span aria-hidden="true">
           {status === 'copied' ? 'Copied' : status === 'failed' ? 'Copy failed' : 'Copy'}

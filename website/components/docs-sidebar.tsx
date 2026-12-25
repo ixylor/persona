@@ -2,71 +2,77 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { BrandIcon } from '@/components/brand-icon';
-import { docsNav, site } from '@/lib/site';
+import { useEffect, useRef } from 'react';
+import { docsNav } from '@/lib/site';
 import { cn } from '@/lib/utils';
+
+/** Props for {@link DocsNavList}. */
+export interface DocsNavListProps {
+  /** Path of the page being read. */
+  pathname: string;
+  /** Called when a link is followed, so a menu can close. */
+  onNavigate?: () => void;
+  /** Taller rows for touch. */
+  roomy?: boolean;
+}
+
+/** Every docs page by group, with the current one marked. Shared by the sidebar and the menu. */
+export function DocsNavList({ pathname, onNavigate, roomy = false }: DocsNavListProps) {
+  return docsNav.map((group) => (
+    <div key={group.title} className="mb-7">
+      <p className="font-display text-[0.9375rem] font-semibold">{group.title}</p>
+      <ul className="mt-1.5">
+        {group.items.map((item) => {
+          const current = pathname === item.href;
+          return (
+            <li key={item.href}>
+              <Link
+                href={item.href}
+                onClick={onNavigate}
+                aria-current={current ? 'page' : undefined}
+                className={cn(
+                  '-mx-3 flex items-center rounded-md px-3 transition-colors',
+                  roomy ? 'min-h-11 text-base' : 'py-1 text-[0.9375rem] leading-snug',
+                  current
+                    ? 'bg-fill font-semibold'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+              >
+                {item.title}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  ));
+}
 
 /** Sticky docs navigation for medium screens and up; marks the current page. */
 export function DocsSidebar() {
   const pathname = usePathname();
+  const nav = useRef<HTMLElement>(null);
+
+  // The list is longer than most screens: bring the current page into view inside it.
+  useEffect(() => {
+    const list = nav.current;
+    const link = list?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!list || !link) return;
+    const { top, bottom } = link.getBoundingClientRect();
+    const frame = list.getBoundingClientRect();
+    if (top < frame.top || bottom > frame.bottom) {
+      list.scrollTop += top - frame.top - list.clientHeight / 2;
+    }
+  }, [pathname]);
+
   return (
     <aside className="hidden md:block">
       <nav
+        ref={nav}
         aria-label="Docs"
-        className="sticky top-16 max-h-[calc(100dvh-4rem)] overflow-y-auto py-10 pr-2"
+        className="sticky top-16 max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain py-10 pr-4 pl-3"
       >
-        {docsNav.map((group) => (
-          <div key={group.title} className="mb-7">
-            <p className="font-display text-sm font-bold">{group.title}</p>
-            <ul className="mt-2 border-l">
-              {group.items.map((item) => {
-                const current = pathname === item.href;
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      aria-current={current ? 'page' : undefined}
-                      className={cn(
-                        '-ml-px block border-l-2 py-1.5 pl-3 text-sm transition-colors',
-                        current
-                          ? 'border-copper font-semibold text-foreground'
-                          : 'border-transparent text-muted-foreground hover:border-border hover:text-foreground',
-                      )}
-                    >
-                      {item.title}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
-        <div className="space-y-2 border-t pt-5 text-sm">
-          <a
-            href={site.github}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
-          >
-            <BrandIcon name="github" size={15} /> GitHub
-          </a>
-          <a
-            href={site.pypi}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
-          >
-            <BrandIcon name="pypi" size={15} /> PyPI
-          </a>
-          <a
-            href={site.npmClient}
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-2 text-muted-foreground hover:text-foreground"
-          >
-            <BrandIcon name="npm" size={15} /> npm
-          </a>
-        </div>
+        <DocsNavList pathname={pathname} />
       </nav>
     </aside>
   );
