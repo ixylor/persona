@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import fields
 from datetime import datetime
+from functools import cache
 from typing import Any, Literal, TypeVar, cast
 
 try:
@@ -203,13 +204,17 @@ def _dump(record: _Record, *skip: str) -> dict[str, object]:
     return {f.name: getattr(record, f.name) for f in fields(record) if f.name not in skip}
 
 
+@cache
+def _dates(kind: Any) -> dict[str, bool]:
+    """Fields of a record, and whether each holds a date."""
+    return {f.name: str(f.type).startswith("datetime") for f in fields(kind)}
+
+
 def _load(kind: type[_Record], data: dict[str, Any]) -> _Record:
     """Build a record, leaving out fields a newer version added and dates as text."""
-    known = {f.name: f.type for f in fields(kind)}
+    known = _dates(cast(Any, kind))
     values = {
-        name: datetime.fromisoformat(value)
-        if isinstance(value, str) and str(known[name]).startswith("datetime")
-        else value
+        name: datetime.fromisoformat(value) if value is not None and known[name] else value
         for name, value in data.items()
         if name in known
     }
@@ -399,11 +404,12 @@ class RedisStore(SharedStore):
             for sid in sids:
                 self._read(pipe, sid.decode())
             found = await pipe.execute()
-        return [
+        sessions = [
             _decode(record, brain + other)
             for record, brain, other in zip(found[::3], found[1::3], found[2::3], strict=True)
             if record is not None
         ]
+        return sorted(sessions, key=lambda session: session.created_at)
 
     async def load_tavus_pals(self) -> dict[str, str]:
         """Read the content hashes and IDs of cached runtime Tavus PALs."""
