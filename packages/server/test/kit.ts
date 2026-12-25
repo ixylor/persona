@@ -1,4 +1,5 @@
 /** Shared helpers: a server with scripted providers, a browser's requests and mocked HTTP. */
+import { createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import {
@@ -20,6 +21,7 @@ import {
   type StartResult,
   type TranscriptTurn,
 } from '../src/index';
+import { pttTextHash } from '../src/brain';
 import type { Fetch } from '../src/http';
 import { makeMarker } from '../src/marker';
 import { attemptKey } from '../src/models';
@@ -50,7 +52,7 @@ export function merged(base: Data, changes: Data): Data {
 }
 
 export class TestClock {
-  now = new Date('2026-12-19T12:00:00Z');
+  now = new Date();
   readonly read = (): Date => this.now;
   advance(seconds: number): void {
     this.now = new Date(this.now.getTime() + seconds * 1000);
@@ -94,6 +96,14 @@ export class Gate {
     this.open = resolve;
   });
 }
+
+/** Resolves after some milliseconds. */
+export function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Never resolves: something that hangs. */
+export const never = new Promise<never>(() => undefined);
 
 /** Let everything that is ready run. */
 export async function settle(rounds = 20): Promise<void> {
@@ -146,6 +156,8 @@ export class Provider implements ProviderAdapter {
   /** Fails that many stops. */
   stopFailures = 0;
   stopError: Error = new Error('down');
+  /** Fails every stop of these calls. */
+  readonly stopErrors = new Map<string, Error>();
   /** Fails every start. */
   startError: Error | null = null;
   /** Fails the next starts, one after the other. */
@@ -185,6 +197,8 @@ export class Provider implements ProviderAdapter {
 
   async stop(id: string): Promise<void> {
     await this.stopGate?.opened;
+    const error = this.stopErrors.get(id);
+    if (error) throw error;
     if (this.stopFailures > 0) {
       this.stopFailures -= 1;
       throw this.stopError;
@@ -342,6 +356,34 @@ export class Call {
     };
   }
 
+  /** Release the button after these words. */
+  async commit(text: string, turnId = 't1'): Promise<void> {
+    const { status } = await this.post('turn', {
+      action: 'commit',
+      turn_id: turnId,
+      text_sha256: pttTextHash(text),
+    });
+    expect(status).toBe(200);
+  }
+
+  /** Press the button. */
+  hold(turnId: string, seq?: number): Promise<Answer> {
+    return this.post('turn', {
+      action: 'hold',
+      turn_id: turnId,
+      ...(seq === undefined ? {} : { seq }),
+    });
+  }
+
+  /** What Anam sends when it got silence: everything it heard, then its own complaint. */
+  async complain(...heard: string[]): Promise<Answer> {
+    const body = await this.brainBody('');
+    const [system] = body.messages as Data[];
+    const complaint = 'Validation feedback:\nPlease return text.\n\nFix the errors and try again';
+    const user = [...heard, complaint].map((content) => ({ role: 'user', content }));
+    return this.harness.brain({ ...body, messages: [system, ...user] });
+  }
+
   /** Ask for a reply, as the provider does. */
   async ask(text: string, more: Data = {}): Promise<Answer> {
     return this.harness.brain(await this.brainBody(text, more));
@@ -490,8 +532,11 @@ export async function build(options: BuildOptions = {}): Promise<Harness> {
   if (isStarted) {
     await server.start();
     onTestFinished(async () => {
-      anam.stopFailures = 0;
-      tavus.stopFailures = 0;
+      for (const provider of [anam, tavus]) {
+        provider.stopFailures = 0;
+        provider.stopErrors.clear();
+        provider.stopGate?.open();
+      }
       server.setTimings({ shutdownMs: 500, hooksDrainMs: 50, cleanupDeadlineMs: 300 });
       await server.stop();
     });
@@ -591,3 +636,32 @@ export function readError(): Error {
     cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }),
   });
 }
+
+/** Deliver a webhook as Tavus does, signed with the callback secret. */
+export function webhook(
+  h: Harness,
+  event: unknown,
+  options: { signature?: string | null; raw?: string } = {},
+): Promise<Answer> {
+  const raw = options.raw ?? JSON.stringify(event);
+  const signature =
+    options.signature === undefined
+      ? createHmac('sha256', CALLBACK_SECRET).update(raw).digest('hex')
+      : options.signature;
+  return h.send('POST', '/webhooks/tavus', {
+    body: raw,
+    headers: signature === null ? {} : { 'x-tavus-signature': signature },
+  });
+}
+
+/** A webhook with the transcript of a conversation. */
+export const transcriptEvent = (
+  turns: [role: string, content: string][],
+  more: Data = {},
+): Data => ({
+  conversation_id: 'c1',
+  event_type: 'application.transcription_ready',
+  timestamp: '2026-12-01T12:00:00Z',
+  properties: { transcript: turns.map(([role, content]) => ({ role, content })) },
+  ...more,
+});

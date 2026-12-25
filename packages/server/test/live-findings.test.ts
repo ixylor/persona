@@ -1,7 +1,6 @@
 /** Counterpart of `test_live_findings.py`: problems only real provider calls showed. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildPersona, type BrainContext, type SessionGrant } from '../src/index';
-import { pttTextHash } from '../src/brain';
 import { stripNoise } from '../src/marker';
 import { FakeProviderAdapter } from '../src/testing';
 import {
@@ -13,35 +12,8 @@ import {
   spoken,
   until,
   type Answer,
-  type Call,
-  type Data,
   type Harness,
 } from './kit';
-
-const FEEDBACK = 'Validation feedback:\nPlease return text.\n\nFix the errors and try again';
-
-/** Hold the button and release it with these words. */
-async function commit(call: Call, text: string, turnId = 't1'): Promise<void> {
-  const { status } = await call.post('turn', {
-    action: 'commit',
-    turn_id: turnId,
-    text_sha256: pttTextHash(text),
-  });
-  expect(status).toBe(200);
-}
-
-const hold = (call: Call, turnId: string): Promise<Answer> =>
-  call.post('turn', { action: 'hold', turn_id: turnId });
-
-/** What Anam sends when it got silence: everything it heard, then its own complaint. */
-async function complaint(call: Call, ...heard: string[]): Promise<Data> {
-  const body = await call.brainBody('');
-  const [system] = body.messages as Data[];
-  return {
-    ...body,
-    messages: [system, ...[...heard, FEEDBACK].map((content) => ({ role: 'user', content }))],
-  };
-}
 
 const talkMode = { persona: { input: { mode: 'push_to_talk' } } };
 
@@ -67,7 +39,7 @@ describe('marks for noise', () => {
       const call = await h.call();
       const heard = '**Inaudible** I would like a raise.';
       // A 0.4.2 browser commits the text with the mark still in it.
-      await commit(call, heard);
+      await call.commit(heard);
       expect(spoken(await call.ask(heard))).toBe('Hello');
       expect(seen[0]?.messages.at(-1)?.content).toBe('I would like a raise.');
       expect((await call.history())[0]?.text).toBe('I would like a raise.');
@@ -88,12 +60,12 @@ describe("Anam's complaint about silence", () => {
       },
     });
     const call = await h.call();
-    await hold(call, 't1');
+    await call.hold('t1');
     expect(spoken(await call.ask('I would like'))).toBe(''); // still holding the button
-    await commit(call, 'I would like a raise');
+    await call.commit('I would like a raise');
     const real = call.ask('I would like a raise');
     await until(() => isAsked);
-    const retry = h.brain(await complaint(call, 'I would like'));
+    const retry = call.complain('I would like');
     await settle();
     gate.open();
     const answer = 'Answer to I would like a raise';
@@ -107,7 +79,7 @@ describe("Anam's complaint about silence", () => {
   it('gets silence when nothing was committed', async () => {
     const h = await build(talkMode);
     const call = await h.call();
-    expect(spoken(await h.brain(await complaint(call, 'I would like')))).toBe('');
+    expect(spoken(await call.complain('I would like'))).toBe('');
     expect(await call.history()).toEqual([]);
   });
 
@@ -115,9 +87,9 @@ describe("Anam's complaint about silence", () => {
     const { seen, brain } = recordingBrain('Hello');
     const h = await build({ brain });
     const call = await h.call();
-    await h.brain(await complaint(call, 'I would like a raise'));
+    await call.complain('I would like a raise');
     expect(seen[0]?.messages).toEqual([{ role: 'user', content: 'I would like a raise' }]);
-    expect((await h.brain(await complaint(call))).status).toBe(400);
+    expect((await call.complain()).status).toBe(400);
   });
 
   it('does not store a sentence twice, however late it comes', async () => {
@@ -126,7 +98,7 @@ describe("Anam's complaint about silence", () => {
     const call = await h.call();
     await call.ask('Hello?');
     vi.advanceTimersByTime(60_000);
-    await h.brain(await complaint(call, 'Hello?'));
+    await call.complain('Hello?');
     expect((await call.history()).map(({ text }) => text)).toEqual(['Hello?']);
   });
 });
@@ -155,8 +127,8 @@ describe('a late echo of the committed words', () => {
       });
       const call = await h.call();
       // Only a browser that announces its holds may get the reply for words it did not commit.
-      await hold(call, 't1');
-      await commit(call, said);
+      await call.hold('t1');
+      await call.commit(said);
       const real = call.ask(said);
       await until(() => asked);
       if (isAnswered) {
@@ -175,7 +147,7 @@ describe('a late echo of the committed words', () => {
   it('that says something new, or comes from an old browser, gets silence', async () => {
     const h = await build(talkMode);
     const call = await h.call();
-    await commit(call, 'First');
+    await call.commit('First');
     expect(spoken(await call.ask('First'))).toBe('ok');
     expect(spoken(await call.ask('Something new'))).toBe('');
   });
@@ -184,8 +156,8 @@ describe('a late echo of the committed words', () => {
     vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     const h = await build(talkMode);
     const call = await h.call();
-    await hold(call, 't1');
-    await commit(call, 'First');
+    await call.hold('t1');
+    await call.commit('First');
     await call.ask('First');
     vi.advanceTimersByTime(2600);
     expect(spoken(await call.ask('Something new'))).toBe('');
@@ -204,16 +176,16 @@ it('gives a new hold nothing of the reply before', async () => {
     },
   });
   const call = await h.call();
-  await commit(call, 'First');
+  await call.commit('First');
   const first = call.ask('First');
   await until(() => isAsked);
-  expect((await hold(call, 't2')).body).toEqual({ ok: true, mode: 'push_to_talk' });
-  for (const body of [
-    await call.brainBody('Wait'),
-    await call.brainBody('First'),
-    await complaint(call, 'Wait'),
+  expect((await call.hold('t2')).body).toEqual({ ok: true, mode: 'push_to_talk' });
+  for (const answer of [
+    await call.ask('Wait'),
+    await call.ask('First'),
+    await call.complain('Wait'),
   ])
-    expect(spoken(await h.brain(body))).toBe('');
+    expect(spoken(answer)).toBe('');
   gate.open();
   await first;
 });
