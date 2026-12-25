@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, onTestFinished } from 'vitest';
 import {
+  InMemoryStore,
   loadPersonas,
   parsePersona,
   PersonaServer,
@@ -108,6 +109,28 @@ export async function until(check: () => unknown, what = 'condition'): Promise<v
   }
 }
 
+/** Hands out copies, as a store in a database does. */
+export class DetachedStore extends InMemoryStore {
+  override async create(session: Session): Promise<void> {
+    await super.create(structuredClone(session));
+  }
+  override async get(id: string): Promise<Session | null> {
+    return structuredClone(await super.get(id));
+  }
+  override async update(session: Session): Promise<void> {
+    await super.update(structuredClone(session));
+  }
+  override async appendTurn(id: string, turn: TranscriptTurn): Promise<void> {
+    await super.appendTurn(id, structuredClone(turn));
+  }
+  override async findByProviderSession(id: string): Promise<Session | null> {
+    return structuredClone(await super.findByProviderSession(id));
+  }
+  override async listActive(): Promise<Session[]> {
+    return structuredClone(await super.listActive());
+  }
+}
+
 /** A provider whose behaviour each test scripts, and which records what was asked of it. */
 export class Provider implements ProviderAdapter {
   readonly stopped: string[] = [];
@@ -123,7 +146,10 @@ export class Provider implements ProviderAdapter {
   /** Fails that many stops. */
   stopFailures = 0;
   stopError: Error = new Error('down');
+  /** Fails every start. */
   startError: Error | null = null;
+  /** Fails the next starts, one after the other. */
+  readonly startErrors: Error[] = [];
   verifyError: Error | null = null;
   startGate: Gate | null = null;
   stopGate: Gate | null = null;
@@ -139,7 +165,8 @@ export class Provider implements ProviderAdapter {
 
   async start(session: Session, persona: Persona): Promise<StartResult> {
     await this.startGate?.opened;
-    if (this.startError) throw this.startError;
+    const error = this.startErrors.shift() ?? this.startError;
+    if (error) throw error;
     this.startedPersonas.push(persona);
     this.startedSessions.push(session);
     this.latestKey.set(session.id, attemptKey(session));

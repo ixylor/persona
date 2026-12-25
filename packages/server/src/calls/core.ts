@@ -34,6 +34,8 @@ export interface Timings {
   /** Waits between the checks of a call the browser reported but Anam does not show yet. */
   claimDelaysMs: readonly number[];
   listingTimeoutMs: number;
+  /** Longest a start waits for the translated greeting. */
+  translationMs: number;
   initialSweepMs: number;
   /** Time between two passes of the watchdog and the sweeper. */
   sweepIntervalMs: number;
@@ -48,6 +50,7 @@ export const DEFAULT_TIMINGS: Timings = {
   hooksDrainMs: 5000,
   claimDelaysMs: [2000, 2000, 3000, 5000, 8000, 15_000],
   listingTimeoutMs: 20_000,
+  translationMs: 4000,
   initialSweepMs: 30_000,
   sweepIntervalMs: 10_000,
 };

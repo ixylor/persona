@@ -9,8 +9,6 @@ import { languageCode, usesSdkBrain } from '../persona';
 import { dropOldest } from '../store';
 import type { CallCore } from './core';
 
-/** Longest a start waits for the translated lines. */
-const TRANSLATION_MS = 4000;
 const MAX_TRANSLATIONS = 256;
 
 export class Translator {
@@ -87,7 +85,7 @@ export class Translator {
       return translated.trim();
     };
     try {
-      const translated = await withTimeout(collect(), TRANSLATION_MS);
+      const translated = await withTimeout(collect(), this.core.timings.translationMs);
       this.known.set(key, translated);
       dropOldest(this.known, MAX_TRANSLATIONS);
       return translated;
