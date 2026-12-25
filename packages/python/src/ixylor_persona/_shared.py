@@ -78,6 +78,8 @@ class Remains:
     deadline_at: datetime | None
     last_heartbeat_at: datetime | None
     running: tuple[tuple[ProviderName, str], ...]
+    unnamed: bool
+    """True when a call may run whose provider id was never reported."""
 
 
 class SharedStore(ABC):

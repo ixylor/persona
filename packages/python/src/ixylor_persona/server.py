@@ -169,6 +169,8 @@ _FAILOVER_LOG_REASONS = {
 
 _STORE_SECONDS = 2.0
 """Longest wait for a shared store where a call must be stopped whatever it answers."""
+_RECORD_LOST_SECONDS = 8
+"""Time a running call's record has to be missing before the call is stopped."""
 _LONG_AGO = datetime.min.replace(tzinfo=UTC)
 _T = TypeVar("_T")
 
@@ -644,8 +646,8 @@ class PersonaServer:
         self._several = SeveralServersWarning(self._ids, clock)
         self._running_calls: dict[str, set[tuple[ProviderName, str]]] = {}
         """Provider calls of this server's sessions, kept with a shared store only."""
-        self._missing_records: set[str] = set()
-        """Sessions with a running provider call whose record the last sweep did not find."""
+        self._missing_records: dict[str, datetime] = {}
+        """Sessions with a running provider call whose record is gone, and since when."""
         self._store_failed = False
         self._store_back: datetime | None = None
         """When the store answered again after it had failed."""
@@ -2859,7 +2861,10 @@ class PersonaServer:
             return
         if remains is not None:
             self._running_calls[sid] = set(remains.running)
-        if await self._stop_remembered(sid):
+        stopped = await self._stop_remembered(sid)
+        # One without an id cannot be stopped: it keeps its place until the provider ends it.
+        ended = remains is None or remains.deadline_at is None or now >= remains.deadline_at
+        if stopped and (ended or remains is None or not remains.unnamed):
             await self._shared.forget(sid)
 
     def _remember(self, session: Session) -> None:
@@ -2877,21 +2882,23 @@ class PersonaServer:
     async def _stop_forgotten(self, sids: set[str]) -> None:
         """Stop provider calls whose record the store has lost: nobody else would.
 
-        Two sweeps have to miss it, so that a moment with the wrong Redis costs no call.
+        It has to be missing for some time, so that a moment with the wrong Redis costs no call.
         """
         assert self._shared is not None
-        missing = set()
+        now = self._clock()
+        for sid in self._missing_records.keys() - sids:
+            del self._missing_records[sid]
         for sid in sids:
             if await self._shared.known(sid):
+                self._missing_records.pop(sid, None)
                 self._running_calls.pop(sid, None)  # over, or with another server
-            elif sid in self._missing_records:
+                continue
+            since = self._missing_records.setdefault(sid, now)
+            if (now - since).total_seconds() >= _RECORD_LOST_SECONDS:
                 self._log_failure("cluster.record_lost", KeyError(sid), session_id=sid)
                 self._lost_call(sid)
-                if not await self._stop_remembered(sid):
-                    missing.add(sid)
-            else:
-                missing.add(sid)
-        self._missing_records = missing
+                if await self._stop_remembered(sid):
+                    self._missing_records.pop(sid, None)
 
     async def _stop_remembered(self, sid: str) -> bool:
         """Stop the provider calls remembered for a session; ``False`` when one may still run."""
@@ -3061,8 +3068,7 @@ class PersonaServer:
             )
             return
         if sid in self._running_calls:
-            await self._stop_stray(str(sid), provider, identifier)
-            return
+            return  # its record is missing: _stop_forgotten decides
         stale_after = _MAX_SESSION_SECONDS + 120
         created = item.get("created_at")
         if (
@@ -3187,14 +3193,24 @@ class PersonaServer:
             async with asyncio.timeout(_STORE_SECONDS):
                 await shared.leaving()
                 sids = await self._take_calls()
-            async with asyncio.timeout(_STORE_SECONDS):
-                # A call somebody is working on waits for its lock; the others move together.
-                free = [sid for sid in sids if not self._locks.held(sid)]
-                kept = await shared.hand_over(free) if free else []
+            # A call somebody is working on waits for its lock; the others move together.
+            free = [sid for sid in sids if not self._locks.held(sid)]
+            try:
+                async with asyncio.timeout(_STORE_SECONDS):
+                    kept = await shared.hand_over(free) if free else []
+            except Exception as exc:  # noqa: BLE001 - it may have worked, and only its answer is lost
+                self._log_failure("cluster.hand_over_failed", exc)
+                async with asyncio.timeout(_STORE_SECONDS):
+                    kept = list(set(free).intersection(await shared.owned()))
         except Exception as exc:  # noqa: BLE001 - go by our own memory, without the store
             self._log_failure("cluster.hand_over_failed", exc)
             if shared.may_have_lost_calls():
-                return  # another server took them while this one was cut off
+                # Others took them while this one was cut off, unless they were cut off too.
+                _log.error(
+                    "cluster.calls_left",
+                    extra={"event": "cluster.calls_left", "session_ids": [*self._running_calls]},
+                )
+                return
             await asyncio.gather(*(self._stop_remembered(sid) for sid in [*self._running_calls]))
             return
 

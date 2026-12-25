@@ -355,7 +355,8 @@ async def test_after_redis_lost_its_keys_calls_are_still_handed_over(deploy: Mak
 
 
 async def test_a_call_whose_record_is_lost_is_stopped(deploy: Make) -> None:
-    deployment = await deploy()
+    clock = Clock()
+    deployment = await deploy(clock=clock)
     one = await deployment.add("one")
     call = await one.call()
     client = deployment.redis.client()
@@ -363,7 +364,9 @@ async def test_a_call_whose_record_is_lost_is_stopped(deploy: Make) -> None:
         await client.delete(name)
     assert (await one.post(call, "heartbeat")).status_code == 404
     await one.server._sweep_heartbeats()
+    await one.server.sweep()  # also with a provider listing
     assert stopped(deployment) == set()  # it may be a moment with the wrong Redis
+    clock.now += timedelta(seconds=10)
     refused = []
     stop = deployment.adapters["anam"].stop
 
@@ -378,11 +381,12 @@ async def test_a_call_whose_record_is_lost_is_stopped(deploy: Make) -> None:
     assert refused and stopped(deployment) == set()
     await one.server._sweep_heartbeats()  # it is tried again until it works
     assert len(stopped(deployment)) == 1
-    assert one.server._running_calls == {} and one.server._missing_records == set()
+    assert one.server._running_calls == {} and one.server._missing_records == {}
 
 
 async def test_a_record_that_comes_back_costs_no_call(deploy: Make) -> None:
-    deployment = await deploy()
+    clock = Clock()
+    deployment = await deploy(clock=clock)
     one = await deployment.add("one")
     call = await one.call()
     client = deployment.redis.client()
@@ -393,8 +397,9 @@ async def test_a_record_that_comes_back_costs_no_call(deploy: Make) -> None:
     for name, value in kept.items():
         await client.restore(name, 0, value, replace=True)
     for _ in range(2):
+        clock.now += timedelta(seconds=10)
         await one.server._sweep_heartbeats()
-    assert stopped(deployment) == set()
+    assert stopped(deployment) == set() and one.server._missing_records == {}
     assert (await one.post(call, "heartbeat")).status_code == 200
 
 
@@ -698,7 +703,7 @@ async def test_large_requests_for_a_lost_server_do_not_delay_other_calls(
 
 
 async def test_a_server_that_was_cut_off_leaves_moved_calls_alone(
-    deploy: Make, monkeypatch: pytest.MonkeyPatch
+    deploy: Make, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     deployment = await deploy()
     one, two = await deployment.add("one"), await deployment.add("two")
@@ -715,6 +720,7 @@ async def test_a_server_that_was_cut_off_leaves_moved_calls_alone(
     await asyncio.sleep(0.3)
     await deployment.stop("one")
     assert stopped(deployment) == set()
+    assert "cluster.calls_left" in caplog.text
     monkeypatch.undo()
     assert (await two.post(call, "heartbeat")).status_code == 200
 
@@ -847,3 +853,43 @@ async def test_a_call_somebody_works_on_is_handed_over_when_that_is_done(deploy:
     await working
     session = await two.store.get(call.sid)
     assert session is not None and session.status == "active"
+
+
+async def test_a_hand_over_whose_answer_is_lost_ends_no_call(deploy: Make) -> None:
+    deployment = await deploy()
+    one, two = await deployment.add("one"), await deployment.add("two")
+    calls = [await one.call() for _ in range(5)]
+    run = one.store._run
+
+    async def lossy(script: str, *args: object) -> Any:
+        answer = await run(script, *args)
+        if script is store_module._HAND_OVER:
+            raise RedisConnectionError("answer lost")
+        return answer
+
+    one.store._run = lossy  # type: ignore[method-assign]
+    await deployment.stop("one")
+    assert stopped(deployment) == set()
+    for call in calls:
+        assert (await two.post(call, "heartbeat")).status_code == 200
+
+
+async def test_an_unreadable_call_without_an_id_keeps_its_place_until_its_deadline(
+    deploy: Make,
+) -> None:
+    clock = Clock()
+    deployment = await deploy(clock=clock, options={"max_concurrent_sessions": 1})
+    one = await deployment.add("one")
+    call = await one.call()
+
+    def later(data: Any) -> None:
+        data["attempts"][0]["provider_session_id"] = None
+        data["persona"]["name"] = 5
+
+    await write(deployment, call, later)
+    clock.now += timedelta(minutes=3)  # its browser is gone
+    await one.server._sweep_heartbeats()
+    assert (await one.start()).status_code == 429
+    clock.now += timedelta(minutes=20)
+    await one.server._sweep_heartbeats()
+    assert (await one.start()).status_code == 200

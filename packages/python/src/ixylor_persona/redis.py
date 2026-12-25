@@ -709,16 +709,18 @@ class RedisStore(SharedStore):
         raw = await self._limited(self._redis.get(f"{self._prefix}session:{session_id}"))
         try:
             data = json.loads(cast(bytes, raw))
+            live = [item for item in data["attempts"] if item["stop_state"] in LIVE_STOP_STATES]
             running = [
                 (item["provider"], item["provider_session_id"])
-                for item in data["attempts"]
-                if item["provider_session_id"] and item["stop_state"] in LIVE_STOP_STATES
+                for item in live
+                if item["provider_session_id"]
             ]
             deadline, heartbeat = data["deadline_at"], data["last_heartbeat_at"]
             return Remains(
                 datetime.fromisoformat(deadline) if deadline else None,
                 datetime.fromisoformat(heartbeat) if heartbeat else None,
                 tuple(running),
+                len(running) < len(live),
             )
         except (ValueError, TypeError, KeyError):
             return None

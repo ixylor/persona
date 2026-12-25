@@ -51,7 +51,7 @@ Start the new servers before you stop the old ones, and calls survive a deployme
 
 ## When Redis is not there
 
-A server does not start without Redis. If Redis goes away later, running calls stay on screen, because video and sound do not pass through your server. New calls get `503 session_store_unavailable` and the avatar cannot answer until Redis is back. The time without Redis does not count as a lost connection. A server that has to stop while Redis is away ends its own calls at the provider.
+A server does not start without Redis. If Redis goes away later, running calls stay on screen, because video and sound do not pass through your server. New calls get `503 session_store_unavailable` and the avatar cannot answer until Redis is back. The time without Redis does not count as a lost connection. A server that has to stop while Redis is away ends its own calls at the provider. After more than 10 seconds without Redis it leaves them alone if there were other servers, because one of those may have them now. If you stop all servers during a long outage, calls end at the provider's time limit; the log lists them as `cluster.calls_left`.
 
 ## Settings
 
