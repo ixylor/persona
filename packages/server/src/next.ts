@@ -16,6 +16,7 @@ type RouteHandler = (request: Request) => Promise<Response>;
  */
 export function toNextHandlers(server: PersonaServer): { GET: RouteHandler; POST: RouteHandler } {
   const handle: RouteHandler = async (request) => {
+    if (server.isStopped) return Response.json({ error: 'server_not_started' }, { status: 503 });
     await server.start();
     return server.fetch(request);
   };

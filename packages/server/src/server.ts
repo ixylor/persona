@@ -281,6 +281,8 @@ export class PersonaServer {
   private starting: Promise<void> | null = null;
   private stopping: Promise<void> | null = null;
   private isRunning = false;
+  /** Starts that may not be in the store yet, which `stop()` has to wait for. */
+  private readonly admissions = new Set<Promise<unknown>>();
   private hasLoggedNotStarted = false;
   private readonly warnings = new Set<string>();
 
@@ -740,7 +742,9 @@ export class PersonaServer {
       lastHeartbeatAt: now,
     });
     return core.hold(session.id, async () => {
-      const refused = await limits.admit(session);
+      const admission = limits.admit(session);
+      this.admissions.add(admission);
+      const refused = await admission.finally(() => this.admissions.delete(admission));
       if (refused)
         throw new SessionStartError(refused, 'The session limit was reached.', {
           httpStatus: 429,
@@ -865,6 +869,11 @@ export class PersonaServer {
    * Check the models, clean up what an earlier run left behind and start the watchdog. Await it
    * before you accept requests.
    */
+  /** True once {@link stop} was called: this server cannot start again. */
+  get isStopped(): boolean {
+    return this.stopping !== null;
+  }
+
   start(): Promise<void> {
     if (this.stopping)
       return Promise.reject(new Error('This server was stopped. Create a new PersonaServer.'));
@@ -955,6 +964,8 @@ export class PersonaServer {
       Promise.allSettled([...state.claims.values()].map(({ done }) => done)),
       1000,
     );
+    // A start that is being saved is not in the store's list yet, and no more begin.
+    await settledWithin(Promise.allSettled(this.admissions), STORE_WAIT_MS);
     try {
       await withTimeout(this.endAll(), timings.shutdownMs);
     } catch (error) {
@@ -962,7 +973,7 @@ export class PersonaServer {
     }
     let left: string[] = [];
     try {
-      left = (await this.store.listActive()).map(({ id }) => id);
+      left = (await withTimeout(this.store.listActive(), STORE_WAIT_MS)).map(({ id }) => id);
     } catch (error) {
       core.logFailure('shutdown.drain.failed', error);
     }
@@ -971,13 +982,15 @@ export class PersonaServer {
       logEvent(this.logger, 'error', 'shutdown.drain.incomplete', { session_ids: left });
     state.anamLookups.clear();
     for (const adapter of adapters.values()) if (adapter instanceof TavusAdapter) adapter.close();
-    for (const client of this.brainClients) {
-      try {
-        await (client as Closable | null)?.close?.();
-      } catch (error) {
-        core.logFailure('shutdown.brain_close.failed', error);
-      }
-    }
+    await Promise.all(
+      [...this.brainClients].map(async (client) => {
+        try {
+          await withTimeout(Promise.resolve((client as Closable | null)?.close?.()), CLOSE_WAIT_MS);
+        } catch (error) {
+          core.logFailure('shutdown.brain_close.failed', error);
+        }
+      }),
+    );
   }
 
   private async endAll(): Promise<void> {
@@ -1003,6 +1016,10 @@ export class PersonaServer {
     Object.assign(this.calls.core.timings, timings);
   }
 }
+
+/** Longest waits of a shutdown for the store and for the clients of the models. */
+const STORE_WAIT_MS = 1000;
+const CLOSE_WAIT_MS = 1000;
 
 function toMs(seconds: number | null | undefined): number | null {
   return seconds === null || seconds === undefined ? null : seconds * 1000;

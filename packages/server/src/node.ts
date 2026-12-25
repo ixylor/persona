@@ -17,10 +17,35 @@ export type NodeHandler = (
   next?: (error?: unknown) => void,
 ) => void;
 
+/**
+ * The bytes of a request, touched only when somebody asks for them: Node discards a body nobody
+ * read, so an early answer leaves the connection usable for the next request.
+ */
+function streamOf(request: IncomingMessage): ReadableStream<Uint8Array> {
+  let parts: AsyncIterator<Buffer> | undefined;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        parts ??= request.iterator({ destroyOnReturn: false }) as AsyncIterator<Buffer>;
+        const next = await parts.next();
+        if (next.done) controller.close();
+        else controller.enqueue(new Uint8Array(next.value));
+      },
+      async cancel() {
+        await parts?.return?.();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /** The body of a request, also when something in front of the SDK has read it already. */
 function bodyOf(request: ExtendedRequest): BodyInit | null {
   if (request.method === 'GET' || request.method === 'HEAD') return null;
-  if (!request.readableDidRead) return Readable.toWeb(request) as ReadableStream<Uint8Array>;
+  const { 'transfer-encoding': encoding, 'content-length': length } = request.headers;
+  if (encoding === undefined && !Number(length)) return null;
+  if (!request.readableDidRead && !request.readableEnded && !Readable.isDisturbed(request))
+    return streamOf(request);
   const { rawBody, body } = request;
   if (rawBody !== undefined) return typeof rawBody === 'string' ? rawBody : Buffer.from(rawBody);
   if (typeof body === 'string') return body;
@@ -28,12 +53,20 @@ function bodyOf(request: ExtendedRequest): BodyInit | null {
   return body === undefined ? null : JSON.stringify(body);
 }
 
-function urlOf(request: ExtendedRequest): string {
+/** A host name or address with an optional port, and nothing a URL would read otherwise. */
+const HOST = /^([\w.-]+|\[[\da-f:.]+\])(:\d{1,5})?$/i;
+
+/**
+ * The address of a request, or `null` when its path means another one, like `/a/../persona`:
+ * whatever guards a path in front of the SDK has not seen that.
+ */
+function urlOf(request: ExtendedRequest): string | null {
   const protocol = 'encrypted' in request.socket ? 'https' : 'http';
-  const host = request.headers.host ?? 'localhost';
+  const { host = '' } = request.headers;
   const path = request.originalUrl ?? request.url ?? '/';
-  const base = URL.canParse(`${protocol}://${host}`) ? `${protocol}://${host}` : 'http://localhost';
-  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+  const url = `${protocol}://${HOST.test(host) ? host : 'localhost'}${path}`;
+  if (!path.startsWith('/') || !URL.canParse(url)) return null;
+  return new URL(url).pathname === path.split(/[?#]/, 1)[0] ? url : null;
 }
 
 function toRequest(request: ExtendedRequest, url: string, signal: AbortSignal): Request {
@@ -67,7 +100,8 @@ function writable(response: ServerResponse): Promise<void> {
 async function send(answer: Response, response: ServerResponse): Promise<void> {
   response.statusCode = answer.status;
   answer.headers.forEach((value, name) => {
-    response.setHeader(name, value);
+    if (name === 'set-cookie') response.appendHeader(name, value);
+    else response.setHeader(name, value);
   });
   if (!answer.headers.get('content-type')?.startsWith('text/event-stream')) {
     response.end(Buffer.from(await answer.arrayBuffer()));
@@ -96,17 +130,25 @@ export function toNodeHandler(server: PersonaServer): NodeHandler {
     const gone = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) gone.abort();
+      request.resume(); // discard what the SDK did not read of the body
     });
     const handle = async (): Promise<void> => {
       const url = urlOf(request);
       // Only then touch the body: another route may want it.
-      if (next && !server.handles(new Request(url))) {
+      if (next && !(url && server.handles(new Request(url)))) {
         next();
+        return;
+      }
+      if (!url) {
+        response.writeHead(404).end();
         return;
       }
       const { remoteAddress } = request.socket;
       await send(
-        await server.fetch(toRequest(request, url, gone.signal), { remoteAddress }),
+        await server.fetch(toRequest(request, url, gone.signal), {
+          remoteAddress,
+          signal: gone.signal,
+        }),
         response,
       );
     };

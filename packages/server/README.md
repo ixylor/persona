@@ -141,7 +141,7 @@ export const runtime = 'nodejs';
 export const { GET, POST } = toNextHandlers(server);
 ```
 
-In Next.js, keep the `PersonaServer` on `globalThis` in development, so a reloaded module does not make a second one. For your own Start route, call `await server.start()` first and return `Response.json(await server.createSession(persona))`.
+In Next.js, keep the `PersonaServer` on `globalThis` in development, so a reloaded module does not make a second one. For your own Start route, call `await server.start()` first and return `Response.json(await server.createSession(persona))`. End the running calls when the process ends: in `instrumentation.ts`, await `server.stop()` on `SIGTERM` and then call `process.exit()`. Set `NEXT_MANUAL_SIG_HANDLE=true`, or Next.js ends the process first.
 
 Node's own `http` module, and anything that speaks web `Request` and `Response`:
 
@@ -298,6 +298,7 @@ What your brain function receives for one reply.
 | ----------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `start`           | Method        | Clean up after an earlier run and start the watchdog. Await it before you accept requests.                                                          |
 | `stop`            | Method        | End every call, stop the providers and release everything, in at most about 15 seconds.                                                             |
+| `isStopped`       | Property      | True once `stop` was called: this server cannot start again.                                                                                        |
 | `fetch`           | Method        | Answer a web `Request`. The framework adapters use it.                                                                                              |
 | `handles`         | Method        | Whether a request is below the mount prefix.                                                                                                        |
 | `createSession`   | Method        | Start a session for a validated persona from your own endpoint. See below.                                                                          |

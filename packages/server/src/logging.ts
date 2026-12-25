@@ -110,5 +110,9 @@ export function logEvent(
   event: string,
   fields: LogFields = {},
 ): void {
-  logger.log(level, event, { event, session_id: null, provider: null, attempt: null, ...fields });
+  try {
+    logger.log(level, event, { event, session_id: null, provider: null, attempt: null, ...fields });
+  } catch {
+    // A log that is full or closed must not end a call, or the process.
+  }
 }

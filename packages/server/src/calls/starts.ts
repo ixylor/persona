@@ -112,6 +112,11 @@ export class CallStarts {
       if (seconds < MIN_PROVIDER_SECONDS) throw new DeadlineReachedError();
     }
     if (signal?.aborted) throw new CancelledError();
+    if (this.core.closing.signal.aborted)
+      // Nobody would end this call any more.
+      throw new SessionStartError('server_not_started', 'The server is stopping.', {
+        httpStatus: 503,
+      });
     // Greet only until one attempt was made: a failover continues the conversation, and a
     // repeated greeting would talk over the user.
     const isGreeting =

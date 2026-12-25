@@ -21,7 +21,7 @@ export interface AzureOpenAIBrainOptions {
   apiKey?: string;
   azureADTokenProvider?: () => Promise<string>;
   /** Your own client, for example with a proxy. */
-  client?: Client;
+  client?: { readonly chat: object };
   name?: string;
   maxTokens?: number;
   temperature?: number;
@@ -45,7 +45,7 @@ export class AzureOpenAIBrain implements LLMAdapter {
     if (!options.client && Boolean(options.apiKey) === Boolean(options.azureADTokenProvider))
       throw new Error('Supply exactly one of apiKey or azureADTokenProvider');
     this.name = options.name ?? 'azure';
-    this.client = options.client;
+    this.client = options.client as Client | undefined;
   }
 
   async ready(): Promise<void> {

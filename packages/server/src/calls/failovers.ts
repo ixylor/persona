@@ -104,7 +104,9 @@ export class Failovers {
       // is no reason to change the provider.
       isRejoin ||= reason !== 'provider_down' && reason !== 'manual';
     }
-    const cached = session.grants[fromProvider];
+    const cached = Object.hasOwn(session.grants, fromProvider)
+      ? session.grants[fromProvider]
+      : undefined;
     const attempt = session.grantedAttempt || session.attempts.length;
     const asked = expectedAttempt ?? attempt;
     const request: FailoverRequest = { attempt: asked, fromProvider, reason, target };

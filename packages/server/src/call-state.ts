@@ -22,6 +22,10 @@ export class CallState {
   readonly budget = new Mutex();
   /** Ended sessions whose end could not be stored, so the application was not told yet. */
   readonly unreportedEnds = new Set<string>();
+  /** True while the store does not answer the watchdog. */
+  hasStoreFailed = false;
+  /** When the store answered again after it had failed. */
+  storeBackAt: Date | null = null;
   /** Sessions whose browser is older than 0.4.5: it neither reports silence nor says lines. */
   readonly oldBrowsers = new Set<string>();
   /** Reported Anam calls that are still being verified: session id and provider id. */

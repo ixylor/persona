@@ -16,6 +16,9 @@ export function personaPlugin(server: PersonaServer): FastifyPluginAsync {
       done(null);
     });
     app.all(`${server.prefix}/*`, (request, reply) => {
+      // What hooks have set, for example the headers of @fastify/cors.
+      for (const [name, value] of Object.entries(reply.getHeaders()))
+        if (value !== undefined) reply.raw.setHeader(name, value);
       reply.hijack();
       handler(request.raw, reply.raw);
     });

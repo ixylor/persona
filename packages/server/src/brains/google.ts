@@ -22,7 +22,7 @@ export interface GoogleBrainOptions {
   project?: string;
   location?: string;
   /** Your own client, for example with a proxy. */
-  client?: Client;
+  client?: { readonly models: object };
   name?: string;
   maxOutputTokens?: number;
 }
@@ -45,7 +45,7 @@ export class GoogleBrain implements LLMAdapter {
 
   constructor(private readonly options: GoogleBrainOptions) {
     this.name = options.name ?? 'google';
-    this.client = options.client;
+    this.client = options.client as Client | undefined;
   }
 
   async ready(): Promise<void> {

@@ -37,6 +37,11 @@ import {
 export interface RequestInfo {
   /** Address of the caller. The framework adapters fill it in. */
   remoteAddress?: string | undefined;
+  /**
+   * Aborts when the caller has gone. Node may collect a `Request` whose stream is still being
+   * answered, and its own signal with it, so adapters pass theirs.
+   */
+  signal?: AbortSignal | undefined;
 }
 
 /** What `authorize` returned for a start; `null` without an `authorize` option. */
@@ -395,6 +400,7 @@ export class Routes {
     const bytes = await readJson(request, 64 * KB);
     const body = this.startBody(bytes);
     let auth: Auth = {};
+    const gone = info.signal ?? request.signal;
     try {
       services.requireStarted();
       if (services.authorize) {
@@ -403,7 +409,7 @@ export class Routes {
           method: request.method,
           headers: request.headers,
           body: JSON.stringify(bytes),
-          signal: request.signal,
+          signal: gone,
         });
         const { authorize } = services;
         auth = await withTimeout(
@@ -433,11 +439,11 @@ export class Routes {
         ...body,
         persona: body.persona,
         auth: services.authorize ? auth : null,
-        signal: request.signal,
+        signal: gone,
       });
       return json(grant);
     } catch (error) {
-      if (request.signal.aborted) return json({ error: 'client_disconnected' }, 499);
+      if (gone.aborted) return json({ error: 'client_disconnected' }, 499);
       if (!(error instanceof SessionStartError)) throw error;
       if (error.code === 'providers_failed') throw new HttpError(error.httpStatus, error.toJSON());
       return json(error, error.httpStatus);
@@ -552,7 +558,7 @@ export class Routes {
     return json({ ok: true, stop });
   }
 
-  private async brain({ request }: Call): Promise<Response> {
+  private async brain({ request, info }: Call): Promise<Response> {
     const { brainSecret, answer } = this.services;
     if (!brainSecret || !sameSecret(bearer(request), brainSecret))
       throw new HttpError(401, { error: 'unauthorized' });
@@ -564,7 +570,7 @@ export class Routes {
     } catch {
       body = undefined;
     }
-    return answer(body, request.signal);
+    return answer(body, info.signal ?? request.signal);
   }
 
   private async webhook({ request }: Call): Promise<Response> {

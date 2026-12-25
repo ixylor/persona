@@ -20,30 +20,36 @@ export interface AnthropicBrainOptions {
   maxTokens?: number;
   apiKey?: string;
   /** Your own client, for example with a proxy. */
-  client?: Pick<AnthropicSdk, 'messages'>;
+  client?: { readonly messages: object };
   name?: string;
 }
+
+type Client = Pick<AnthropicSdk, 'messages'>;
 
 const sdk = optionalPackage('@anthropic-ai/sdk', () => import('@anthropic-ai/sdk'));
 
 /** Streams Claude's words, without thinking or tool content. */
 export class AnthropicBrain implements LLMAdapter {
   readonly name: string;
-  private client: Pick<AnthropicSdk, 'messages'> | undefined;
+  private client: Client | undefined;
 
   constructor(private readonly options: AnthropicBrainOptions = {}) {
     this.name = options.name ?? 'anthropic';
-    this.client = options.client;
+    this.client = options.client as Client | undefined;
   }
 
   async ready(): Promise<void> {
     await this.connect();
   }
 
-  private async connect(): Promise<Pick<AnthropicSdk, 'messages'>> {
+  private async connect(): Promise<Client> {
     if (this.client) return this.client;
     const { default: Anthropic } = await sdk();
-    this.client ??= new Anthropic({ apiKey: this.options.apiKey ?? null, maxRetries: 0 });
+    this.client ??= new Anthropic({
+      // Without a key the client reads ANTHROPIC_API_KEY itself.
+      ...(this.options.apiKey === undefined ? {} : { apiKey: this.options.apiKey }),
+      maxRetries: 0,
+    });
     return this.client;
   }
 

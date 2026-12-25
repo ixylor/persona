@@ -36,17 +36,26 @@ export class Sweeper {
    * time and each on its own: one that fails never holds up the others.
    */
   async sweepSessions(): Promise<void> {
-    await forEachLimited(
-      await this.core.store.listActive(),
-      this.core.timings.cleanupConcurrency,
-      async ({ id }) => {
-        try {
-          await this.core.hold(id, () => this.sweepSession(id));
-        } catch (error) {
-          this.core.logFailure('sweeper.session.failed', error, { session_id: id });
-        }
-      },
-    );
+    const { state, store, clock } = this.core;
+    let sessions: Session[];
+    try {
+      sessions = await store.listActive();
+    } catch (error) {
+      state.hasStoreFailed = true;
+      throw error;
+    }
+    if (state.hasStoreFailed) {
+      // No heartbeat could be recorded meanwhile: that is not the browsers' silence.
+      state.hasStoreFailed = false;
+      state.storeBackAt = clock();
+    }
+    await forEachLimited(sessions, this.core.timings.cleanupConcurrency, async ({ id }) => {
+      try {
+        await this.core.hold(id, () => this.sweepSession(id));
+      } catch (error) {
+        this.core.logFailure('sweeper.session.failed', error, { session_id: id });
+      }
+    });
   }
 
   private async sweepSession(sessionId: string): Promise<void> {
@@ -80,7 +89,7 @@ export class Sweeper {
       if (now >= session.reconnectUntil) return 'heartbeat_lost';
       if (session.attempts.at(-1)?.stopState === 'none')
         await this.endings.stops.stopCurrent(session, 'heartbeat_lost');
-    } else if (secondsBetween(session.lastHeartbeatAt, now) > limits.heartbeatTimeoutSeconds) {
+    } else if (this.silence(session, now) > limits.heartbeatTimeoutSeconds) {
       if (!session.canRejoin || !limits.reconnectSeconds || session.attempts.length === 0)
         return 'heartbeat_lost';
       await this.waitForBrowser(session, now);
@@ -93,6 +102,13 @@ export class Sweeper {
       this.core.notify(session.id, sessionEvent('ending_soon', { endsInSeconds: ending }));
     }
     return null;
+  }
+
+  /** Seconds without a heartbeat that could have been recorded. */
+  private silence({ lastHeartbeatAt }: Session, now: Date): number {
+    const { storeBackAt } = this.core.state;
+    const since = storeBackAt && storeBackAt > lastHeartbeatAt ? storeBackAt : lastHeartbeatAt;
+    return secondsBetween(since, now);
   }
 
   /** Stop the provider, but keep the session for a browser that can come back. */
