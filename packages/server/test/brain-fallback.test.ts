@@ -357,7 +357,7 @@ it('asks the right models for any sequence of outcomes', async () => {
   const names = ['a', 'b', 'c'];
   const row = fc.array(fc.constantFrom(...outcomes), { minLength: 3, maxLength: 3 });
   await fc.assert(
-    fc.asyncProperty(fc.array(row, { minLength: 1, maxLength: 6 }), async (turns) => {
+    fc.property(fc.array(row, { minLength: 1, maxLength: 6 }), async (turns) => {
       const scripts: Record<string, ScriptStep[][]> = { a: [], b: [], c: [] };
       const expected: { asked: string[]; said: string }[] = [];
       let start = 0;

@@ -60,7 +60,11 @@ export class AzureOpenAIBrain implements LLMAdapter {
       endpoint,
       apiVersion,
       maxRetries: 0,
-      ...(apiKey ? { apiKey } : { azureADTokenProvider }),
+      // Given, although empty: the client would read them from the environment otherwise, and
+      // refuse a second key or address.
+      baseURL: null,
+      apiKey: apiKey ?? '',
+      ...(azureADTokenProvider ? { azureADTokenProvider } : {}),
     });
     return this.client;
   }

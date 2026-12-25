@@ -12,6 +12,7 @@ import {
   errorOf,
   Gate,
   MockHttp,
+  pause,
   Provider,
   recordingBrain,
   spoken,
@@ -63,12 +64,10 @@ describe('the brain route', () => {
   });
 
   it('keeps the connection alive while the brain thinks', async () => {
-    const gate = new Gate();
-    setTimeout(gate.open, 40);
     const h = await build({
       brainKeepaliveSeconds: 0.005,
       async *brain() {
-        await gate.opened;
+        await pause(40);
         yield 'done';
       },
     });

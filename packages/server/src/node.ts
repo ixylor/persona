@@ -44,7 +44,7 @@ function toRequest(request: ExtendedRequest, signal: AbortSignal): Request {
     signal,
     duplex: 'half',
   };
-  return new Request(new URL(path.replace(/^\/*/, '/'), base), init);
+  return new Request(`${base}${path.startsWith('/') ? path : `/${path}`}`, init);
 }
 
 /** Resolves when the response can take more, or is closed. */

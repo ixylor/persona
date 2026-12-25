@@ -87,8 +87,8 @@ describe('marks of a call', () => {
     expect(ownedAnamMark({ clientLabel: label })).toEqual([SID, 'c'.repeat(12)]);
   });
 
-  it('are never found by chance', () => {
-    fc.assert(
+  it('are never found by chance', async () => {
+    await fc.assert(
       fc.property(fc.dictionary(fc.string({ maxLength: 20 }), fc.string()), (entry) => {
         expect(ownedTavusMark(entry)).toBeNull();
         expect(ownedAnamMark(entry)).toBeNull();

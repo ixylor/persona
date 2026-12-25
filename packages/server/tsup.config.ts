@@ -16,5 +16,5 @@ export default defineConfig({
   // One copy of each class, whichever entry points an application imports.
   splitting: true,
   removeNodeProtocol: false,
-  external: ['openai', '@anthropic-ai/sdk', '@google/genai'],
+  external: ['fastify', 'openai', '@anthropic-ai/sdk', '@google/genai'],
 });

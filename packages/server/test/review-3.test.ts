@@ -442,7 +442,7 @@ describe('a third provider', () => {
     const synth = new Provider('synth' as ProviderName);
     const persona = { ...coach(), failover: { order: ['anam', 'tavus', 'synth'] } };
     const h = await build({
-      personas: [persona as unknown as Persona],
+      personas: [persona],
       maxConcurrentSessions: 9,
       adapters: { anam, tavus, synth } as Record<ProviderName, Provider>,
     });

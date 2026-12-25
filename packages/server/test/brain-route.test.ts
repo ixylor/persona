@@ -216,6 +216,7 @@ describe('context of a reply', () => {
         ctx.signal.addEventListener('abort', resolve);
       });
       seen.push(ctx.cancelled);
+      yield '';
     }
     const h = await build({ brain, order: ['tavus'] });
     const call = await h.call();
@@ -337,7 +338,7 @@ describe('brain options', () => {
         adapters: { anam: new Provider('anam'), tavus: new Provider('tavus') },
         ...options,
       },
-      { ...settings, ...env } as Record<string, string>,
+      { ...settings, ...env },
     );
   const chainOf = (server: PersonaServer): FallbackBrain =>
     (server as unknown as { brain: FallbackBrain }).brain;

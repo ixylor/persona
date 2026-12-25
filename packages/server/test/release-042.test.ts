@@ -148,7 +148,8 @@ describe('replies', () => {
     const { seen, brain } = recordingBrain('Hello');
     const call = await (await build({ brain })).call();
     await call.ask('remember me');
-    const turns = Array(50).fill({ role: 'user', text: 'untrusted', provider: 'anam' });
+    const turn = { role: 'user', text: 'untrusted', provider: 'anam' };
+    const turns = Array.from({ length: 50 }, () => turn);
     for (let i = 0; i < 11; i += 1)
       expect((await call.post('transcript', { turns })).status).toBe(200);
     await call.ask('next');
@@ -157,7 +158,7 @@ describe('replies', () => {
       { role: 'assistant', content: 'Hello' },
       { role: 'user', content: 'next' },
     ]);
-    expect((await call.post('transcript', { turns: [...turns, turns[0]] })).status).toBe(422);
+    expect((await call.post('transcript', { turns: [...turns, turn] })).status).toBe(422);
   });
 
   it.each([true, false])('give way to a newer turn; already speaking: %s', async (isSpeaking) => {

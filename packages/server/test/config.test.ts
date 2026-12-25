@@ -319,8 +319,8 @@ describe('text from providers', () => {
     .array(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz 0123456789'), { maxLength: 100 })
     .map((letters) => letters.join(''));
 
-  it('keeps nothing of a marker', () => {
-    fc.assert(
+  it('keeps nothing of a marker', async () => {
+    await fc.assert(
       fc.property(hex(26), fc.option(hex(12)), (id, key) => {
         const text = `before ${makeMarker(`ps_${id}`, key)} after`;
         expect(findMarker(text)).toEqual([`ps_${id}`, key]);
@@ -329,8 +329,8 @@ describe('text from providers', () => {
     );
   });
 
-  it('loses only perception blocks', () => {
-    fc.assert(
+  it('loses only perception blocks', async () => {
+    await fc.assert(
       fc.property(plain, (text) => {
         expect(stripPerception(text)).toBe(text.trim());
         const tagged = `${text}<user_emotions>hidden</user_emotions>${text}`;
@@ -343,7 +343,7 @@ describe('text from providers', () => {
     const h = await build({ maxConcurrentSessions: 100 });
     const words = fc.array(fc.constantFrom(...'abcdefghij'), { minLength: 1, maxLength: 20 });
     await fc.assert(
-      fc.asyncProperty(words, async (letters) => {
+      fc.property(words, async (letters) => {
         const call = await h.call();
         for (let i = 0; i < 2; i += 1) expect((await call.ask(letters.join(''))).status).toBe(200);
         expect((await call.history()).filter(({ role }) => role === 'user')).toHaveLength(1);

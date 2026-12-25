@@ -1,6 +1,6 @@
 /** Counterpart of `test_session_control.py`: `listSessions` and `endSession`. */
 import { describe, expect, it, vi } from 'vitest';
-import { InMemoryStore, type BrainContext, type PersonaServer } from '../src/index';
+import { InMemoryStore, type BrainContext } from '../src/index';
 import { transcriptTurn } from '../src/models';
 import {
   ANAM_ID,
@@ -267,14 +267,12 @@ describe('an end that meets something else', () => {
   });
 
   it.each(STORES)('may be the brain itself (%o)', async (Store) => {
-    let server: PersonaServer | undefined;
-    const h = await withStore(Store, {
+    const h: Harness = await withStore(Store, {
       async *brain(ctx: BrainContext) {
         yield 'Goodbye';
-        await server?.endSession(ctx.sessionId, { reason: 'hang_up' });
+        await h.server.endSession(ctx.sessionId, { reason: 'hang_up' });
       },
     });
-    ({ server } = h);
     const call = await h.call();
     await call.ask('Hi');
     await until(() => h.tavus.stopped.length);

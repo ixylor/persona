@@ -594,8 +594,7 @@ describe('check', () => {
     const t = checked();
     expect(await t.run('check', '--brain')).toBe(2);
     expect(t.stderr).toContain('Set PERSONA_BRAIN_ORDER');
-    const { AZURE_OPENAI_API_VERSION: _version, ...incomplete } = azure;
-    const missing = checked(incomplete);
+    const missing = checked({ ...azure, AZURE_OPENAI_API_VERSION: '' });
     expect(await missing.run('check', '--brain')).toBe(2);
     expect(missing.stderr).toContain('AZURE_OPENAI_API_VERSION');
   });
@@ -854,6 +853,6 @@ it('works on the real terminal', async () => {
   await processIo.resolveHost('localhost');
   await processIo.sleep(1);
   expect(processIo.now()).toBeGreaterThan(0);
-  expect(Boolean(processIo.isInteractive())).toBe(Boolean(process.stdin.isTTY));
+  expect(processIo.isInteractive()).toBe(process.stdin.isTTY);
   await expect(processIo.fetch('https://example.com', {})).rejects.toThrow('Unexpected request');
 });
