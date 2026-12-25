@@ -29,7 +29,10 @@ To check a production build, run `npm run build -w ixylor-persona-website`.
 | `components/logo.tsx`                | The logo mark and wordmark                                              |
 | `components/call-demo.tsx`           | The hero call, and the voice line that is its timeline                  |
 | `components/call-map.tsx`            | The drawing of who talks to whom during a call                          |
-| `components/failover-lanes.tsx`      | The two backups: avatar provider and LLM                                |
+| `components/llm-demo.tsx`            | Break an LLM and see the next one answer                                |
+| `components/call-events.tsx`         | The events of a call, and the code that hears them                      |
+| `components/failover-lanes.tsx`      | The next provider, and rejoining after a lost connection                |
+| `lib/features.ts`                    | The full list of features and their guides. Update it with each release |
 | `public/illustrations/`              | Drawings for the guide pages, made for this site                        |
 | `public/video/`                      | Short muted loops recorded from real sessions through the example app   |
 

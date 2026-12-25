@@ -18,8 +18,8 @@ export const site = {
 export const mainNav = [
   { href: '/docs', title: 'Docs' },
   { href: '/docs/quick-start', title: 'Quick start' },
-  { href: '/#bundle', title: 'Providers' },
-  { href: '/#cost', title: 'Cost safety' },
+  { href: '/#llm', title: 'LLMs' },
+  { href: '/#features', title: 'Features' },
 ] as const;
 
 /** One page in the docs sidebar. */

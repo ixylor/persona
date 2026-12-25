@@ -1,30 +1,20 @@
 import { X } from 'lucide-react';
-import { siClaude, siGooglegemini } from 'simple-icons';
-import { OPENAI_PATH, ProviderLogo } from '@/components/logos';
+import { ProviderLogo } from '@/components/logos';
+import { NewMark } from '@/components/new-mark';
 import { cn } from '@/lib/utils';
-
-function LlmName({ path, name }: { path: string; name: string }) {
-  return (
-    <span className="flex items-center gap-2 font-display font-extrabold sm:text-lg">
-      <svg viewBox="0 0 24 24" className="size-5 shrink-0" fill="currentColor" aria-hidden="true">
-        <path d={path} />
-      </svg>
-      {name}
-    </span>
-  );
-}
 
 /** One bar that stops, the reason, and the bar that carries on in its place. */
 function Lane({
   from,
   reason,
   to,
-  then,
+  same = false,
 }: {
   from: React.ReactNode;
   reason: string;
   to: React.ReactNode;
-  then?: React.ReactNode;
+  /** The call goes on with the provider it had. */
+  same?: boolean;
 }) {
   return (
     <div className="flex h-16 items-stretch sm:h-20">
@@ -39,17 +29,12 @@ function Lane({
       </div>
       <div
         className={cn(
-          'flex flex-1 items-center bg-pink px-3 text-ink sm:px-6',
-          then ? 'max-sm:rounded-r-lg' : 'rounded-r-lg',
+          'flex flex-1 items-center rounded-r-lg px-3 sm:px-6',
+          same ? 'bg-cobalt text-white' : 'bg-pink text-ink',
         )}
       >
         {to}
       </div>
-      {then ? (
-        <div className="hidden w-[20%] items-center rounded-r-lg border-2 border-l-0 border-dashed border-muted-foreground px-6 text-muted-foreground sm:flex">
-          {then}
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -67,7 +52,7 @@ function Points({ title, items }: { title: string; items: readonly string[] }) {
   );
 }
 
-/** The two independent backups: another avatar provider, and another LLM. */
+/** What keeps a call going: another provider when one fails, the same one when the user drops out. */
 export function FailoverLanes() {
   return (
     <div className="space-y-16">
@@ -85,8 +70,8 @@ export function FailoverLanes() {
             title="When it moves"
             items={[
               'The provider does not start within 15 s',
-              'No new video arrives for 8 s',
-              'The connection fails, or the user asks to switch',
+              'Video stops for 8 s and a restart does not help',
+              'The provider refuses or closes the call, or the user asks to switch',
             ]}
           />
           <Points
@@ -100,28 +85,32 @@ export function FailoverLanes() {
         </div>
       </div>
       <div>
-        <h3 className="title-3">If your LLM fails, the next one writes the reply</h3>
+        <h3 className="title-3">
+          If the user’s connection drops, the call waits for them
+          <NewMark />
+        </h3>
         <div className="mt-5">
           <Lane
-            from={<LlmName path={siClaude.path} name="Claude" />}
-            reason="no answer"
-            to={<LlmName path={OPENAI_PATH} name="Azure OpenAI" />}
-            then={<LlmName path={siGooglegemini.path} name="Gemini" />}
+            from={<ProviderLogo name="Anam" className="h-4 sm:h-6" />}
+            reason="offline"
+            to={<ProviderLogo name="Anam" className="h-4 sm:h-6" />}
+            same
           />
         </div>
         <div className="mt-6 grid gap-x-14 gap-y-6 sm:grid-cols-2">
           <Points
-            title="When it moves"
+            title="What brings it back"
             items={[
-              'The LLM returns an error, or nothing at all',
-              'No text arrives within 6 s',
-              'It refuses, or a content filter stops it',
+              'A lost connection, also a few in a row',
+              'A closed laptop, with its microphone opened again',
+              'Up to five times in one call',
             ]}
           />
           <Points
-            title="What the user hears"
+            title="What it costs while it waits"
             items={[
-              'Usually nothing. The first three words wait for up to 0.6 s, so most failed starts are never spoken.',
+              'The server asks the provider to stop after 30 s without a sign from the browser.',
+              'The call is then held for 60 s more. You can change both times.',
             ]}
           />
         </div>
