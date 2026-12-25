@@ -13,14 +13,26 @@ A failed provider can be replaced inside the current browser room. The first pro
 
 ## Triggers and limits
 
-| Trigger            | Default                | Limits and behaviour                                                                                                                  |
-| ------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `start_timeout_ms` | 15,000 ms              | 1,000–120,000 ms for the browser's provider startup.                                                                                  |
-| `media_stall_ms`   | 8,000 ms               | 1,000–60,000 ms without new media frames while live.                                                                                  |
-| Provider failure   | Automatic              | The server can try another provider when grant creation fails. The browser can switch on adapter failures such as a connection error. |
-| Manual switch      | App- or user-initiated | Use `session.switchProvider()` or supply a target. The React room can offer the same action.                                          |
+| Trigger            | Default                | Limits and behaviour                                                                                                                                      |
+| ------------------ | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start_timeout_ms` | 15,000 ms              | 1,000 to 120,000 ms for browser startup. If the provider does not start, the SDK tries the next one.                                                      |
+| `media_stall_ms`   | 8,000 ms               | 1,000 to 60,000 ms without video frames while live. The browser checks its connection before trying to rejoin.                                            |
+| Provider failure   | Automatic              | The server can try another provider when grant creation fails. The browser switches when the provider reports a refusal or closes the call from its side. |
+| Manual switch      | App- or user-initiated | Use `session.switchProvider()` or supply a target. The React room can offer the same action.                                                              |
 
 A microphone permission failure needs user action. Blocked autoplay enters `needs_user_gesture`, so the user can resume audio. The absolute session deadline remains in force and the server requires at least 15 seconds of remaining time to start a replacement.
+
+## When the connection drops
+
+| What the browser sees                                                                                       | What it does                                                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The device is offline, or the SDK server could not be reached in the last 10 seconds and media has stopped. | Wait for a heartbeat to succeed, then rejoin the same provider if needed.                                                                                                                |
+| The SDK server is unreachable while the avatar keeps playing.                                               | Keep the call playing and retry the heartbeat.                                                                                                                                           |
+| Media freezes or the provider connection drops without a clear cause.                                       | Check with one heartbeat, with a 3-second limit. If the server answers, try the same provider once. A failed restart or another failure within 30 seconds can move to the next provider. |
+
+The SDK leaves the connection alone if media comes back on its own. A call can rejoin up to five times. The server requests the old provider stop before starting another attempt and gives the new attempt only the time left. The same session keeps its history, device choices, push-to-talk buffer and queued lines. The greeting plays once.
+
+See [Cost safety](/docs/cost-safety#limits-and-cleanup) for how long the server holds the call, and [Browser events](/docs/browser-client#session-events) for showing connection status.
 
 ## Choosing and ordering providers
 

@@ -79,7 +79,9 @@ beforeEach(() => {
             ? anam
             : url.endsWith('/turn')
               ? turnAnswer(init)
-              : undefined,
+              : url.endsWith('/heartbeat')
+                ? { ok: true, rejoin: false }
+                : undefined,
       ),
     ),
   );
@@ -379,6 +381,7 @@ describe('PersonaClient', () => {
     // Turn-mode posts (/turn) also flow through it; the session lifecycle calls are checked here.
     expect(request.mock.calls.map(([url]) => url).filter((url) => !url.endsWith('/turn'))).toEqual([
       '/persona/sessions',
+      '/persona/sessions/ps_1/heartbeat',
       '/persona/sessions/ps_1/heartbeat',
       '/persona/sessions/ps_1/end',
     ]);
@@ -723,13 +726,29 @@ describe('PersonaClient', () => {
     expect(session.getActiveProvider()).toBe('tavus');
     await session.end();
   });
-  it('fails over when live video stalls', async () => {
-    const { client: instance } = client();
+  it.each([
+    'media_stall',
+    'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
+    'CONNECTION_CLOSED_CODE_SIGNALLING_CLIENT_CONNECTION_FAILURE',
+  ])('tries to rejoin before switching after %s', async (kind) => {
+    const { client: instance, a } = client();
     const session = await instance.connect({ persona: 'coach' });
-    await vi.advanceTimersByTimeAsync(1000);
+    const reasons: string[] = [];
+    fetcher.mockImplementation((url: string, init?: RequestInit) => {
+      if (!url.endsWith('/failover'))
+        return Promise.resolve(response({ ...turnAnswer(init), rejoin: false }));
+      const body = JSON.parse(init?.body as string) as { reason: string; target?: string };
+      reasons.push(body.reason);
+      if (body.target === 'anam')
+        return Promise.resolve(response({ error: 'providers_failed' }, 502));
+      return Promise.resolve(response(tavus));
+    });
+    if (kind === 'media_stall') await vi.advanceTimersByTimeAsync(1000);
+    else a.emit('failure', { provider: 'anam', kind });
     await vi.waitFor(() => {
       expect(session.getActiveProvider()).toBe('tavus');
     });
+    expect(reasons).toEqual(['network', 'provider_down']);
     await session.end();
   });
   it('surfaces no_provider_left on server 409', async () => {
@@ -859,14 +878,13 @@ describe('PersonaClient', () => {
     expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith('/end'))).toHaveLength(1);
     await session.end();
   });
-  it.each([
-    'CONNECTION_CLOSED_CODE_WEBRTC_FAILURE',
-    'CONNECTION_CLOSED_CODE_SIGNALLING_CLIENT_CONNECTION_FAILURE',
-    'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
-  ])('fails over for Anam close code %s', async (kind) => {
+  it('fails over on an explicit close from the Anam server', async () => {
     const { client: instance, a } = client();
     const session = await instance.connect({ persona: 'coach' });
-    a.emit('failure', { provider: 'anam', kind });
+    a.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+    });
     await vi.waitFor(() => {
       expect(session.getActiveProvider()).toBe('tavus');
     });
@@ -1192,7 +1210,7 @@ describe('PersonaClient', () => {
       expect.any(Function),
     );
   });
-  it('sends heartbeats every ten seconds while active and stops after end', async () => {
+  it('sends a live heartbeat immediately, then every ten seconds until end', async () => {
     fetcher = vi.fn((url: string) =>
       Promise.resolve(
         response(
@@ -1204,19 +1222,26 @@ describe('PersonaClient', () => {
     );
     const { client: instance } = client();
     const session = await instance.connect({ persona: 'coach' });
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(
-      fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
-    ).toHaveLength(1);
+    const first = fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat'));
+    expect(first).toHaveLength(1);
+    const liveRequest = first[0]?.[1] as RequestInit | undefined;
+    expect(JSON.parse(liveRequest?.body as string)).toMatchObject({
+      can_rejoin: true,
+      live_attempt: 1,
+    });
     await vi.advanceTimersByTimeAsync(10000);
     expect(
       fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
     ).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(
+      fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
+    ).toHaveLength(3);
     await session.end();
     await vi.advanceTimersByTimeAsync(30000);
     expect(
       fetcher.mock.calls.filter((call) => String(call[0]).endsWith('/heartbeat')),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
   it('retries a failed heartbeat on the next tick and logs without credentials', async () => {
     let beats = 0;
@@ -1239,7 +1264,7 @@ describe('PersonaClient', () => {
       logger,
     });
     const session = await instance.connect({ persona: 'coach' });
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(0);
     expect(logger.warn).toHaveBeenCalledWith(
       'heartbeat.failed',
       expect.objectContaining({ code: 'server_error' }),

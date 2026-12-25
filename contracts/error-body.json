@@ -63,6 +63,19 @@
           ],
           "default": null,
           "title": "Provider"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "session_ended only: idle_timeout when the call was ended for silence.",
+          "title": "Reason"
         }
       },
       "required": [

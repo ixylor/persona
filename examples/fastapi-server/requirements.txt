@@ -1,3 +1,3 @@
-ixylor-persona[azure,anthropic,google]==0.4.4
+ixylor-persona[azure,anthropic,google]==0.4.5
 uvicorn>=0.58.0
 python-dotenv[cli]>=1.2.4

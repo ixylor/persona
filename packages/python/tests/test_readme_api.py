@@ -13,6 +13,7 @@ from pydantic_core import PydanticUndefined
 
 from ixylor_persona import (
     AnamSettings,
+    IdleSettings,
     PersonaConfigError,
     PersonaServer,
     RunningSession,
@@ -25,7 +26,7 @@ from ixylor_persona import (
     load_personas,
 )
 from ixylor_persona.brains import FallbackBrain
-from ixylor_persona.config import AnamDataRetention, VoiceDetection, VoiceSource
+from ixylor_persona.config import AnamDataRetention, AnamDirectorNotes, VoiceDetection, VoiceSource
 from ixylor_persona.models import _AnamCredentials, _ClientConfig, _TavusCredentials
 
 _README = Path(__file__).parents[1] / "README.md"
@@ -67,14 +68,17 @@ _CALLABLES: tuple[tuple[str, Callable[..., object]], ...] = (
     ("`build_persona(...) → Persona`", build_persona),
     ("`await server.create_session(...) → SessionGrant`", PersonaServer.create_session),
     ("`await server.end_session(...)`", PersonaServer.end_session),
+    ("`await server.say(...)`", PersonaServer.say),
     ("`await server.validate_persona(...) → ValidationReport`", PersonaServer.validate_persona),
     ("`SessionStartError`", SessionStartError.__init__),
     ("`PersonaConfigError`", PersonaConfigError.__init__),
 )
 _MODELS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("`AnamSettings`", AnamSettings),
+    ("`IdleSettings`", IdleSettings),
     ("`VoiceSource`", VoiceSource),
     ("`VoiceDetection`", VoiceDetection),
+    ("`AnamDirectorNotes`", AnamDirectorNotes),
     ("`AnamDataRetention`", AnamDataRetention),
     ("`TavusSettings`", TavusSettings),
     ("`TavusVoice`", TavusVoice),

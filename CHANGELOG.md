@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.4.5 — 2026-12-24
+
+Applications on 0.4.4 can upgrade without code changes, and 0.4.4 browsers and servers work with 0.4.5 ones. Rejoining and the new server-driven features use 0.4.5 on both sides.
+
+### Network and session events
+
+- A user connection drop waits and rejoins the current provider. An unclear media failure gets one same-provider restart before switching. A server outage can leave the avatar playing.
+- The watchdog requests a stop, then holds the call and its budget place for `reconnect_seconds` (60 by default) for browsers that can rejoin. Each call keeps its original deadline.
+- Server hooks add `live`, `network_lost`, `network_back` and `ending_soon`, plus details on `failover` and `ended`. Set a persona's `ending_soon_seconds` to enable the warning.
+- The browser adds `network` and `ending_soon`. React adds `onNetwork`, `onEndingSoon` and labels for the notices.
+
+### Idle detection
+
+- New `idle` on a persona, off by default. With `idle=True` your application hears `idle` after 180 seconds in which nobody spoke, and the call ends after 120 more. `IdleSettings` changes both times, and `end_after_seconds=None` only reports. See [End quiet calls](https://ixylor-persona.vercel.app/docs/cost-safety#end-quiet-calls).
+- `on_session_event` receives `idle`, with the time left in `event.ends_in_seconds`, and `active` when somebody speaks again. Events are still plain strings.
+- `event.reason` says why a call `ended`, for example `idle_timeout`, `deadline` or `heartbeat_lost`.
+- The browser session has an `idle` event, `PersonaRoom` and `usePersonaSession` have `onIdle`, and the room shows a notice before a quiet call ends.
+- With `idle` on, Anam's own silence limit and its prompts to a quiet user are switched off unless you set `silence_before_session_end_seconds` or `silence_before_skip_turn_seconds`.
+
+### Words for the avatar
+
+- New `session.say(text)`, `say` in `usePersonaSession` and `await server.say(session_id, text)`: the avatar says exactly these words, without asking the LLM. See [Have the avatar say something](https://ixylor-persona.vercel.app/docs/browser-client#have-the-avatar-say-something).
+- The words are part of the transcript, the stored history and `on_transcript`, with the new field `said_by`.
+- A custom browser adapter needs the new optional method `say` for this.
+- Custom session stores have to keep the new fields of `Session` and `TranscriptTurn`.
+
+### Fixes
+
+- A call survives a closed laptop, a lost answer, requests that hang and a provider that answers with a server error.
+- After five rejoins in one call, the next drop moves to the next provider if there is one.
+- A manual switch whose answer is lost is asked for again instead of ending the call.
+- A microphone that ended, for example after sleep or when a headset was unplugged, is opened again. The browser reports `microphone_lost` when none is left.
+- **Fixed:** Anam's own message "User has been silent for 19 seconds" no longer reaches `on_transcript` as something the user said. The LLM still gets it, and the stored turn has `said_by="provider"`. Set `silence_before_skip_turn_seconds=0` to switch these messages off.
+- **Fixed:** a provider account without credit counts as down, so the call goes to the next provider. The log says why a provider start failed, with its HTTP status.
+
+### Install
+
+- The SDK accepts older versions of its dependencies: `openai` from 2.26, `google-genai` from 1.67 and `pyyaml` from 6.0.3. It installs next to LangChain packages that do not allow the newest ones yet.
+
+### Avatar
+
+- New `AnamSettings.director_notes` for Cara 4 avatars: a ready-made style, or your own description, and how expressive the avatar is. See [How the avatar acts](https://ixylor-persona.vercel.app/docs/personas#how-the-avatar-acts).
+
 ## 0.4.4 — 2026-12-24
 
 Applications on 0.4.3 can upgrade without code changes, and 0.4.3 browsers and servers work with 0.4.4 ones.

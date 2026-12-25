@@ -158,13 +158,14 @@ Types and defaults below come from the package signatures and models. `BrainMode
 | `anam_api_key_id` | `str \| None` | `None` | Optional Anam key ID used to scope session discovery. |
 | `store` | `SessionStore \| None` | `None` | Session store. Defaults to an InMemoryStore. |
 | `on_transcript` | `TranscriptHook \| None` | `None` | Receives every user turn and every complete answer, with their source. A cut-off answer stays in the store with `interrupted=True`. |
-| `on_session_event` | `SessionHook \| None` | `None` | Receives session lifecycle events. |
+| `on_session_event` | `SessionHook \| None` | `None` | Receives lifecycle events as strings with details. |
 | `authorize` | `AuthHook \| None` | `None` | Checks the SDK's registered-persona start route. Return auth context or None to reject. |
 | `prefix` | `str` | `'/persona'` | Public mount path. Match the prefix passed to include_router. |
 | `http_client` | `httpx.AsyncClient \| None` | `None` | Inject a caller-owned async HTTP client for provider requests. |
 | `adapters` | `dict[ProviderName, ProviderAdapter] \| None` | `None` | Inject provider adapters in place of the built-ins. |
 | `brain_keepalive_seconds` | `float` | `10` | Interval between SSE keepalives. |
-| `heartbeat_timeout_seconds` | `float` | `30` | Seconds without client contact before watchdog cleanup. |
+| `heartbeat_timeout_seconds` | `float` | `30` | Seconds without a heartbeat before the watchdog requests a provider stop. |
+| `reconnect_seconds` | `float` | `60` | Time to hold the session for a browser that can rejoin. Zero ends the call at the watchdog stop. |
 | `max_concurrent_sessions` | `int` | `3` | Maximum active or unresolved provider attempts across the deployment. |
 | `max_switches_per_session` | `int` | `3` | Maximum manual provider switches in one session. |
 | `max_sessions_per_user` | `int \| None` | `None` | Optional concurrent session cap per authenticated user ID. |
@@ -199,6 +200,7 @@ There is no retry option: a failed model is replaced by the next model in `brain
 | `create_session` | Method | Start a session for a validated persona from your own endpoint. See below. |
 | `list_sessions` | Method | `await server.list_sessions()` returns a `RunningSession` for every session that may still cost money. It does not check who asks. See below. |
 | `end_session` | Method | End one session from your own server code, exactly as the browser's end does. It does not check who asks. See below. |
+| `say` | Method | Have the avatar of a running call say exact words, without the LLM. It does not check who asks. See below. |
 | `validate_persona` | Method | Run pre-flight checks without starting a paid session. See below. |
 | `set_persona` | Method | Validate and register a persona for the SDK start route, replacing one with the same name. Returns a validated copy. Raises `ValueError` for an invalid persona. |
 | `remove_persona` | Method | Remove a registered persona by name. Returns whether it existed. Running sessions keep their own copy. |
@@ -239,6 +241,7 @@ Reads the provider API keys and deployment IDs, `PERSONA_PUBLIC_BASE_URL`, `PERS
 | `anam` | `AnamConfig \| None` | `None` | AnamSettings or the underlying Anam configuration model. |
 | `tavus` | `TavusConfig \| None` | `None` | TavusSettings or the underlying Tavus configuration model. |
 | `max_session_seconds` | `int` | `900` | Hard session cap from 30 to 3600 seconds. |
+| `ending_soon_seconds` | `int \| None` | `None` | Seconds before the time limit to warn once, or None to leave it off. |
 | `input_mode` | `InputMode` | `'hands_free'` | Initial microphone interaction mode. |
 | `camera_to_provider` | `bool` | `False` | Deprecated alias. `True` means `camera="optional"`. |
 | `perception_to_brain` | `bool` | `False` | Allow current-turn Tavus perception in the SDK brain. |
@@ -246,6 +249,7 @@ Reads the provider API keys and deployment IDs, `PERSONA_PUBLIC_BASE_URL`, `PERS
 | `camera` | `CameraMode \| None` | `None` | `"off"`, `"optional"` or `"required"`. None derives it from `camera_to_provider`. See [Camera](#camera). |
 | `language` | `str \| None` | `None` | Language of the whole call, such as `"es"` or `"pt-BR"`. See [Language](#language). |
 | `language_instruction` | `str \| None` | `None` | Replaces the text added to the prompt for `language`. `""` adds nothing and speaks the greeting exactly as written. |
+| `idle` | `bool \| IdleConfig` | `False` | Report a call nobody speaks in, and end it if the silence goes on. `True` uses the defaults of [`IdleSettings`](#idlesettings). |
 
 The returned `Persona` exposes the effective camera requirement as `persona.camera`.
 
@@ -289,10 +293,20 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | `brain` | `Optional[Literal['sdk', 'provider']]` | `None` | Overrides the persona and server brain mode for Anam. |
 | `prompt_override` | `str \| None` | `None` | Provider mode only. Prompt sent to Anam in place of a saved persona's own prompt, or of the persona `prompt` for an ephemeral persona. |
 | `avatar_model` | `str \| None` | `None` | Optional model override for ephemeral personas. |
+| `director_notes` | `AnamDirectorNotes \| None` | `None` | How a Cara 4 avatar acts. A dictionary works too. |
 | `language` | `str \| None` | `None` | Speech recognition language for ephemeral Anam personas only, such as en. Wins over the persona's `language`. |
 | `voice_source` | `VoiceSource \| None` | `None` | Origin of an imported voice for failover parity. |
 | `voice_detection` | `VoiceDetection \| None` | `None` | Voice activity and silence settings. |
 | `data_retention` | `AnamDataRetention` | `AnamDataRetention()` | Anam recording and transcript settings. |
+
+### `IdleSettings`
+
+Passed as `idle` to `build_persona`. See [End quiet calls](https://ixylor-persona.vercel.app/docs/cost-safety#end-quiet-calls).
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `after_seconds` | `float` | `180` | Silence before `on_session_event` receives `idle`, 10 to 3600 seconds. |
+| `end_after_seconds` | `float \| None` | `120` | Further silence before the call is ended, 10 to 3600 seconds. `None` never ends it. |
 
 ### `VoiceSource`
 
@@ -308,8 +322,17 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 | --- | --- | --- | --- |
 | `end_of_speech_sensitivity` | `float \| None` | `None` | Turn detection sensitivity from 0 to 1. |
 | `silence_before_auto_end_turn_seconds` | `float \| None` | `None` | Silence before ending a turn, 0.5 to 10 seconds. |
-| `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180. |
-| `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. PTT sends zero. |
+| `silence_before_session_end_seconds` | `float \| None` | `None` | Silence before provider session end, 30 to 7200 seconds. SDK default in its token request is 180, or 0 (no limit) with `idle`. |
+| `silence_before_skip_turn_seconds` | `float \| None` | `None` | Silence before Anam prompts the user, 0 to 900 seconds. Unset, the SDK sends 15, or 0 (never) with `idle`. PTT sends zero. |
+
+### `AnamDirectorNotes`
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `preset_style` | `Optional[Literal['neutral', 'happy', 'warm', 'playful', 'supportive', 'sad', 'angry', 'distressed']]` | `None` | Ready-made style. Not together with your own prompts. |
+| `custom_style_prompt` | `str \| None` | `None` | Your own description of the style, up to 2,000 characters. |
+| `custom_idling_style_prompt` | `str \| None` | `None` | How the avatar acts while it is not speaking, up to 2,000 characters. |
+| `expressivity` | `float \| None` | `None` | 0 is subtle, 1 is strongest. |
 
 ### `AnamDataRetention`
 
@@ -370,6 +393,19 @@ Camera input works only with Tavus and perception. Use runtime `TavusSettings(pe
 
 Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while the server keeps retrying, or `None` when this server has no such session. It is safe to repeat. The browser ends on its next heartbeat, up to 10 seconds later. Call both methods only from code your application protects.
 
+### Session events
+
+`on_session_event(session_id, event)` receives a `SessionEvent` that compares as a string. Use `event.provider` for `live`. On `failover`, read `event.from_provider`, `event.provider` and `event.reason`. A heartbeat loss while the call is held reports `network_lost`, then a returning heartbeat reports `network_back`. `idle`, `network_lost` and `ending_soon` carry `event.ends_in_seconds`. `ended` carries `event.reason`, `event.seconds` and `event.providers`.
+
+### `await server.say(...)`
+
+| Name | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `session_id` | `str` | Required | The running call. |
+| `text` | `str` | Required | The exact words, up to 1,000 characters. |
+
+Returns `True` once the words wait for the call's browser, and `False` when the call is over, 8 lines are waiting or the browser's SDK is older than 0.4.5. Raises `ValueError` for an empty or too long text. `on_transcript` receives the words when they were spoken, with `said_by="server"`. See [Have the avatar say something](https://ixylor-persona.vercel.app/docs/browser-client#have-the-avatar-say-something).
+
 ### `await server.validate_persona(...) → ValidationReport`
 
 | Name | Type | Default | Purpose |
@@ -424,7 +460,7 @@ Returns `"confirmed"` once every provider attempt is stopped, `"pending"` while 
 | Name | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `start_timeout_ms` | `int` | Required | Startup timeout before failover. |
-| `media_stall_ms` | `int` | Required | Media stall interval before failover. |
+| `media_stall_ms` | `int` | Required | Time without frames before checking the call's connection. |
 | `input_mode` | `Literal['hands_free', 'push_to_talk']` | Required | Initial browser input mode. |
 | `camera_to_provider` | `bool` | Required | For older browser SDKs: true unless `camera` is `"off"`. |
 | `camera` | `Literal['off', 'optional', 'required']` | `'off'` | Effective camera requirement for this session; `"off"` when no provider in the session order accepts the camera. |

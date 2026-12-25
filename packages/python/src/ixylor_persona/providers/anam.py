@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 import httpx
+from pydantic.alias_generators import to_camel
 
 from .._ownership import CLIENT_LABEL, _hosted_anam_label, owned_anam, owned_anam_mark, parse_time
 from ..config import Persona, VoiceDetection
@@ -66,7 +67,13 @@ def persona_voice_detection(persona: Persona) -> dict[str, dict[str, float]]:
     cfg = persona.providers.anam
     listens_for = (cfg and cfg.language) or persona._language_code
     english = persona.language is None or listens_for is None or listens_for.startswith("en")
-    return voice_detection_sets(cfg.voice_detection if cfg else None, english=english)
+    sets = voice_detection_sets(cfg.voice_detection if cfg else None, english=english)
+    own = cfg and cfg.voice_detection and cfg.voice_detection.silence_before_skip_turn_seconds
+    if persona.idle and own is None:
+        # The application hears about the silence. Anam's own prompts would cost an LLM reply each
+        # and make the silence look shorter than it is.
+        sets["hands_free"]["silenceBeforeSkipTurnSeconds"] = 0
+    return sets
 
 
 def _retry_after(response: httpx.Response) -> float:
@@ -141,6 +148,8 @@ class AnamAdapter:
             body["initialMessage"] = persona.greeting
         if cfg.avatar_model:
             body["avatarModel"] = cfg.avatar_model
+        if cfg.director_notes and (notes := cfg.director_notes.model_dump(exclude_none=True)):
+            body["directorNotes"] = {to_camel(name): value for name, value in notes.items()}
         if language := cfg.language or persona._language_code:
             body["languageCode"] = language
         mode: InputMode = session.input_mode
@@ -148,7 +157,10 @@ class AnamAdapter:
         end = (
             cfg.voice_detection.silence_before_session_end_seconds if cfg.voice_detection else None
         )
-        detection["silenceBeforeSessionEndSeconds"] = end if end is not None else 180
+        # With idle detection the SDK times the silence: Anam's own limit would end the call first.
+        detection["silenceBeforeSessionEndSeconds"] = (
+            end if end is not None else 0 if persona.idle else 180
+        )
         body["voiceDetectionOptions"] = detection
         if hosted and cfg.persona_id:
             body = {
@@ -328,7 +340,7 @@ class AnamAdapter:
             return "failover"
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
-            if status == 429 or status >= 500:
+            if status in (402, 429) or status >= 500:  # no credit left, too many calls, down
                 return "failover"
             if status in (400, 401, 403, 422):
                 return "config"

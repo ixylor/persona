@@ -249,6 +249,15 @@ describe('TavusAdapter', () => {
   });
 });
 
+describe('words of the application', () => {
+  it('need a started provider', async () => {
+    await expect(new AnamAdapter().say('hello')).rejects.toThrow('Anam client is not started');
+    expect(() => {
+      new TavusAdapter().say('hello');
+    }).toThrow('Tavus call is not started');
+  });
+});
+
 describe('provider user messages', () => {
   it('refuses a user message before the Anam client exists', () => {
     expect(() => {

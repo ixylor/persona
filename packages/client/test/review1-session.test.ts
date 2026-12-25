@@ -94,7 +94,9 @@ beforeEach(() => {
             ? anam
             : url.endsWith('/turn')
               ? turnAnswer(init)
-              : undefined,
+              : url.endsWith('/heartbeat')
+                ? { ok: true, rejoin: false }
+                : undefined,
       ),
     );
   });
@@ -180,14 +182,14 @@ describe('stall watchdog per attempt (H8)', () => {
       Promise.resolve(
         url.endsWith('/failover')
           ? reply({ detail: { error: 'no_provider_left' } }, 409)
-          : reply(undefined, 204),
+          : reply({ ok: true, rejoin: false }),
       ),
     );
     await vi.advanceTimersByTimeAsync(2000); // no frames from the fallback
     const reasons = calls('/failover').map(
       (call) => (JSON.parse(call[1]?.body as string) as { reason: string }).reason,
     );
-    expect(reasons).toEqual(['manual', 'media_stall']);
+    expect(reasons).toEqual(['manual', 'network']);
     expect(t.calls).toContain('stop');
     await session.end();
   });

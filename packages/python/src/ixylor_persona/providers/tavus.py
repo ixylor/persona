@@ -494,7 +494,7 @@ class TavusAdapter:
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             raise  # no request was dispatched
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code in (400, 401, 403, 404, 422, 429):
+            if exc.response.status_code in (400, 401, 402, 403, 404, 422, 429):
                 raise  # Tavus explicitly refused the create
             raise AmbiguousStartError("Tavus create outcome unknown") from exc
         except Exception as exc:  # an unexpected failure may follow dispatch
@@ -592,7 +592,7 @@ class TavusAdapter:
         if isinstance(exc, httpx.HTTPStatusError):
             status = exc.response.status_code
             if (
-                status == 429
+                status in (402, 429)  # no credit left, or too many calls
                 or status >= 500
                 or (status == 400 and "maximum concurrent" in exc.response.text.lower())
             ):

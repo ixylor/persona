@@ -171,7 +171,10 @@ it('R18: the failover overlay names the next provider from the grant', async () 
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
   await screen.findByRole('button', { name: 'Hold to talk' });
   act(() => {
-    adapter.emit('failure', { provider: 'anam', kind: 'media_stall' });
+    adapter.emit('failure', {
+      provider: 'anam',
+      kind: 'CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION',
+    });
   });
   expect(await screen.findByText(/Switching to Tavus/)).toBeInTheDocument();
   release();

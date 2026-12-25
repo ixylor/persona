@@ -1,0 +1,52 @@
+{
+  "description": "Body of ``POST /sessions/{sid}/heartbeat``; browsers before 0.4.5 send none.",
+  "properties": {
+    "blocked": {
+      "default": false,
+      "description": "The page waits for a tap to play sound.",
+      "title": "Blocked",
+      "type": "boolean"
+    },
+    "can_rejoin": {
+      "default": false,
+      "title": "Can Rejoin",
+      "type": "boolean"
+    },
+    "live_attempt": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Attempt playing now.",
+      "title": "Live Attempt"
+    },
+    "quiet_seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "How long nobody has spoken in this call, not counting time in which somebody or something held the clock. The server decides what follows from it.",
+      "title": "Quiet Seconds"
+    },
+    "speaking": {
+      "default": false,
+      "description": "Somebody is speaking right now.",
+      "title": "Speaking",
+      "type": "boolean"
+    }
+  },
+  "title": "_Heartbeat",
+  "type": "object"
+}

@@ -7,6 +7,8 @@ import { Emitter } from '../events';
 export interface FailureSignal {
   provider: ProviderName;
   kind: string;
+  /** The adapter could not establish who broke the connection. */
+  transport?: boolean;
   detail?: string;
 }
 /** A non-fatal provider warning (the session continues), e.g. a rejected config update. */
@@ -18,6 +20,7 @@ export interface ProviderWarning {
 /** Events emitted by a provider adapter. */
 export interface AdapterEvents {
   failure: FailureSignal;
+  networkQuality: 'good' | 'weak';
   warning: ProviderWarning;
   transcript: TranscriptEvent;
   speaking: { role: 'user' | 'assistant'; speaking: boolean };
@@ -77,6 +80,11 @@ export interface ClientAdapter {
    * the provider calls the brain with it exactly as if the user had just said it.
    */
   sendUserMessage(text: string): Promise<void> | void;
+  /**
+   * Have the avatar speak exactly this text, without asking the LLM. Resolves once the provider
+   * took it; throws when it did not. Optional: without it `session.say()` fails.
+   */
+  say?(text: string): Promise<void> | void;
 }
 /** Injectable adapter factory used for tests and custom providers. */
 export type AdapterFactory = () => Promise<ClientAdapter> | ClientAdapter;

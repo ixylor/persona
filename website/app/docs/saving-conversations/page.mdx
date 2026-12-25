@@ -21,15 +21,16 @@ Failover is different. A provider switch happens inside one session, so the sess
 
 ## What on_transcript sends
 
-| Turn                                                             | Sent to `on_transcript`             | Kept in `server.store`       |
-| ---------------------------------------------------------------- | ----------------------------------- | ---------------------------- |
-| What the user said                                               | Yes, even if the answer was cut off | Yes, `source="brain"`        |
-| A complete answer from your brain                                | Yes                                 | Yes, `source="brain"`        |
-| An answer cut off, or failed, while your brain was generating it | No                                  | Yes, with `interrupted=True` |
-| The persona's `greeting`                                         | No                                  | Only in provider records     |
-| Any turn of a provider-hosted LLM                                | No                                  | Only in provider records     |
-| Provider transcripts, which arrive after an attempt or call      | No                                  | Yes, `source="provider"`     |
-| Captions shown in the browser                                    | No                                  | No, the browser keeps them   |
+| Turn                                                                   | Sent to `on_transcript`             | Kept in `server.store`                                            |
+| ---------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------- |
+| What the user said                                                     | Yes, even if the answer was cut off | Yes, `source="brain"`                                             |
+| A complete answer from your brain                                      | Yes                                 | Yes, `source="brain"`                                             |
+| Words from [`say`](/docs/browser-client#have-the-avatar-say-something) | Yes, with `said_by` set             | Yes, `source="brain"` from your server, `"client"` from a browser |
+| An answer cut off, or failed, while your brain was generating it       | No                                  | Yes, with `interrupted=True`                                      |
+| The persona's `greeting`                                               | No                                  | Only in provider records                                          |
+| Any turn of a provider-hosted LLM                                      | No                                  | Only in provider records                                          |
+| Provider transcripts, which arrive after an attempt or call            | No                                  | Yes, `source="provider"`                                          |
+| Captions shown in the browser                                          | No                                  | No, the browser keeps them                                        |
 
 Turns of a call arrive one at a time, in the order they were said, and `on_session_event` reports `ended` after the last one. The hook runs in the background with a 10-second limit for each turn. An error or timeout is logged and the turn is not sent again, so keep the write short or hand it to your own queue.
 

@@ -115,6 +115,10 @@ export class FakeAdapter implements ClientAdapter {
       provider: 'anam',
     });
   }
+  /** Record words the application has the avatar say; script their speech with `emit`. */
+  say(text: string): void {
+    this.calls.push(`say:${text}`);
+  }
   /** Emit a simulated provider event. */
   emit<K extends keyof AdapterEvents>(event: K, value: AdapterEvents[K]): void {
     this.events.emit(event, value);

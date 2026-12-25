@@ -1,0 +1,135 @@
+{
+  "$defs": {
+    "_EndingSoon": {
+      "properties": {
+        "ends_in_seconds": {
+          "minimum": 0,
+          "title": "Ends In Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ends_in_seconds"
+      ],
+      "title": "_EndingSoon",
+      "type": "object"
+    },
+    "_Idle": {
+      "properties": {
+        "ends_in_seconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Silence left before the server ends the call; null when it will not.",
+          "title": "Ends In Seconds"
+        }
+      },
+      "required": [
+        "ends_in_seconds"
+      ],
+      "title": "_Idle",
+      "type": "object"
+    },
+    "_Line": {
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "title": "_Line",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "ending_soon": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_EndingSoon"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "idle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/_Idle"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Present while the call is idle."
+    },
+    "next_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "When to send the next heartbeat, if not after 10 seconds.",
+      "title": "Next Seconds"
+    },
+    "ok": {
+      "const": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "rejoin": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether the provider was stopped and must be rejoined.",
+      "title": "Rejoin"
+    },
+    "say": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/_Line"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Words the avatar must say, in order, repeated until reported to /say.",
+      "title": "Say"
+    }
+  },
+  "required": [
+    "ok"
+  ],
+  "title": "_HeartbeatAnswer",
+  "type": "object"
+}
