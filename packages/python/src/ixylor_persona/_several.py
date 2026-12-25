@@ -39,8 +39,12 @@ class SessionIds:
     def __init__(self, secret: str, clock: Callable[[], datetime]) -> None:
         self._key = hashlib.sha256(b"ixylor-persona session ids\0" + secret.encode()).digest()
         self._clock = clock
+        self.start()
+
+    def start(self) -> None:
+        """Begin as a new server: a process may have been forked after it was set up."""
         self._server = secrets.token_hex(2)
-        self._started = clock().timestamp()
+        self._started = self._clock().timestamp()
 
     def _check(self, body: str) -> str:
         return hmac.digest(self._key, body.encode(), "sha256").hex()[:6]
@@ -87,7 +91,8 @@ class SeveralServersWarning:
         self._last: datetime | None = None
 
     def check_start(self) -> None:
-        """Warn at once when this server was started as one of several."""
+        """Begin as a new server, and warn at once when it was started as one of several."""
+        self._ids.start()
         workers = configured_workers(sys.argv, os.environ)
         if workers > 1:
             self._warn(f"This server is started with {workers} worker processes.", "workers")

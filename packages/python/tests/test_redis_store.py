@@ -408,7 +408,8 @@ async def test_a_call_moves_only_when_its_server_is_gone(backend: str) -> None:
     place = await two.place(session.id)
     assert (place.where, place.server) == ("elsewhere", one.server_id)
     assert (await one.place(session.id)).where == "here"
-    assert (await two.place(session.id, gone="another")).where == "elsewhere"
+    for gone in ("another", one.server_id):  # nobody hears it, but it renewed its name just now
+        assert (await two.place(session.id, gone=gone)).where == "elsewhere"
     await redis.client().delete(f"{redis.namespace}:server:{one.server_id}")
     assert (await one.place(session.id)).where == "here"  # still its own until somebody takes it
     place = await two.place(session.id)
@@ -434,10 +435,9 @@ async def test_two_servers_never_both_take_a_call(backend: str) -> None:
 async def test_a_call_is_handed_over_only_to_a_running_server(backend: str) -> None:
     redis = Redis(backend)
     one, two = redis.store(), redis.store()
-    client = redis.client()
-    for store in (one, two):
-        await store._renew()
-        await client.sadd(f"{redis.namespace}:servers", store.server_id)
+    heard: list[bytes] = []
+    await one.open(heard.append)
+    await two.open(heard.append)
     session = new_session()
     await one.create(session)
     await two.leaving()
@@ -446,8 +446,24 @@ async def test_a_call_is_handed_over_only_to_a_running_server(backend: str) -> N
     two._state = "up"
     await two._renew()
     assert await one.hand_over(session.id)
-    assert not await one.own(session.id)
+    assert not await one.own(session.id) and not await one.owned_elsewhere(session.id)
     assert await two.take_calls() == ([session.id], [(session.id, "")])
+    assert await one.owned_elsewhere(session.id)
+    await one.close()
+    await two.close()
+    assert heard == [b'{"kind":"take"}\n']  # so that it does not wait for its next sweep
+
+
+@backends
+async def test_a_call_is_not_handed_to_a_server_that_nobody_can_reach(backend: str) -> None:
+    redis = Redis(backend)
+    one, two = redis.store(), redis.store()
+    await one._renew()
+    await two._renew()  # its name is fresh, but it has no connection
+    session = new_session()
+    await one.create(session)
+    assert not await one.hand_over(session.id)
+    assert await one.own(session.id)
 
 
 @backends

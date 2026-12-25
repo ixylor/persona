@@ -39,6 +39,10 @@ _RETRY_SECONDS = 0.3
 _UNHEARD = 3
 """Messages in a row that nobody received before a server counts as gone."""
 _REMEMBERED = 2000
+_INLINE_BYTES = 32 * 1024
+"""Larger bodies are laid down in the store: Redis cuts off a listener with too much waiting."""
+_MAX_LARGE = 4
+"""Large bodies one server passes on at a time."""
 
 
 class OwnerUnavailableError(RuntimeError):
@@ -90,7 +94,10 @@ class _Answer:
                     raise _Lost from None
             if header["kind"] in ("busy", "accepted"):
                 continue
-            if header["kind"] == "failed" or header.get("n") != self._next:
+            number = header.get("n", self._next)
+            if number < self._next:
+                continue  # sent twice
+            if header["kind"] == "failed" or number > self._next:
                 raise _Lost  # it broke off, or a part is missing
             self._next += 1
             return header, body
@@ -124,17 +131,22 @@ class Relay:
         run: Callable[[str, dict[str, Any]], Awaitable[object]],
         taken: Callable[[str], None],
         lost: Callable[[str], None],
+        look: Callable[[bool], None],
     ) -> None:
         """Serve passed-on requests with ``app``, and calls of server methods with ``run``.
 
         ``taken`` hears of calls this server took over, ``lost`` of calls it lost to another.
+        ``look`` is asked to look for calls without a server, or, with ``True``, whether this
+        one still owns the calls it is working on.
         """
-        self._store = store
+        self.store = store
         self._app = app
         self._brain_secret = brain_secret
         self._run = run
         self._taken = taken
         self._lost = lost
+        self._look = look
+        self._large = asyncio.Semaphore(_MAX_LARGE)
         self._answers: dict[str, _Answer] = {}
         self._serving: dict[str, asyncio.Event] = {}
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -152,6 +164,8 @@ class Relay:
                 event.set()
         elif kind == "took":
             self._lost(header["sid"])
+        elif kind in ("take", "again"):
+            self._look(kind == "again")
         elif (answer := self._answers.get(name)) is not None:
             answer.add(header, body)
 
@@ -170,26 +184,28 @@ class Relay:
         """Tell the application, and the owner before if it still runs, that the call moved."""
         self._taken(sid)
         if before:
-            await self._store.send(before, _pack({"kind": "took", "sid": sid}))
+            await self.store.send(before, _pack({"kind": "took", "sid": sid}))
 
     # Sending
 
     async def here(self, sid: str) -> bool:
         """True when this server handles the call, also because its owner is gone."""
-        place = await self._store.place(sid)
+        place = await self.store.place(sid)
         if place.where == "taken":
             await self.announce(sid, place.server)
         return place.where in ("here", "taken")
 
     async def _ask(
-        self, sid: str, header: dict[str, object], body: bytes = b""
+        self, sid: str, header: Mapping[str, object], body: bytes = b""
     ) -> tuple[str, str, _Answer] | None:
         """Have the call's owner accept a request; ``None`` when that is this server.
 
         A call nobody knows is handled here too: the usual checks refuse it.
         """
         name = uuid.uuid4().hex
-        message = _pack({**header, "id": name, "sid": sid, "from": self._store.server_id}, body)
+        header = {**header, "id": name, "sid": sid, "from": self.store.server_id}
+        large = len(body) > _INLINE_BYTES
+        message = _pack({**header, "large": large}, b"" if large else body)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _FIND_SECONDS
         unheard: dict[str, int] = {}
@@ -198,12 +214,14 @@ class Relay:
         accepted = False
         try:
             while True:
-                place = await self._store.place(sid, gone=gone)
+                place = await self.store.place(sid, gone=gone)
                 if place.where == "taken":
                     await self.announce(sid, place.server)
                 if place.where != "elsewhere":
                     return None
-                if await self._store.send(place.server, message):
+                if large:
+                    await self.store.put(name, body)
+                if await self.store.send(place.server, message):
                     unheard.pop(place.server, None)
                     accepted = bool(await answer.accepted())
                     if accepted:
@@ -213,19 +231,20 @@ class Relay:
                     unheard[place.server] = unheard.get(place.server, 0) + 1
                     if unheard[place.server] >= _UNHEARD:
                         gone = place.server
-                        continue
                 if loop.time() >= deadline:
                     raise OwnerUnavailableError
                 await asyncio.sleep(_RETRY_SECONDS)
         finally:
             if not accepted:
                 self._answers.pop(name, None)
+                if large:
+                    await self.store.drop(name)
 
     async def _finish(self, name: str, owner: str) -> None:
         """Forget a request; the owner may still be answering it."""
         self._answers.pop(name, None)
         try:
-            await self._store.send(owner, _pack({"kind": "gone", "id": name}))
+            await self.store.send(owner, _pack({"kind": "gone", "id": name}))
         except Exception as exc:  # noqa: BLE001 - the owner notices the silence of a dead store itself
             _failed("relay.gone_not_sent", exc)
 
@@ -233,7 +252,12 @@ class Relay:
         self, sid: str, path: str, headers: Mapping[str, str], body: bytes
     ) -> Response | None:
         """Return the owner's answer to a request, or ``None`` when it belongs here."""
-        asked = await self._ask(sid, {"kind": "http", "path": path, "headers": dict(headers)}, body)
+        header = {"kind": "http", "path": path, "headers": dict(headers)}
+        if len(body) > _INLINE_BYTES:
+            async with self._large:
+                asked = await self._ask(sid, header, body)
+        else:
+            asked = await self._ask(sid, header, body)
         if asked is None:
             return None
         name, owner, answer = asked
@@ -284,7 +308,7 @@ class Relay:
         name, sender, sid = header["id"], header["from"], header["sid"]
 
         async def reply(kind: str, content: bytes = b"", **details: object) -> None:
-            await self._store.send(sender, _pack({"kind": kind, "id": name, **details}, content))
+            await self.store.send(sender, _pack({"kind": kind, "id": name, **details}, content))
 
         repeated = name in self._seen
         self._seen[name] = None
@@ -296,16 +320,25 @@ class Relay:
         gone = self._serving[name] = asyncio.Event()
         busy: asyncio.Task[None] | None = None
         try:
-            if not await self._store.own(sid):
+            if not await self.store.own(sid):
                 del self._seen[name]  # it may become ours before it is sent again
                 await reply("moved")
                 return
+            if header.get("large"):
+                found = await self.store.fetch(name)
+                await self.store.drop(name)
+                if found is None:
+                    raise _Lost
+                body = found
             await reply("accepted")
 
             async def say_busy() -> None:
                 while True:
                     await asyncio.sleep(_BUSY_SECONDS)
-                    await reply("busy")
+                    try:
+                        await reply("busy")
+                    except Exception as exc:  # noqa: BLE001 - the next one may get through
+                        _failed("relay.busy_not_sent", exc, sid)
 
             busy = asyncio.create_task(say_busy())
             if header["kind"] == "method":

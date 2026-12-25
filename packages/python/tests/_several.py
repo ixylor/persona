@@ -99,6 +99,11 @@ class Node:
     turns: list[tuple[str, str, str]]
     events: list[tuple[str, str | None, SessionEvent]]
 
+    async def miss_a_renewal(self) -> None:
+        """Let its name run on for less time than a server that is well would have left."""
+        name = f"{self.store._prefix}server:{self.store.server_id}"
+        await self.store._redis.pexpire(name, 3000)
+
     async def start(self, **body: Any) -> httpx.Response:
         return await self.http.post("/persona/sessions", json={"persona": "coach", **body})
 

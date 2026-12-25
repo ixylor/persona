@@ -443,6 +443,10 @@ class BrainRuns:
             None,
         )
 
+    def sessions(self) -> list[str]:
+        """Return the sessions that have a reply under way."""
+        return list(self._active)
+
     def answering(self, sid: str) -> bool:
         """True while the brain is working on an answer for this session."""
         return any(g.task is not None and not g.done for g in self._active.get(sid, []))

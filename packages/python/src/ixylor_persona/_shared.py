@@ -73,7 +73,7 @@ class SharedStore(ABC):
     """A :class:`~ixylor_persona.SessionStore` that also lets several servers share calls."""
 
     server_id: str
-    """This server's name: new for every process."""
+    """This server's name: new whenever it starts, so that forked processes differ."""
     unopened: Callable[[Session], bool] = staticmethod(never_opened)
     """Tells which sessions do not count against their user's limit; the server refines it."""
 
@@ -103,12 +103,21 @@ class SharedStore(ABC):
     async def place(self, session_id: str, *, gone: str = "") -> Place:
         """Find the call's owner, and take it over when that server is gone.
 
-        ``gone`` names a server that is known to be unreachable, however alive it looks.
+        ``gone`` names a server that nobody hears: it does not have to be silent for the full
+        time, only to have missed its last sign of life.
         """
 
     @abstractmethod
     async def own(self, session_id: str) -> bool:
         """True while this server owns the call."""
+
+    @abstractmethod
+    async def owned_elsewhere(self, session_id: str) -> bool:
+        """True when another server owns the call; ``False`` when nobody does."""
+
+    @abstractmethod
+    async def token_hash(self, session_id: str) -> str | None:
+        """Return the hash of the call's access token, without reading the whole record."""
 
     @abstractmethod
     async def take_calls(self) -> tuple[list[str], list[tuple[str, str]]]:
@@ -119,11 +128,23 @@ class SharedStore(ABC):
 
     @abstractmethod
     async def hand_over(self, session_id: str) -> bool:
-        """Give up a call so that another server takes it; ``False`` when there is none."""
+        """Give up a call and wake a server that takes it; ``False`` when there is none."""
 
     @abstractmethod
     async def send(self, server: str, message: bytes) -> bool:
         """Send to a server; ``False`` when nobody listens under that name."""
+
+    @abstractmethod
+    async def put(self, name: str, body: bytes) -> None:
+        """Lay down a large body for another server, for a minute at most."""
+
+    @abstractmethod
+    async def fetch(self, name: str) -> bytes | None:
+        """Return a body laid down by another server."""
+
+    @abstractmethod
+    async def drop(self, name: str) -> None:
+        """Remove a body that is not needed any more."""
 
     @abstractmethod
     async def first(self, name: str, seconds: int) -> bool:

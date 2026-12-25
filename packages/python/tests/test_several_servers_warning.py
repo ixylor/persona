@@ -84,8 +84,8 @@ def test_only_a_running_server_of_the_same_deployment_is_another_one() -> None:
 async def test_a_call_of_another_server_causes_the_warning(way: str, warnings: Any) -> None:
     clock = Clock()
     one, two = new_server(clock), new_server(clock)
-    clock.move(seconds=10)
     async with asgi_client(app_of(one)) as first, asgi_client(app_of(two)) as second:
+        clock.move(seconds=10)
         assert warnings() == []
         grant = (await first.post("/persona/sessions", json={"persona": "coach"})).json()
         sid = grant["session_id"]
@@ -119,8 +119,8 @@ async def test_a_store_that_only_shares_records_is_not_enough(warnings: Any) -> 
     clock = Clock()
     store = InMemoryStore()
     one, two = new_server(clock, store=store), new_server(clock, store=store)
-    clock.move(seconds=10)
     async with asgi_client(app_of(one)) as first, asgi_client(app_of(two)) as second:
+        clock.move(seconds=10)
         grant = (await first.post("/persona/sessions", json={"persona": "coach"})).json()
         path = f"/persona/sessions/{grant['session_id']}/heartbeat"
         auth = {"Authorization": f"Bearer {grant['client_token']}"}
@@ -131,13 +131,25 @@ async def test_a_store_that_only_shares_records_is_not_enough(warnings: Any) -> 
 async def test_the_warning_comes_again_only_while_it_is_true(warnings: Any) -> None:
     clock = Clock()
     here = new_server(clock)
-    clock.move(seconds=10)
-    foreign = SessionIds(SECRET, clock).new()
     async with asgi_client(app_of(here)) as client:
+        clock.move(seconds=10)
+        foreign = SessionIds(SECRET, clock).new()
         for minutes, expected in ((0, 1), (5, 1), (6, 2)):
             clock.move(minutes=minutes)
             await client.post(f"/persona/sessions/{foreign}/heartbeat")
             assert len(warnings()) == expected
+
+
+async def test_workers_forked_from_one_process_are_several_servers(warnings: Any) -> None:
+    """``gunicorn --preload`` sets the server up once, and every worker begins with a copy."""
+    clock = Clock()
+    one, two = new_server(clock), new_server(clock)
+    for name in ("_server", "_started"):
+        setattr(two._ids, name, getattr(one._ids, name))
+    async with asgi_client(app_of(one)), asgi_client(app_of(two)) as second:
+        clock.move(seconds=10)
+        await second.post(f"/persona/sessions/{one._ids.new()}/heartbeat")
+        assert len(warnings()) == 1
 
 
 async def test_strangers_cannot_cause_the_warning(warnings: Any) -> None:

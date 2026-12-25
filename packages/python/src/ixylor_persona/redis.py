@@ -18,6 +18,8 @@ from datetime import datetime
 from functools import cache
 from typing import Any, Literal, TypeVar, cast
 
+from pydantic import ValidationError
+
 try:
     import redis.asyncio as aioredis
     from redis.exceptions import RedisError
@@ -46,10 +48,21 @@ from .store import _MAX_RUNTIME_PALS
 
 _log = logging.getLogger(__name__)
 
+_ECHO = b'{"kind":"echo"}\n'
+"""A server sends this to itself to know that it can be reached."""
+_LISTENING_AGAIN = b'{"kind":"again"}\n'
+_WAKE = b'{"kind":"take"}\n'
+
 _ALIVE_SECONDS = 10
 """A server that has not renewed its name for this long is gone."""
 _RENEW_SECONDS = 3.0
+_MISSED_MS = int((_ALIVE_SECONDS - _RENEW_SECONDS - 1.5) * 1000)
+"""A name with less time left than this was not renewed when it should have been."""
+_DEAF_SECONDS = 5.0
+"""A server that did not hear its own messages for this long opens its channel again."""
+_COMMAND_SECONDS = 5.0
 _RECONNECT_SECONDS = 0.5
+_BODY_SECONDS = 60
 _KEPT_TURNS = 500
 """Brain turns, and other turns, kept of each session."""
 _MIN_TTL_SECONDS = 2 * 3600
@@ -68,9 +81,12 @@ local user_key = prefix .. 'user:' .. user
 if not create and redis.call('GET', owner_key) ~= me then return 'moved' end
 if user_limit >= 0 and user ~= '' then
   local calls, waiting = 0, 0
-  for _, flag in ipairs(redis.call('HVALS', user_key)) do
-    calls = calls + 1
-    if flag == '1' then waiting = 1 end
+  local all = redis.call('HGETALL', user_key)
+  for i = 1, #all, 2 do
+    if all[i] ~= sid then  -- it is there already when the script is sent again
+      calls = calls + 1
+      if all[i + 1] == '1' then waiting = 1 end
+    end
   end
   if calls - waiting >= user_limit then return 'user_limit' end
 end
@@ -84,10 +100,11 @@ if limit >= 0 then
 end
 redis.call('SET', prefix .. 'session:' .. sid, record, 'EX', ttl)
 redis.call('SET', owner_key, me, 'EX', ttl)
+if ARGV[13] ~= '' then redis.call('SET', prefix .. 'token:' .. sid, ARGV[13], 'EX', ttl) end
 for _, kind in ipairs({'brain', 'other', 'count'}) do
   redis.call('EXPIRE', prefix .. 'turns:' .. kind .. ':' .. sid, ttl)
 end
-for i = 13, #ARGV do redis.call('SET', prefix .. 'provider:' .. ARGV[i], sid, 'EX', ttl) end
+for i = 14, #ARGV do redis.call('SET', prefix .. 'provider:' .. ARGV[i], sid, 'EX', ttl) end
 if active then
   redis.call('SADD', prefix .. 'active', sid)
   redis.call('HSET', prefix .. 'units', sid, units)
@@ -124,12 +141,14 @@ return 'ok'
 
 _PLACE = """
 local prefix, me, sid, gone, ttl = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]
+local missed = tonumber(ARGV[6])
 if redis.call('EXISTS', prefix .. 'session:' .. sid) == 0 then return {'unknown', ''} end
 local owner_key = prefix .. 'owner:' .. sid
 local owner = redis.call('GET', owner_key)
 if owner == me then return {'here', ''} end
-if owner and owner ~= gone and redis.call('EXISTS', prefix .. 'server:' .. owner) == 1 then
-  return {'elsewhere', owner}
+if owner then
+  local left = redis.call('PTTL', prefix .. 'server:' .. owner)
+  if left >= 0 and (owner ~= gone or left >= missed) then return {'elsewhere', owner} end
 end
 redis.call('SET', owner_key, me, 'EX', ttl)
 return {'taken', owner or ''}
@@ -162,14 +181,16 @@ return {mine, taken}
 """
 
 _HAND_OVER = """
-local prefix, me, sid = ARGV[1], ARGV[2], ARGV[3]
+local prefix, me, sid, missed, wake = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4]), ARGV[5]
 local owner_key = prefix .. 'owner:' .. sid
-if redis.call('GET', owner_key) ~= me then return 1 end
+local owner = redis.call('GET', owner_key)
+if owner and owner ~= me then return 1 end
 for _, id in ipairs(redis.call('SMEMBERS', prefix .. 'servers')) do
   local state = redis.call('GET', prefix .. 'server:' .. id)
   if not state then
     redis.call('SREM', prefix .. 'servers', id)
-  elseif id ~= me and state == 'up' then
+  elseif id ~= me and state == 'up' and redis.call('PTTL', prefix .. 'server:' .. id) >= missed
+    and redis.call('PUBLISH', prefix .. 'to:' .. id, wake) > 0 then
     redis.call('DEL', owner_key)
     return 1
   end
@@ -221,26 +242,57 @@ def _load(kind: type[_Record], data: dict[str, Any]) -> _Record:
     return cast(_Record, cast(Any, kind)(**values))
 
 
-def _encode(session: Session) -> str:
+def _check_json(name: str, value: object) -> None:
+    """Refuse what would come back as something else, for example a date or a tuple."""
+    try:
+        same = json.loads(json.dumps(value)) == value
+    except (TypeError, ValueError):
+        same = False
+    if not same:
+        raise TypeError(f"RedisStore keeps JSON values only, and {name} holds something else")
+
+
+def _bytes(value: object) -> bytes:
+    # A browser can send half a surrogate pair, which JSON allows and UTF-8 does not.
+    text = json.dumps(value, default=_plain, ensure_ascii=False)
+    return text.encode("utf-8", "surrogatepass")
+
+
+def _persona(data: dict[str, Any]) -> Persona:
+    """Read a persona, without the settings of a later version that this one does not know."""
+    context = {"injected_providers": set((data.get("failover") or {}).get("order") or ())}
+    while True:
+        try:
+            return Persona.model_validate(data, context=context)
+        except ValidationError as exc:
+            before = json.dumps(data, sort_keys=True)
+            for error in exc.errors(include_context=False, include_url=False):
+                *path, last = error["loc"] or ("",)
+                parent: Any = data
+                for step in path:
+                    parent = parent.get(step) if isinstance(parent, dict) else None
+                if isinstance(parent, dict):
+                    parent.pop(last, None)
+            if json.dumps(data, sort_keys=True) == before:
+                raise
+
+
+def _encode(session: Session) -> bytes:
+    _check_json("the result of authorize", session.auth)
+    _check_json("metadata", session.metadata)
+    _check_json("the persona's metadata", session.persona.metadata)
     data = _dump(session, "history", "persona", "attempts", "grants", "ptt_commits", "lines")
     data["persona"] = session.persona.model_dump(mode="json", warnings=False)
     data["attempts"] = [_dump(attempt) for attempt in session.attempts]
     data["grants"] = {name: grant.model_dump(mode="json") for name, grant in session.grants.items()}
     data["ptt_commits"] = [_dump(commit) for commit in session.ptt_commits]
     data["lines"] = [_dump(line) for line in session.lines]
-    try:
-        return json.dumps(data, default=_plain, ensure_ascii=False)
-    except (TypeError, ValueError) as exc:
-        raise TypeError(
-            f"RedisStore keeps JSON values only: check what authorize returns and the metadata ({exc})"
-        ) from None
+    return _bytes(data)
 
 
 def _decode(raw: bytes, turns: list[bytes]) -> Session:
     data: dict[str, Any] = json.loads(raw)
-    persona = data["persona"]
-    order = (persona.get("failover") or {}).get("order") or ()
-    data["persona"] = Persona.model_validate(persona, context={"injected_providers": set(order)})
+    data["persona"] = _persona(data["persona"])
     data["attempts"] = [_load(Attempt, item) for item in data["attempts"]]
     data["grants"] = {k: _AttemptGrant.model_validate(v) for k, v in data["grants"].items()}
     data["ptt_commits"] = [_load(PendingCommit, item) for item in data["ptt_commits"]]
@@ -255,7 +307,11 @@ def _decode(raw: bytes, turns: list[bytes]) -> Session:
 def _user(session: Session) -> str:
     """Name of the session's user in Redis: a hash, so user ids do not appear in key names."""
     user_id = session.auth.get("user_id") if session.auth is not None else None
-    return hashlib.sha256(user_id.encode()).hexdigest() if isinstance(user_id, str) else ""
+    return (
+        hashlib.sha256(user_id.encode("utf-8", "surrogatepass")).hexdigest()
+        if isinstance(user_id, str)
+        else ""
+    )
 
 
 class RedisStore(SharedStore):
@@ -303,6 +359,7 @@ class RedisStore(SharedStore):
         self._ttl = ttl_seconds
         self.server_id = uuid.uuid4().hex
         self._state = "up"
+        self._heard = 0.0
         self._tasks: set[asyncio.Task[None]] = set()
         self._scripts = {
             source: client.register_script(source)
@@ -329,6 +386,7 @@ class RedisStore(SharedStore):
             limit,
             user_limit,
             int(create),
+            session.client_token_hash or "",
             *sorted(providers),
         )
         if answer == b"moved":
@@ -380,7 +438,7 @@ class RedisStore(SharedStore):
             _APPEND,
             self.server_id,
             session_id,
-            json.dumps(data, default=_plain, ensure_ascii=False),
+            _bytes(data),
             "brain" if turn.source == "brain" else "other",
             _KEPT_TURNS,
             self._ttl,
@@ -404,11 +462,16 @@ class RedisStore(SharedStore):
             for sid in sids:
                 self._read(pipe, sid.decode())
             found = await pipe.execute()
-        sessions = [
-            _decode(record, brain + other)
-            for record, brain, other in zip(found[::3], found[1::3], found[2::3], strict=True)
-            if record is not None
-        ]
+        sessions = []
+        for sid, record, brain, other in zip(
+            sids, found[::3], found[1::3], found[2::3], strict=True
+        ):
+            if record is None:
+                continue
+            try:
+                sessions.append(_decode(record, brain + other))
+            except (ValueError, TypeError, KeyError) as exc:
+                self._log("cluster.unreadable_record", exc, session_id=sid.decode())
         return sorted(sessions, key=lambda session: session.created_at)
 
     async def load_tavus_pals(self) -> dict[str, str]:
@@ -423,12 +486,14 @@ class RedisStore(SharedStore):
     # Several servers
 
     async def _renew(self) -> None:
-        await self._redis.set(
-            f"{self._prefix}server:{self.server_id}", self._state, ex=_ALIVE_SECONDS
-        )
+        async with asyncio.timeout(_COMMAND_SECONDS), self._redis.pipeline() as pipe:
+            pipe.set(f"{self._prefix}server:{self.server_id}", self._state, ex=_ALIVE_SECONDS)
+            pipe.sadd(f"{self._prefix}servers", self.server_id)
+            await pipe.execute()
 
     async def open(self, receive: Callable[[bytes], None]) -> None:
         """Join the other servers. Raises when Redis cannot be reached."""
+        self.server_id = uuid.uuid4().hex
         self._state = "up"
         listening = asyncio.Event()
         for work in (self._listen(receive, listening), self._keep_alive()):
@@ -438,7 +503,6 @@ class RedisStore(SharedStore):
             await self._redis.ping()
             async with asyncio.timeout(_ALIVE_SECONDS):
                 await listening.wait()
-            await cast(Any, self._redis.sadd(f"{self._prefix}servers", self.server_id))
             await self._renew()
         except BaseException:
             await self._stop_tasks()
@@ -449,7 +513,11 @@ class RedisStore(SharedStore):
         while True:
             await asyncio.sleep(_RENEW_SECONDS)
             try:
-                await self._renew()
+                async with asyncio.timeout(_COMMAND_SECONDS):
+                    await self.send(self.server_id, _ECHO)
+                # Others need to reach us: a server that hears nothing lets its calls go.
+                if asyncio.get_running_loop().time() - self._heard < _DEAF_SECONDS:
+                    await self._renew()
                 failing = False
             except (RedisError, OSError, TimeoutError) as exc:
                 if not failing:
@@ -457,25 +525,41 @@ class RedisStore(SharedStore):
                 failing = True
 
     async def _listen(self, receive: Callable[[bytes], None], listening: asyncio.Event) -> None:
+        clock = asyncio.get_running_loop().time
+        wait = 0.0  # the first time at once: until then other servers cannot reach us
         while True:
             try:
                 async with self._redis.pubsub(ignore_subscribe_messages=False) as channel:
+                    self._heard = clock()
                     await channel.subscribe(f"{self._prefix}to:{self.server_id}")
-                    while True:
-                        message = await channel.get_message(timeout=_RENEW_SECONDS)
+                    while clock() - self._heard < _DEAF_SECONDS:
+                        message = await channel.get_message(timeout=1)
                         if message is None:
                             continue
+                        self._heard = clock()
                         if message["type"] == "subscribe":
+                            again = listening.is_set()
                             listening.set()
-                        elif message["type"] == "message":
-                            receive(message["data"])
-            except (RedisError, OSError, TimeoutError) as exc:
+                            wait = 0.0
+                            if again:
+                                receive(_LISTENING_AGAIN)
+                        elif message["type"] == "message" and message["data"] != _ECHO:
+                            try:
+                                receive(message["data"])
+                            except Exception as exc:  # noqa: BLE001 - one bad message is no reason to go deaf
+                                self._log("cluster.bad_message", exc)
+                raise TimeoutError
+            except Exception as exc:  # noqa: BLE001 - whatever it was, this server must listen again
                 self._log("cluster.channel_lost", exc)
-                await asyncio.sleep(_RECONNECT_SECONDS)
+                await asyncio.sleep(wait)
+                wait = _RECONNECT_SECONDS
 
     @staticmethod
-    def _log(event: str, exc: BaseException) -> None:
-        _log.error(event, extra={"event": event, "error_class": type(exc).__name__})
+    def _log(event: str, exc: BaseException, session_id: str | None = None) -> None:
+        _log.error(
+            event,
+            extra={"event": event, "session_id": session_id, "error_class": type(exc).__name__},
+        )
 
     async def leaving(self) -> None:
         """Stop being a server that calls can be handed to."""
@@ -500,13 +584,25 @@ class RedisStore(SharedStore):
 
     async def place(self, session_id: str, *, gone: str = "") -> Place:
         """Find the call's owner, and take it over when that server is gone."""
-        where, server = await self._run(_PLACE, self.server_id, session_id, gone, self._ttl)
+        where, server = await self._run(
+            _PLACE, self.server_id, session_id, gone, self._ttl, _MISSED_MS
+        )
         return Place(cast(Any, where.decode()), server.decode())
 
     async def own(self, session_id: str) -> bool:
         """True while this server owns the call."""
         owner = await self._redis.get(f"{self._prefix}owner:{session_id}")
         return bool(owner == self.server_id.encode())
+
+    async def owned_elsewhere(self, session_id: str) -> bool:
+        """True when another server owns the call."""
+        owner = await self._redis.get(f"{self._prefix}owner:{session_id}")
+        return owner is not None and owner != self.server_id.encode()
+
+    async def token_hash(self, session_id: str) -> str | None:
+        """Return the hash of the call's access token."""
+        found = await self._redis.get(f"{self._prefix}token:{session_id}")
+        return cast(bytes, found).decode() if found is not None else None
 
     async def take_calls(self) -> tuple[list[str], list[tuple[str, str]]]:
         """Return this server's active calls, after taking over those nobody looks after."""
@@ -516,11 +612,23 @@ class RedisStore(SharedStore):
 
     async def hand_over(self, session_id: str) -> bool:
         """Give up a call when another server is there to take it."""
-        return bool(await self._run(_HAND_OVER, self.server_id, session_id))
+        return bool(await self._run(_HAND_OVER, self.server_id, session_id, _MISSED_MS, _WAKE))
 
     async def send(self, server: str, message: bytes) -> bool:
         """Send a message to a server; ``False`` when it is not listening."""
         return bool(await self._redis.publish(f"{self._prefix}to:{server}", message))
+
+    async def put(self, name: str, body: bytes) -> None:
+        """Lay down a large body for another server."""
+        await self._redis.set(f"{self._prefix}body:{name}", body, ex=_BODY_SECONDS)
+
+    async def fetch(self, name: str) -> bytes | None:
+        """Return a body laid down by another server."""
+        return cast("bytes | None", await self._redis.get(f"{self._prefix}body:{name}"))
+
+    async def drop(self, name: str) -> None:
+        """Remove a body that is not needed any more."""
+        await self._redis.delete(f"{self._prefix}body:{name}")
 
     async def first(self, name: str, seconds: int) -> bool:
         """True for the first server that asks for ``name`` within this time."""

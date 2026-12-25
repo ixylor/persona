@@ -57,7 +57,7 @@ class SlowBrain:
             if not text.startswith("quick"):
                 await self.go_on.wait()
             yield "rest"
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
             self.cancelled.append(text)
             raise
 
@@ -483,6 +483,7 @@ async def test_a_server_that_nobody_hears_is_replaced_before_its_name_expires(
     for task in one.store._tasks:
         task.cancel()  # its process died a moment ago: no connection, but the name is fresh
     await asyncio.gather(*one.store._tasks, return_exceptions=True)
+    await one.miss_a_renewal()
     assert (await two.post(call, "heartbeat")).status_code == 200
     assert await two.store.own(call.sid)
 
@@ -493,6 +494,7 @@ async def test_a_paused_server_that_lost_its_call_cannot_change_it(deploy: Make)
     call = await one.call()
     ask = asyncio.create_task(one.ask(call, "story"))
     await until(lambda: bool(brain.asked))
+    await one.miss_a_renewal()
     place = await two.store.place(call.sid, gone=one.store.server_id)
     assert place.where == "taken" and two.server._relay is not None
     await two.server._relay.announce(call.sid, place.server)
@@ -531,7 +533,7 @@ async def test_an_owner_that_does_not_answer_gives_503(
     monkeypatch.setattr(one.server._relay, "_serve", lambda *_: asyncio.sleep(0))
     beat = await two.post(call, "heartbeat")
     assert beat.status_code == 503
-    assert beat.json()["detail"] == {"error": "call_server_unavailable"}
+    assert beat.json()["detail"] == {"error": "server_error"}
     with pytest.raises(RuntimeError, match="does not answer"):
         await two.server.say(call.sid, "Hello")
     assert two.server._relay is not None and two.server._relay._answers == {}
