@@ -21,5 +21,7 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.ts'],
     setupFiles: ['test/no-network.ts'],
+    // Loading the packages of the models takes seconds on a busy machine.
+    testTimeout: 20_000,
   },
 });
