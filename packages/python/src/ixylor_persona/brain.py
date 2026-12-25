@@ -190,7 +190,7 @@ class _Generation:
         if self.done or self._cancel_requested:
             return
         self._cancel_requested = True
-        if self._complete:
+        if self._complete or self.failed:
             self.before_hold = True  # nothing left to cut off: let it be saved, then retire it
             return
         self.context.cancelled.set()

@@ -28,13 +28,7 @@ def _https_base(url: str, prefix: str) -> str:
     parts = urlsplit(url)
     if parts.username is not None:
         raise ValueError("Public base URL must not contain credentials")
-    if (
-        parts.scheme != "https"
-        or not parts.hostname
-        or parts.query
-        or parts.fragment
-        or parts.port == 0
-    ):
+    if parts.scheme != "https" or not parts.hostname or "?" in url or "#" in url or parts.port == 0:
         raise ValueError(f"Public base URL must be an HTTPS URL with a host, got {url!r}")
     return url.rstrip("/") + prefix
 

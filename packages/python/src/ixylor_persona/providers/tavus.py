@@ -655,7 +655,8 @@ def transcript_turns(items: object) -> list[TranscriptTurn]:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
-        if role not in ("user", "assistant"):
+        content = item.get("content", "")
+        if role not in ("user", "assistant") or not isinstance(content, str):
             continue
         meta: dict[str, object] = {}
         for key in ("timestamp", "seconds_from_start", "duration"):
@@ -664,9 +665,5 @@ def transcript_turns(items: object) -> list[TranscriptTurn]:
                 meta[key] = value
         if isinstance(item.get("inference_id"), str):
             meta["inference_id"] = item["inference_id"]
-        turns.append(
-            TranscriptTurn(
-                role, str(item.get("content", "")), "tavus", "provider", provider_meta=meta
-            )
-        )
+        turns.append(TranscriptTurn(role, content, "tavus", "provider", provider_meta=meta))
     return turns

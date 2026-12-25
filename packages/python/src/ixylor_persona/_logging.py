@@ -27,6 +27,7 @@ _SAFE_EXTRAS = (
     "status_code",
     "session_ids",
     "count",
+    "lines",
 )
 """Extra fields copied into JSON output: identifiers, counters and durations only.
 

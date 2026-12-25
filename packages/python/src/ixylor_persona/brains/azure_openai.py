@@ -66,7 +66,7 @@ class AzureOpenAIBrain:
                 model=self._deployment,
                 messages=messages,
                 stream=True,
-                max_tokens=self._tokens,
+                max_completion_tokens=self._tokens,
                 temperature=self._temperature,
             )
             try:

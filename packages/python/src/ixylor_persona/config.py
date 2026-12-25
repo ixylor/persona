@@ -17,6 +17,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationError,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
     field_validator,
@@ -444,6 +445,13 @@ def _read_personas(
                 and tavus._has_runtime_settings()
             ):
                 _log.warning("persona.tavus_pal_settings_ignored", extra={"provider": "tavus"})
+        except ValidationError as exc:
+            # Without the values: a prompt does not belong in a start-up log.
+            problems = "; ".join(
+                f"{'.'.join(map(str, error['loc'])) or 'persona'}: {error['msg']}"
+                for error in exc.errors(include_input=False, include_url=False)
+            )
+            raise ValueError(f"{location}: {problems}") from None
         except ValueError as exc:
             raise ValueError(f"{location}: {exc}") from exc
         names.add(persona.name)
