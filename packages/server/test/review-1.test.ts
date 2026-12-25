@@ -18,6 +18,8 @@ import {
   never,
   readError,
   sayOk,
+  send,
+  settle,
   spoken,
   until,
   webhook,
@@ -117,6 +119,19 @@ describe('request bodies of the browser', () => {
       200,
       undefined,
     ]);
+  });
+
+  it('must say so for a heartbeat too, unless there is no body', async () => {
+    const call = await (await build()).call();
+    expect((await call.beat()).status).toBe(200);
+    expect((await call.post('heartbeat')).status).toBe(200);
+    const { server } = await build();
+    const text = await send(server, 'POST', `/sessions/${call.id}/heartbeat`, {
+      body: '{"quiet_seconds":1}',
+      headers: { 'content-type': 'text/plain' },
+      token: call.token,
+    });
+    expect([text.status, (text.body.detail as Data).field]).toEqual([422, 'body']);
   });
 
   it.each<[Data | null, number, unknown]>([
@@ -288,6 +303,39 @@ describe('replies', () => {
     expect(text).toContain('"finish_reason":"stop"');
     expect((await call.history()).at(-1)).toMatchObject({ text: 'par', interrupted: true });
     expect((await h.eventNames()).filter((name) => name === 'error')).toHaveLength(1);
+  });
+
+  it('that fail are kept also when a newer turn comes while they are being stored', async () => {
+    const gate = new Gate();
+    class Slow extends InMemoryStore {
+      override async appendTurn(...args: Parameters<InMemoryStore['appendTurn']>): Promise<void> {
+        if (args[1].text === 'partial') await gate.opened;
+        await super.appendTurn(...args);
+      }
+    }
+    const h = await build({
+      store: new Slow(),
+      async *brain({ messages }) {
+        if (messages.at(-1)?.content === 'one') {
+          yield 'partial';
+          throw new Error('broken');
+        }
+        yield 'two';
+      },
+    });
+    const call = await h.call();
+    const first = call.ask('one');
+    await until(() => h.logs.has('brain.error'));
+    const second = call.ask('two');
+    await settle();
+    gate.open();
+    await Promise.all([first, second]);
+    await until(async () => (await call.history()).some(({ text }) => text === 'partial'));
+    expect(await call.history()).toContainEqual({
+      role: 'assistant',
+      text: 'partial',
+      interrupted: true,
+    });
   });
 
   it('that were cut off are not shown to the brain when the provider retries', async () => {

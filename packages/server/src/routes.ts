@@ -249,7 +249,8 @@ async function readJson(request: Request, limit: number): Promise<unknown> {
   const type = (request.headers.get('content-type') ?? '').split(';', 1)[0]?.trim().toLowerCase();
   const isJson = type === 'application/json' || /^application\/.+\+json$/.test(type ?? '');
   try {
-    return isJson ? parseJson(bytes) : bytes;
+    // Any text, which no route accepts as its body.
+    return isJson ? parseJson(bytes) : 'not JSON';
   } catch {
     throw invalidRequest(new ValidationIssue([], 'JSON decode error'));
   }
